@@ -79,7 +79,7 @@ https://github.com/Erlla/sony-a7m4-custom-firmware/blob/main/no-fastboot-install
 ## 二、Fastboot 修改方法
 
 Fastboot 路线需要 **Multi 接口刷机线与 RP2040-Zero 启动桥**，普通 USB 数据线不能代替。先完成[接线](docs/wiring.md)、[环境配置](docs/setup.md)与本机备份，再按下表进入对应方法。功能修改源码与安装方式分别说明，组合使用请查看各方法的集成说明。
-
+更容易焊接的PCB版本Fastboot工具[Sony-Fastboot工具板](https://oshwhub.com/erlla/project_qivjuwle?jlc_vid=QwIMXwUAR1VfBAEET1VYV1EER1VfBQZfQgVbBFUFT1YxVlNfQVBZVFJXT1lbVTtWKAkaExQVTU5BCBcOAAkbBUoFGAxRDQlbHxQMSQMF)
 | 方法 | 功能简介 | 文档 |
 |---|---|---|
 | SD 更新救砖 | 从 Fastboot 触发机内 SD 卡恢复更新，保留同机设置。 | [使用方法](methods/00-sd-recovery/README.md) |
