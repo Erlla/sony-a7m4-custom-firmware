@@ -1,0 +1,120 @@
+{
+  "schema": 1,
+  "feature": "uncropped-full-frame-4k60-50p",
+  "target": "Sony ILCE-7M4 (A7 IV) 6.02-derived layout (R333-R359 + 7.00 Real Proxy + 7.02 race fix)",
+  "menu_uxc": {
+    "banks": 34,
+    "pattern": "share/app/string_*_f.uxc",
+    "builder": "native/uncropped-4k60-ff/build_ff_menu_uxc.py",
+    "entries": [
+      {"alias": "0x1606", "slot": "0xe00", "stored_sid": "0x1e1c6e00", "runtime_rid": "0x021c6e00", "title": "XAVC S 4K 60/50P FF"},
+      {"alias": "0x1607", "slot": "0xe01", "stored_sid": "0x1e1c6e01", "runtime_rid": "0x021c6e01", "title": "XAVC HS 4K 60/50P FF"}
+    ]
+  },
+  "ap": {
+    "sources": [
+      "native/uncropped-4k60-ff/src/ap/ack.h",
+      "native/uncropped-4k60-ff/src/ap/r359_ap_ack.c",
+      "native/uncropped-4k60-ff/src/ap/ap_ack.S"
+    ],
+    "menu_id": 34,
+    "prms": {
+      "xavc_s_4k": {"file_format": 7, "frame_rate_prm": "0x530", "record_setting_prm": "0x53a"},
+      "xavc_hs_4k": {"file_format": 6, "frame_rate_prm": "0x52f", "record_setting_prm": "0x537"},
+      "proxy_recording_prm": "0x5a7"
+    },
+    "key_hooks": {
+      "r358_direct_codec_switch": "0x930a5b4",
+      "r359_cross_thread_og_exit_nop": {"va": "0x930a604", "new_bytes": "1f2003d5"},
+      "r359_rtld_lazy_dlsym_plt": "0x17166a0",
+      "r356_batch_apsc_encode": "0x35ee7c8",
+      "r355_set_setting_load": "0x35a19f4",
+      "r350_exit_still_play": "0x346bce0",
+      "red_rec_frame_lcd": "0x218e5d8",
+      "red_rec_frame_evf": "0x219a1a8"
+    }
+  },
+  "infra": {
+    "sources": [
+      "native/uncropped-4k60-ff/src/infra/ack.h",
+      "native/uncropped-4k60-ff/src/infra/infra_ack.c",
+      "native/uncropped-4k60-ff/src/infra/infra_ack.S"
+    ],
+    "dispatch_hook_file_offset": "0x1b1784",
+    "previous_dispatch_continue_va": "0x201788",
+    "lazy_imports": ["codex_mpr_3504_record_v1_1416 (weak GLOB_DAT)", "dlsym (GLOB_DAT from libdl.so.2)"],
+    "ack_wire": {"group": "0x2003", "opcode": "0x7f03", "bytes": 184, "source": "0x805700f9"}
+  },
+  "mpr": {
+    "sources": ["native/uncropped-4k60-ff/src/mpr/mpr_r357.S"],
+    "builder": "native/uncropped-4k60-ff/build_ff_mpr.py",
+    "validation_hooks": ["0x514730", "0x56984c", "0x4912a0", "0x601150"],
+    "r353_nops": ["0x569958", "0x51485c"],
+    "supported_profiles": [
+      {"codec": "AVC",  "label": "200M 4:2:2 10bit", "comb": 2, "vquality": "0x16", "b82": "0x51", "chroma": 2, "bitlen": 1},
+      {"codec": "AVC",  "label": "150M 4:2:0 8bit",  "comb": 0, "vquality": "0x0d", "b82": "0x30", "chroma": 0, "bitlen": 0},
+      {"codec": "HEVC", "label": "200M 4:2:2 10bit", "comb": 7, "vquality": "0x16", "b82": "0x51", "chroma": 2, "bitlen": 1},
+      {"codec": "HEVC", "label": "150M 4:2:0 10bit", "comb": 5, "vquality": "0x0d", "b82": "0x30", "chroma": 0, "bitlen": 1},
+      {"codec": "HEVC", "label": "100M 4:2:2 10bit", "comb": 7, "vquality": "0x0c", "b82": "0x31", "chroma": 2, "bitlen": 1},
+      {"codec": "HEVC", "label": "75M 4:2:0 10bit",  "comb": 5, "vquality": "0x23", "b82": "0x4b", "chroma": 0, "bitlen": 1},
+      {"codec": "HEVC", "label": "45M 4:2:0 10bit",  "comb": 5, "vquality": "0x2c", "b82": "0x49", "chroma": 0, "bitlen": 1}
+    ]
+  },
+  "cp": {
+    "flat_base": "0x00108000",
+    "drive_mode_rec": "0x5002",
+    "drive_mode_stby": "0x0b20",
+    "sensor_readout": "3504x2336 (1:1 square pixels)",
+    "movie_sgc_table_va": "0x001113b4",
+    "stock_still_sgc_table_va": "0x00c01a48",
+    "ff_active_flag_va": "0x00116ae0",
+    "sources": [
+      "native/uncropped-4k60-ff/src/cp/identity.h",
+      "native/uncropped-4k60-ff/src/cp/irq.h",
+      "native/uncropped-4k60-ff/src/cp/owner.h",
+      "native/uncropped-4k60-ff/src/cp/r353_diag.h",
+      "native/uncropped-4k60-ff/src/cp/r353_entry.S",
+      "native/uncropped-4k60-ff/src/cp/r353_irq.c",
+      "native/uncropped-4k60-ff/src/cp/r353_owner.c",
+      "native/uncropped-4k60-ff/src/cp/r353_cp_delivery.S",
+      "native/uncropped-4k60-ff/src/cp/r353_identity_entry.S",
+      "native/uncropped-4k60-ff/src/cp/r353_identity.c",
+      "native/uncropped-4k60-ff/src/cp/r353_mode_patch.S",
+      "native/uncropped-4k60-ff/src/cp/r355_upm_patch.S",
+      "native/uncropped-4k60-ff/src/cp/r356_cp_delivery.c"
+    ],
+    "key_hooks": {
+      "dmm_hold_gate": "0xa329ee",
+      "imyco1_margin_gate": "0xa20582",
+      "sgc_5002_selector": "0x255a74",
+      "stage0_recstop_skip": "0x43967e",
+      "active_eis_upm_sites": ["0xa25020", "0x457e56"]
+    },
+    "crc_patches": [
+      {"va": "0xba5a14", "range": "0x120000..0x128000"},
+      {"va": "0x11afdc", "range": "0x110020..0x111000"},
+      {"va": "0xba5a10", "range": "0x118000..0x11e000"}
+    ]
+  },
+  "avcam": {
+    "va_base": "0xffffffc001000000",
+    "sources": [
+      "native/uncropped-4k60-ff/src/av/ack.h",
+      "native/uncropped-4k60-ff/src/av/av_identity.c",
+      "native/uncropped-4k60-ff/src/av/av_identity.S",
+      "native/uncropped-4k60-ff/src/av/av_identity_base.S",
+      "native/open-gate/og_av_branch.S"
+    ],
+    "r344_liro_syscall_table_ptr": "0xffffffc001000020",
+    "r344_liro_offsets": {"sns_ctx": "0x2d8", "sns_loc": "0x2e0", "loc_cpu": "0x2b8", "unl_cpu": "0x2c0"},
+    "r344_rx_cave": "0xcd8000..0xce8000",
+    "r344_rw_bss": "0xd00000..0xd20000",
+    "r344_free23_extracted_ranges": [["0x2713cc", "0x2714d8"], ["0x2710ec", "0x2711b4"], ["0x90e38", "0x910bc"]],
+    "real_proxy_src0_hooks": {
+      "can_rc_resize": "0x1de350",
+      "rc_aspect_size": "0x1c66a0",
+      "rc_alloc_pool_0x487": "0x1c69cc",
+      "rc_comp_pool_0x487": "0x1c75fc"
+    }
+  }
+}

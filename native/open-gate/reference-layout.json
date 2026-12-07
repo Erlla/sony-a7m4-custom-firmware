@@ -1,0 +1,147 @@
+{
+  "schema": 1,
+  "feature": "open-gate-pure-firmware-branch",
+  "target": "Sony ILCE-7M4 (A7 IV) 6.02-derived unified layout",
+  "pure_firmware_branch": true,
+  "runtime_injection_eliminated": true,
+  "ap": {
+    "rx_segment": {"va": "0x093a0000", "file_offset": "0x05f80000", "max_bytes": "0x30000"},
+    "rw_segment": {"va": "0x093d0000", "file_offset": "0x05fb0000", "max_bytes": "0x40000"},
+    "menu": {
+      "mid": 34,
+      "rows": 17,
+      "alias_4k_32": 5641,
+      "alias_57k_32": 5642,
+      "uxc_title_base": "0x0204e890",
+      "uxc_4k_label_id": "0x0204e894",
+      "uxc_57k_label_id": "0x0204e895"
+    },
+    "event_hooks": {
+      "0x3609c70": {"entry": "port_mpr_init", "chain_target": "0x1714f10"},
+      "0x361e568": {"entry": "port_mpr_set_movie_param_1", "chain_target": "0x9306340"},
+      "0x361e65c": {"entry": "port_mpr_set_movie_param_2", "chain_target": "0x93064f4"},
+      "0x3625924": {"entry": "port_mpr_enter_rec", "chain_target": "0x9308bf8"},
+      "0x3625a9c": {"entry": "port_mpr_exit_rec", "chain_target": "0x9308dac"},
+      "0x3625cd4": {"entry": "port_mpr_rec_start", "chain_target": "0x1717e10"},
+      "0x33050e0": {"entry": "port_sequence_assign", "chain_target": "0x3156e24"},
+      "0x35f8e30": {"entry": "port_cp_movie_format", "chain_target": "0x35ed6e0"}
+    },
+    "future_hooks": {
+      "0x3625918": {"entry": "port_enter_registered", "original_bytes": "e00317aa"},
+      "0x3617dd4": {"entry": "port_enter_accepted", "original_bytes": "010800b9"}
+    },
+    "playback_guard_hooks": {
+      "0x3610be0": {"entry": "port_mpr_pb_start", "chain_target": "0x1716ad0"},
+      "0x362480c": {"entry": "port_mpr_pb_start", "chain_target": "0x1716ad0"}
+    },
+    "panel_vdf_hooks": {
+      "0x35c02f8": {"entry": "port_vdf_set_yuv_layout_ipc", "chain_target": "0x35b8ab4"}
+    },
+    "rec_start_guard_hooks": {
+      "0x24f1824": "port_rec_start_guard_43",
+      "0x24f17f8": "port_rec_start_guard_44",
+      "0x24f17cc": "port_rec_start_guard_45"
+    },
+    "red_rec_frame_hooks": {
+      "0x218e5d8": "port_update_rec_frame_lcd",
+      "0x219a1a8": "port_update_rec_frame_evf"
+    },
+    "proxy_exclusion_rela_hooks": {
+      "0x59788d8": {"original": "0x1c7b55c", "target": "port_proxy_leaf_disabled", "prm": "0x5a7"},
+      "0x510e588": {"original": "0x1c7b604", "target": "port_proxy_opt_on_disabled", "alias": "0x230"}
+    },
+    "menu_hooks": {
+      "0x1c0d784": {"entry": "og_native_option_predicate", "chain_target": "0x1c9f054"},
+      "0x1c1eba4": {"entry": "og_native_option_predicate", "chain_target": "0x1c9f054"},
+      "0x1c1efb8": {"entry": "og_native_option_predicate", "chain_target": "0x1c9f054"},
+      "0x1c14ec0": {"entry": "port_option_disabled", "chain_target": "0x1c0e398"}
+    },
+    "registries": {
+      "leaf": ["0x1731fbc", "0x1cd0d90"],
+      "option": ["0x1732000", "0x1cd0fe4"],
+      "secondary": ["0x1737930", "0x1cd29f8"],
+      "parent": ["0x173210c", "0x1cd1934"],
+      "canonical": ["0x1737974", "0x1cd2bec"]
+    },
+    "native_bindings": {
+      "native_format_set": "0x1ca0f58",
+      "native_frame_set": "0x2649eb0",
+      "native_quality_set": "0x264acd8",
+      "native_option_predicate": "0x1c9f054",
+      "native_file_format_leaf": "0x594df48",
+      "native_format_get": "0x28f3ee0",
+      "native_frame_get": "0x28f3f80",
+      "native_quality_get": "0x28f4160",
+      "native_s4k25_quality_get": "0x28f4138",
+      "native_ntsc_get": "0x290a420",
+      "native_proxy_get": "0x28f5218",
+      "native_fn_grid_mid_ptr": "0x28f18f0",
+      "native_apsc_get": "0x28f5290",
+      "native_apsc_disabled_get": "0x28fc254",
+      "native_panel_sel_get": "0x290f850",
+      "native_format_commit": "0x1cd2f18",
+      "native_s4k_frame_set": "0x1ccb638",
+      "native_s4k24_quality_set": "0x1ccc31c",
+      "native_s4k25_quality_set": "0x1ccc3a0",
+      "native_model_lock": "0x1836e44",
+      "native_model_unlock": "0x1836e68",
+      "native_prop_ui_notify": "0x256d4ec",
+      "previous_option_disabled": "0x1c0e398",
+      "previous_cached_option_disabled": "0x1c1faf4",
+      "previous_proxy_leaf_disabled": "0x1c7b55c",
+      "previous_proxy_opt_on_disabled": "0x1c7b604",
+      "previous_fn_grid_req": "0x21adb9c",
+      "native_sidb_select": "0x1716bf0",
+      "rp_record_api_slot": "0x9310008"
+    }
+  },
+  "mpr": {
+    "rx_segment_va": "0x640000",
+    "rx_code_va": "0x642000",
+    "rw_segment_va": "0x650000",
+    "og_mpr_state_va": "0x650200",
+    "control_ops": {"set_mode": "0x4f01", "get_state": "0x4f02"},
+    "hooks_count": 12,
+    "builder": "native/open-gate/build_og_mpr.py"
+  },
+  "cp": {
+    "flat_base": "0x00108000",
+    "reset_stack_protected_range": "0x00108000..0x0010a000",
+    "rx_cave": "0x0010a000..0x0010d000",
+    "r320_boot_check_range": "0x0010a000..0x00110000",
+    "permanent_rodata_gates": "0x00ba33e0..0x00ba35f0",
+    "stock_data_protected_range": "0x00f32000..0x01046000",
+    "rw_shadow_pool": {
+      "sgc_l": "0x00114200",
+      "sgc_r": "0x00114dc0",
+      "og_state": "0x00115f00",
+      "drive_rec_ntsc": "0x00115f40",
+      "drive_rec_pal": "0x001160a0"
+    },
+    "crc_patches": [
+      {"va": "0xba5a14", "range": "0x120000..0x128000"},
+      {"va": "0x11afdc", "range": "0x110020..0x111000"},
+      {"va": "0xba5a10", "range": "0x118000..0x11e000"}
+    ],
+    "hooks_count": 20,
+    "builder": "native/open-gate/build_og_cp_avcam.py"
+  },
+  "dmmcfg": {
+    "bytes": 42976,
+    "dmmwb4688_v1_design": "native/open-gate/designs/dmmwb4688_v1.json",
+    "row_241_patches": [
+      {"offset": "0xa18c", "original": "46040000", "new": "3f040000", "purpose": "5.7K output memid 0x446 -> 0x43f"},
+      {"offset": "0xa194", "original": "87050000", "new": "f2050000", "purpose": "5.7K output unit key 0x587 -> 0x5f2"}
+    ]
+  },
+  "avcam": {
+    "va_base": "0xffffffc001000000",
+    "rx_cave_file_offset": "0xce8000..0xcf4000",
+    "og_hooks_count": 6,
+    "ff_proxy_src0_hooks_count": 4,
+    "synthetic_descriptors": 58,
+    "hevc_profiles": 24,
+    "avc_profiles": 34,
+    "builder": "native/open-gate/build_og_cp_avcam.py"
+  }
+}

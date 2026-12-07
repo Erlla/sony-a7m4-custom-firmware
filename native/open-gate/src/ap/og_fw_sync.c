@@ -1,0 +1,203 @@
+/* GPL-3.0. Pure firmware-branch OpenGate synchronization + persistent /setting/open_gate.dat record.
+ * Replaces legacy og_mem.c + og_reconcile.c + og_sites.S completely:
+ * - libmpr.so: in-process call to codex_mpr_3504_record_v1_1416 via rp_record_api_slot (0x9310008)
+ *   with dlsym fallback: OG_MPR_OP_SET_MODE (0x4f01) & OG_MPR_OP_GET_STATE (0x4f02) (~20 ns).
+ * - CPAPP-B.BIN: synchronous CMD 0x4000 'OGCP' sentinel RPC via previous_cp_movie_format (0x35ed6e0):
+ *   op=1 SET_MODE & op=2 GET_STATE (<1 ms).
+ * - av-cam.bin: 100% stateless (width, height) dispatch from libmpr.so — zero AP->AV IPC!
+ */
+#include "og_fw_sync.h"
+#include "og_sys.h"
+#include "og_config.h"
+#include "event_runtime.h"
+
+#ifndef OG_SETTING_DIR
+#define OG_SETTING_DIR "/setting"
+#endif
+
+#define OG_RECORD_MAGIC  0x3154474fu /* 'OGT1' little-endian */
+#define OG_RECORD_SCHEMA 1u
+#define OG_EVENT_FW_SYNC 49u
+
+typedef struct {
+    uint32_t magic;
+    uint32_t schema;
+    uint32_t mode;
+    uint32_t check;
+} og_record_file;
+
+typedef int32_t (*og_mpr_api_fn)(uint32_t op, uintptr_t a1, uintptr_t a2, uintptr_t a3);
+
+extern const volatile uintptr_t rp_record_api_slot;
+extern void *dlsym(void *handle, const char *symbol);
+extern uintptr_t previous_cp_movie_format(uintptr_t destination, const void *input, uintptr_t input_bytes,
+                                          uintptr_t command, void *output, uintptr_t output_bytes);
+
+static const char record_path[] = OG_SETTING_DIR "/open_gate.dat";
+static const char temporary_path[] = OG_SETTING_DIR "/open_gate.tmp";
+static const char directory_path[] = OG_SETTING_DIR;
+
+static og_mpr_api_fn cached_mpr_api;
+static uint32_t og_mpr_seq;
+static uint32_t og_cp_seq;
+
+og_mode og_record_load(void)
+{
+    og_record_file r;
+    uint8_t extra;
+    long fd = og_openat(record_path, OG_O_RDONLY | OG_O_CLOEXEC, 0);
+    if (fd < 0) return OG_OFF;
+    long n = og_read(fd, &r, sizeof r);
+    long more = og_read(fd, &extra, 1);
+    long closed = og_close(fd);
+    if (n == (long)sizeof r && more == 0 && closed == 0 &&
+        r.magic == OG_RECORD_MAGIC && r.schema == OG_RECORD_SCHEMA &&
+        r.mode < OG_MODE_COUNT && r.check == ~r.mode)
+        return (og_mode)r.mode;
+    return OG_OFF;
+}
+
+og_status og_record_save(og_mode mode)
+{
+    og_record_file r = { OG_RECORD_MAGIC, OG_RECORD_SCHEMA, (uint32_t)mode, ~(uint32_t)mode };
+    long fd = og_openat(temporary_path, OG_O_WRONLY | OG_O_CREAT | OG_O_TRUNC | OG_O_CLOEXEC, 0600);
+    if (fd < 0) return OG_NOT_SAVED;
+    long n = og_write(fd, &r, sizeof r);
+    long synced = og_fsync(fd);
+    long closed = og_close(fd);
+    if (n != (long)sizeof r || synced || closed || og_rename(temporary_path, record_path))
+        return OG_NOT_SAVED;
+    if ((fd = og_openat(directory_path, OG_O_RDONLY | OG_O_CLOEXEC, 0)) < 0)
+        return OG_NOT_SAVED;
+    synced = og_fsync(fd);
+    closed = og_close(fd);
+    return (synced || closed) ? OG_NOT_SAVED : OG_OK;
+}
+
+static og_mpr_api_fn resolve_mpr_api(void)
+{
+    uintptr_t p = __atomic_load_n(&rp_record_api_slot, __ATOMIC_ACQUIRE);
+    if (p) return (og_mpr_api_fn)p;
+    og_mpr_api_fn fn = __atomic_load_n(&cached_mpr_api, __ATOMIC_ACQUIRE);
+    if (fn) return fn;
+    fn = (og_mpr_api_fn)dlsym(0, "codex_mpr_3504_record_v1_1416");
+    if (fn) __atomic_store_n(&cached_mpr_api, fn, __ATOMIC_RELEASE);
+    return fn;
+}
+
+static void wr16_le(uint8_t *p, uint16_t v)
+{
+    p[0] = (uint8_t)(v & 0xffu);
+    p[1] = (uint8_t)((v >> 8) & 0xffu);
+}
+
+static void wr32_le(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)(v & 0xffu);
+    p[1] = (uint8_t)((v >> 8) & 0xffu);
+    p[2] = (uint8_t)((v >> 16) & 0xffu);
+    p[3] = (uint8_t)((v >> 24) & 0xffu);
+}
+
+static uint32_t rd32_le(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+og_status og_fw_mpr_set_mode(og_mode mode, int ntsc)
+{
+    if ((unsigned)mode >= OG_MODE_COUNT) return OG_FOREIGN;
+    og_mpr_api_fn api = resolve_mpr_api();
+    if (!api) return OG_NOT_READY;
+    uint32_t seq = __atomic_add_fetch(&og_mpr_seq, 1u, __ATOMIC_ACQ_REL);
+    int32_t rc = api(OG_MPR_OP_SET_MODE, (uintptr_t)mode, (uintptr_t)(ntsc ? 0u : 1u), (uintptr_t)seq);
+    return (rc == 1) ? OG_OK : OG_IO;
+}
+
+int og_fw_mpr_get_mode(uint32_t *out_mode)
+{
+    if (!out_mode) return -1;
+    og_mpr_api_fn api = resolve_mpr_api();
+    if (!api) return -1;
+    int32_t rc = api(OG_MPR_OP_GET_STATE, 0u, 0u, 0u);
+    if (rc < 0 || (uint32_t)rc >= OG_MODE_COUNT) return -1;
+    *out_mode = (uint32_t)rc;
+    return 0;
+}
+
+static int cp_ogcp_rpc(uint8_t op, uint8_t mode, uint8_t family, uint32_t *out_word)
+{
+    uint8_t req[20];
+    uint8_t rep[12];
+    for (unsigned i = 0u; i < 20u; i++) req[i] = 0u;
+    for (unsigned i = 0u; i < 12u; i++) rep[i] = 0u;
+    uint32_t seq = __atomic_add_fetch(&og_cp_seq, 1u, __ATOMIC_ACQ_REL);
+    /* Match stock appFw.so 0x35f8bb8..0x35f8bd4 wire header:
+     *   req[0]=5 (AP->CP request), req[1]=0, req[2..3]=0x4000, req[4..7]=0x8000xxxx.
+     * CP replies with rep[0]=1, rep[1]=0, rep[2..3]=0x4000, rep[4..7]=req[4..7], rep[8..11]=word. */
+    req[0] = 5u;
+    req[1] = 0u;
+    wr16_le(req + 2, (uint16_t)OG_CP_IPC_CMD);
+    wr32_le(req + 4, 0x80000000u | (seq & 0x7fffffffu));
+    req[8] = 0xfeu;
+    req[9] = 0x4fu;  /* 'O' */
+    req[10] = 0x47u; /* 'G' */
+    req[11] = op;
+    req[12] = mode;
+    req[13] = family;
+    req[14] = 0u;
+    req[15] = 0u;
+    wr32_le(req + 16, OG_CP_MAGIC);
+
+    (void)previous_cp_movie_format(OG_CP_IPC_DEST, req, sizeof(req), OG_CP_IPC_CMD, rep, sizeof(rep));
+    uint32_t w = rd32_le(rep + 8);
+    if (out_word) *out_word = w;
+    return ((w & 0xffffu) == OG_CP_STATUS_OK) ? 0 : -1;
+}
+
+og_status og_fw_cp_set_mode(og_mode mode, int ntsc)
+{
+    if ((unsigned)mode >= OG_MODE_COUNT) return OG_FOREIGN;
+    uint32_t rep_w = 0u;
+    if (cp_ogcp_rpc(OG_CP_OP_SET_MODE, (uint8_t)mode, (uint8_t)(ntsc ? 0u : 1u), &rep_w) != 0)
+        return OG_IO;
+    uint32_t active = (rep_w >> 16) & 0xffu;
+    return (active == (uint32_t)mode) ? OG_OK : OG_IO;
+}
+
+int og_fw_cp_get_mode(uint32_t *out_mode)
+{
+    if (!out_mode) return -1;
+    uint32_t rep_w = 0u;
+    if (cp_ogcp_rpc(OG_CP_OP_GET_STATE, 0u, 0u, &rep_w) != 0)
+        return -1;
+    uint32_t active = (rep_w >> 16) & 0xffu;
+    if (active >= OG_MODE_COUNT) return -1;
+    *out_mode = active;
+    return 0;
+}
+
+og_status og_fw_apply(og_mode mode, og_mode prev_mode, int ntsc)
+{
+    og_status s = og_fw_mpr_set_mode(mode, ntsc);
+    if (s == OG_OK) {
+        s = og_fw_cp_set_mode(mode, ntsc);
+        if (s != OG_OK) {
+            /* Roll libmpr.so back to previous mode so AP/MPR/CP stay strictly consistent. */
+            if (og_fw_mpr_set_mode(prev_mode, ntsc) != OG_OK)
+                s = OG_UNDO_FAILED;
+        }
+    }
+    og_event ev = {
+        .source = OG_SOURCE_AP,
+        .event = OG_EVENT_FW_SYNC,
+        .mode = (uint32_t)mode,
+        .result = (int32_t)s,
+        .arg0 = ((uint32_t)prev_mode << 8) | (uint32_t)(ntsc ? 0u : 1u),
+        .arg1 = (__atomic_load_n(&og_cp_seq, __ATOMIC_RELAXED) << 16) |
+                (__atomic_load_n(&og_mpr_seq, __ATOMIC_RELAXED) & 0xffffu),
+        .flags = OG_EVENT_UNCORRELATED
+    };
+    og_event_runtime_emit(&ev);
+    return s;
+}

@@ -1,0 +1,82 @@
+# Method 12: Uncropped Full-Frame 4K 60P / 50P (XAVC S & XAVC HS + Real Proxy)
+
+[中文](README.md) · [Implementation & Full-Stack Details](IMPLEMENTATION.md) · [Native Source](../../native/uncropped-4k60-ff/README.md) · [Modification methods](../../README.en.md#2-modification-methods)
+
+Stock Sony ILCE-7M4 (A7 IV) firmware forces an **APS-C / Super 35 (~1.5×) crop** in 4K 60P/50P. This method activates full-frame high-speed sensor readout mode **`0x5002` (`3504 × 2336` full-width 1:1 square pixels)** and scales it in real time via CP dual-core `SRC1` to `3840 × 2160`, adding two dedicated full-frame entries at the top of the Movie File Format menu (`MID 34`): **`XAVC S 4K 60/50P FF`** (H.264) and **`XAVC HS 4K 60/50P FF`** (H.265/HEVC), across both **NTSC 60P and PAL 50P**, with Active EIS FOV parity and **real 720p/1080p dual-stream Proxy recording**.
+
+## Video Stream Pipeline (Main Stream + Real Proxy + Live View)
+
+```mermaid
+flowchart TD
+    subgraph CTRL["Control Plane: Menu, Zero Crop-Flash & Transition Guards"]
+        MENU["User selects MID 34 entry
+0x1606: XAVC S 4K 60/50P FF (H.264)
+0x1607: XAVC HS 4K 60/50P FF (H.265)"] --> AP["AP appFw.so (R358 / R359)
+Direct S-FF <-> HS-FF & OG <-> FF switching
+Preemptive CMD 0x40A2/0x40A3 (FF) on Playback exit / MR switch
+Lock-free R359 frame-rate race & REC guard
+Transparent Proxy pass-through (PRM 0x5A7)"]
+    end
+
+    subgraph CP_PIPE["CP / ISP Pipeline (CPAPP-B.BIN, Drive Mode 0x5002)"]
+        SEN["1. Full-Frame 60/50fps Sensor Readout
+Drive mode 0x5002: 3504 x 2336 (uncropped full-frame)
+STBY uses 0x0B20 (2160x1214), REC switches to 0x5002"]
+        --> SGC["2. SGC / STP / Active EIS Geometry
+is_ff_movie_cp locks full-width movie SGC 0x001113B4 (3504x2336)
+Eliminates stock 0x00C01A48 (1754x2336) 2:1 LCD stretch
+3520/3504 STP table + Active EIS UPM (5946x3344) FOV parity"]
+        SGC --> L2["3. L2 Processing (TDL / DST / VFX)
+R347 bypasses direct-link DCE false check
+R350/R351 aborts unwritten 0x5002->0x0B20 frames ([img+0x11F6]=1)
+Eliminates 167 ms stale-frame jump on REC stop"]
+        L2 --> SRC1["4. Dual-Core SRC1 Real-Time Scale (3504x1971 -> 3840x2160)
+0xA329EE DMM hold protects in/out buffers
+Splits two DMA outputs: IMYCO0 & IMYCO1"]
+    end
+
+    subgraph AV_PIPE["AVCAM Encode & Proxy Pipeline (av-cam.bin, LIRO RTOS)"]
+        SRC1 -->|"Channel 0: IMYCO0 (full 3840x2160 10-bit 4:2:2)
+DMM pool 0x488"| LIRO["5a. R344 LIRO RTOS Frame Identity Table
+Wrapped with native sns_ctx / loc_cpu / unl_cpu
+Prevents IMLENCSTAT/VDT preemption deadlock on TSKVIDENC"]
+        LIRO --> ENC0["6a. Imola HW Video Encoder ch=0 (Main Stream)
+Encodes XAVC S (H.264) or XAVC HS (H.265)
+4K 60P / 50P across all 7 bitrate/chroma profiles"]
+
+        SRC1 -->|"Channel 1: IMYCO1 (pitch 3840x2160 / disp_w 3824x2160)
+R350 16-px right margin prevents VFY edge bright line"| VFY["5b. Live-View Display (VFY 4x Downscale)
+AP forces red REC border via PRM[0x643]=0"]
+        VFY --> LCD["LCD / EVF 16:9 Uncropped Live View"]
+
+        SRC1 -->|"When Proxy ON (IMYCO1 3824x2160)"| SRC0["5c. AVCAM VDT + FF Proxy SRC0 (4 Pure-Branch Hooks)
+0x1DE350 allows 3824x2160 -> 720p/1080p @ <=60fps
+0x1C66A0 computes exact 1280x720 / 1920x1080 using w=3840
+0x1C69CC / 0x1C75FC allocate dedicated pool 0x487 (3.31 MB x 8)"]
+        SRC0 --> ENC1["6b. Imola HW Video Encoder ch=1 (Real Proxy)
+Simultaneously encodes 720p / 1080p Proxy stream
+Zero contention with main 0x488 pool"]
+    end
+
+    subgraph MUX["Muxing & Storage (libInfraAvbbc.so -> libmpr.so)"]
+        ENC0 --> MPR["7. libmpr.so (R357 Dual-Codec Validation)
+4 gates allow all 7 AVC/HEVC 60P/50P profiles
+Dual-stream EncOpen2 muxes main + proxy clips"]
+        ENC1 --> MPR
+        MPR --> SD["8. Written to SD Card: Full-Frame 4K 60/50P MP4 + Optional Proxy MP4"]
+    end
+
+    AP -.->|"Movie params & FF crop sync"| SGC
+    AP -.->|"Dual-codec / NTSC-PAL PRMs"| MPR
+```
+
+## Supported Bitrate Profiles & Validation Boundaries
+
+All 7 profiles across NTSC 60P and PAL 50P are supported:
+- **XAVC S 4K 60/50P FF (H.264)**: `200M 4:2:2 10bit`, `150M 4:2:0 8bit`.
+- **XAVC HS 4K 60/50P FF (H.265/HEVC)**: `200M 4:2:2 10bit`, `150M 4:2:0 10bit`, `100M 4:2:2 10bit`, `75M 4:2:0 10bit`, `45M 4:2:0 10bit`.
+
+**Validation status**:
+- `R358 (6.93)` passed on-camera verification for NTSC 60P & PAL 50P H.264/HEVC recording, direct `S-FF ↔ HS-FF` switching, Active EIS FOV parity, zero crop-flash on Playback exit/MR switch, and clean LCD edges.
+- `7.00` passed on-camera confirmation for real 720p/1080p Proxy recording in both PAL 50P and NTSC 60P full-frame modes.
+- `7.02` closed the post-OpenGate `HS-FF → S-FF` `NR_BEFORE_MISMATCH` revert race via dual-ASLR offline verification; final on-camera confirmation for the unified `7.02–7.03` build remains pending.

@@ -93,6 +93,8 @@ Fastboot 路线需要 **Multi 接口刷机线与 RP2040-Zero 启动桥**，普�
 | 自定义 LUT（自定义创意外观） | 从 SD 卡单独导入转换后的 JSON LUT；16 个槽位可随时替换，支持触摸编号栏选择预览、8 项微调与 1 项强度、全 34 语言更名与 Fn 菜单接入，开机初次使用约 1 秒载入。 | [使用方法](methods/08-custom-lut/README.md) |
 | Shell / SSH | 网络 Telnet、USB Shell、SSH / SFTP（含 8 文件 RAM 有界日志升级）与 Multi UART root 终端的开启及集成方法。 | [使用方法](methods/09-shell-access/README.md) |
 | 白平衡优化 | 氛围优先 −1、标准 0、白色优先 97，沿用原有 AWB 优先设置。 | [使用方法](methods/10-awb-priority/README.md) |
+| OpenGate（3:2 片门全开视频） | 原厂视频菜单直切 4K（3840×2560）与 5.7K（5760×3840）3:2 片门全开录制（NTSC 24p / PAL 25p）；四核纯固件分支、零黑屏预览刷新、5.7K 回放防卡死、与代理录制双向互斥。 | [使用方法](methods/11-open-gate/README.md) |
+| 无裁切全画幅 4K 60P / 50P | 启用全画幅 `0x5002`（3504×2336）高速读出与双核 `SRC1` 实时缩放，新增 `XAVC S`（H.264）与 `XAVC HS`（H.265）全画幅 4K 60P/50P，支持 Active EIS 视野对齐与 720p/1080p 真代理录制。 | [使用方法](methods/12-uncropped-4k60-ff/README.md) |
 
 ### 文档导航
 
@@ -176,6 +178,8 @@ py -3 -m venv .venv
 | [QAQLeonard/a7c2-fl23-research](https://github.com/QAQLeonard/a7c2-fl23-research) | FL2 / FL3 参数与安装研究。 |
 | [Hearts-Ace/sony-a7r5-custom-firmware](https://github.com/Hearts-Ace/sony-a7r5-custom-firmware) | 原生色彩参数、网格生命周期、LUT 拟合思路与合成大色卡参考；特别感谢项目作者 **Hearts-Ace 对训练方法的大力支持**。 |
 | [751K/sony-look-bridge](https://github.com/751K/sony-look-bridge) | Sony Edit 的 RAW 显影算子与创意外观矩阵/Gamma 实现，为 M4 电脑模型的原生处理前段提供运算基础。 |
+| [ArcaneLantern/a7iv-open-gate-test](https://github.com/ArcaneLantern/a7iv-open-gate-test/tree/2f2a02190808797a01b31a27d5eb17cfea3d4820) | A7 IV 3:2 片门全开（OpenGate）早期测试、传感器读出与视频管线实验参考。 |
+| [leogenot/sony-a7m4-custom-firmware-open-gate](https://github.com/leogenot/sony-a7m4-custom-firmware-open-gate) | A7 IV OpenGate 自定义固件设计、传感器/编码参数表差分与原生菜单集成参考。 |
 | [DavidBuchanan314/fwtool.py](https://github.com/DavidBuchanan314/fwtool.py/tree/a7iv) 与 [ma1co/fwtool.py](https://github.com/ma1co/fwtool.py) | 固件容器格式与解包方法。 |
 | [ma1co/Sony-PMCA-RE](https://github.com/ma1co/Sony-PMCA-RE) | 索尼相机协议与固件研究。 |
 | [q19032/Sony-firmware-unpacker](https://github.com/q19032/Sony-firmware-unpacker) | 固件解密与密钥推导研究。 |

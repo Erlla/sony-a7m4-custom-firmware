@@ -1,0 +1,77 @@
+/* GPL-3.0. Unified Format policy (NTSC 24p + PAL 25p) and serialized reconfiguration state. */
+#ifndef OG_MOVIE_FORMAT_H
+#define OG_MOVIE_FORMAT_H
+#include <stdint.h>
+#include "event_log.h"
+#include "og.h"
+
+typedef struct {
+    og_mode mode;
+    char label[32];
+    uint32_t width, height, fps_num, fps_den, target_bitrate;
+} og_movie_profile;
+
+typedef struct {
+    uint32_t xavc_s_4k, frame_rate_24p, quality_422_10_100m;
+    uint32_t frame_rate_25p, quality_25p_422_10_140m;
+} og_native_values;
+
+typedef struct {
+    og_mode mode;
+    uint32_t format, frame_rate, quality;
+    uint32_t width, height;
+} og_movie_config;
+
+typedef enum { OG_READOUT_FULL, OG_READOUT_FORCED_CROP, OG_READOUT_CROP, OG_READOUT_UNKNOWN } og_readout;
+typedef struct {
+    og_movie_config config;
+    uint64_t context_id;
+    int movie, ntsc, proxy, recording, writer_busy, ready;
+    og_readout readout;
+} og_movie_observation;
+
+typedef enum {
+    OG_SWITCH_OK, OG_SWITCH_PENDING, OG_SWITCH_BUSY, OG_SWITCH_UNSUPPORTED,
+    OG_SWITCH_NOT_READY, OG_SWITCH_SUBMIT_FAILED, OG_SWITCH_APPLY_FAILED,
+    OG_SWITCH_BACKEND_FAILED, OG_SWITCH_NOT_SAVED, OG_SWITCH_RECOVERY_FAILED,
+    OG_SWITCH_STALE, OG_SWITCH_CANCELLED, OG_SWITCH_INVALID
+} og_switch_result;
+typedef enum { OG_SWITCH_IDLE, OG_SWITCH_WAITING, OG_SWITCH_APPLIED, OG_SWITCH_FAULT } og_switch_phase;
+
+typedef struct {
+    void *user;
+    int (*submit)(void *, uint64_t, const og_movie_config *);
+    og_status (*apply)(void *, og_mode);
+    og_status (*save)(void *, og_mode);
+} og_movie_ops;
+
+typedef struct {
+    og_native_values native;
+    og_movie_ops ops;
+    og_movie_config active, target, previous;
+    og_switch_phase phase;
+    og_switch_result result, failure;
+    uint64_t request_id, context_id;
+    int recovering, cancelled, save_pending;
+    void *trace_user;
+    void (*trace)(void *, const og_event *);
+} og_movie_switch;
+
+void og_movie_set_trace(og_movie_switch *, void (*)(void *, const og_event *), void *);
+const og_movie_profile *og_movie_profile_for(og_mode mode);
+og_switch_result og_movie_switch_init(og_movie_switch *, const og_native_values *,
+                                      const og_movie_ops *, const og_movie_observation *);
+og_switch_result og_movie_target(const og_native_values *, og_mode,
+                                 const og_movie_config *ordinary, og_movie_config *out);
+og_switch_result og_movie_target_for(const og_native_values *, og_mode, int ntsc,
+                                     const og_movie_config *ordinary, og_movie_config *out);
+og_switch_result og_movie_request(og_movie_switch *, const og_movie_config *,
+                                  const og_movie_observation *);
+og_switch_result og_movie_safe_point(og_movie_switch *, uint64_t,
+                                     const og_movie_observation *, int parameters_quiesced);
+og_switch_result og_movie_complete(og_movie_switch *, uint64_t, int native_result,
+                                   const og_movie_observation *);
+og_switch_result og_movie_cancel(og_movie_switch *, uint64_t);
+int og_movie_frame_rate_allowed(const og_movie_switch *, uint32_t frame_rate);
+int og_movie_can_record(const og_movie_switch *, const og_movie_observation *);
+#endif
