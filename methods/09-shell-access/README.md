@@ -1,6 +1,6 @@
 # Shell / SSH：网络、USB 与 Multi UART
 
-[English](README.en.md) · [返回 Fastboot 修改方法](../../README.md#二fastboot-修改方法)
+[English](README.en.md) · [返回修改方法](../../README.md#二修改方法)
 
 为 Sony ILCE-7M4（A7 IV）提供四种 root 终端接入方法。普通系统以官方 **6.02** 的已核对 ELF 布局为基线，Telnet/USB 创建代码来自官方 **1.05 的 p15**；UART 使用 p1 原有的 BusyBox ash。
 

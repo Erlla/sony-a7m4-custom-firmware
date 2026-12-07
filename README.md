@@ -76,7 +76,7 @@ https://github.com/Erlla/sony-a7m4-custom-firmware/blob/main/no-fastboot-install
 
 固件安装包、M4 相机工具及 Fastboot 工具包请前往 [Releases](https://github.com/Erlla/sony-a7m4-custom-firmware/releases) 下载。相机工具不校验卡上的固件包，请按安装指南核对文件与操作条件。
 
-## 二、Fastboot 修改方法
+## 二、修改方法
 
 Fastboot 路线需要 **Multi 接口刷机线与 RP2040-Zero 启动桥**，普通 USB 数据线不能代替。先完成[接线](docs/wiring.md)、[环境配置](docs/setup.md)与本机备份，再按下表进入对应方法。功能修改源码与安装方式分别说明，组合使用请查看各方法的集成说明。
 更容易焊接的PCB版本Fastboot工具[Sony-Fastboot工具板](https://oshwhub.com/erlla/project_qivjuwle?jlc_vid=QwIMXwUAR1VfBAEET1VYV1EER1VfBQZfQgVbBFUFT1YxVlNfQVBZVFJXT1lbVTtWKAkaExQVTU5BCBcOAAkbBUoFGAxRDQlbHxQMSQMF)

@@ -1,6 +1,6 @@
 # Shell / SSH: network, USB and Multi UART
 
-[中文](README.md) · [Fastboot modification methods](../../README.en.md#2-fastboot-modification-methods)
+[中文](README.md) · [Modification methods](../../README.en.md#2-modification-methods)
 
 Four root-terminal access methods are documented for Sony ILCE-7M4 / A7 IV. The normal-system recipes use the verified official **6.02** ELF layouts; the ULOGIO creation routines come from official **1.05 p15**. UART uses the existing BusyBox ash in p1.
 
