@@ -8,7 +8,7 @@
 |---|---|---|---|
 | Telnet | IP 网络 TCP 23；免口令、明文 | 普通拍摄系统 | [恢复 ULOGIO 网络和 USB 终端](telnet-usb.md) |
 | USB Shell | Sony 服务 USB bulk；Senser 服务认证 | 普通拍摄系统 | [同一套 ULOGIO 修改](telnet-usb.md#开启与关闭-usb-终端) |
-| SSH / SFTP | IP 网络 TCP 22；公钥认证，登录名 service、实际 UID/GID 0 | 普通拍摄系统 | [复用 sshd，补齐启动与账号](ssh-sftp.md) |
+| SSH / SFTP | IP 网络 TCP 22；公钥认证，登录名 service、实际 UID/GID 0 | 普通拍摄系统 | [复用 sshd，补齐启动与账号（含 8 文件 RAM 有界日志升级）](ssh-sftp.md) |
 | Multi UART | Multi 线、RP2040 和 Cetus 桥接；115200 8N1 | p1 更新系统 | [建立独立 UART root shell](uart.md) |
 
 SFTP 是 SSH 的子系统，Wi-Fi 是 IP 网络承载，不分别增加一种 Shell。Sony USB bulk 终端不依赖 USB 网卡；Multi UART 在相机侧走 CP 串口，不是普通 USB 终端。

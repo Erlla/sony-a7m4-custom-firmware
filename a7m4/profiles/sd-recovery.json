@@ -1,8 +1,11 @@
 {
   "schema": 1,
   "approved_initrd_hashes": {
-    "bd81714ed85b175ad6da41947adcb80b7b3deb965c23aab04c84901c99e52d98": "Previously verified modified SD updater; exact initrd identity required"
+    "2aea454ee676c2019ea44026cb15421756ef0631ef45ce5311d168c0f8b318e5": "Official 3.02 / 6.02 shared stock SD updater environment; verified on-body 3.02 to 6.02 recovery",
+    "bd81714ed85b175ad6da41947adcb80b7b3deb965c23aab04c84901c99e52d98": "Previously verified modified 6.x SD updater; exact initrd identity required",
+    "d385a2ba5cdf51a6cf80f2de6ec259aa9198c702b144ae70488579b84e6afec2": "Verified custom patched SD updater (full p1 337b294c..., verifyKey=0, version check=1)",
+    "6e506948cdc86752c6f8702366802db6d62a612922e304013c345fff4f9473f5": "Verified custom patched SD updater matching d385 file-by-file and metadata (full p1 6279139a..., verifyKey=0, version check=1)"
   },
   "product": "ILCE-7M4",
-  "scope": "Exact reviewed modified updater initrd only; not a generic stock-firmware profile"
+  "scope": "Exact reviewed official 3.02/6.02 and custom patched updater initrds only; unknown environments remain refused"
 }

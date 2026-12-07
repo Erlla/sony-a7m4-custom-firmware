@@ -4,7 +4,7 @@ English · [中文](README.md) · [Home](../../README.en.md)
 
 For a camera **already in fastboot**, this tool backs up the current body, prepares internal recovery flags, and reboots into the existing SD updater. The camera installs **`BODYDATA.DAT` from the root of the card in slot 1**. No firmware package is included.
 
-**ILCE-7M4 only. The exact updater initrd SHA-256 must match the [reviewed profile](../../a7m4/profiles/sd-recovery.json), which currently lists one previously verified modified updater. This is not blanket support for stock or custom firmware.** Do not add an unknown hash just to bypass refusal. A damaged updater, card-reading path or earlier boot stage may prevent recovery.
+**ILCE-7M4 only. The exact updater initrd SHA-256 must match the [reviewed profile](../../a7m4/profiles/sd-recovery.json), which currently lists four reviewed updater environments (the official 3.02 / 6.02 shared updater `2aea454e…` and three verified custom patched updaters `bd81714e…`, `d385a2ba…`, and `6e506948…`). This is not blanket support for stock or custom firmware.** Do not add an unknown hash just to bypass refusal. A damaged updater, card-reading path or earlier boot stage may prevent recovery.
 
 Use a sufficiently charged **original Sony battery** and reliable power. Read the [risk and backup requirements](../../README.en.md#risk-and-mandatory-backups). The recovery entry automatically writes the prepared trigger, verifies readback and reboots without another interactive confirmation. Prepare the correct DAT first.
 

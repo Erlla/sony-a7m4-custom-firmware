@@ -1,6 +1,6 @@
 # Custom LUTs: SD import and independent adjustments
 
-[中文](README.md) · [Implementation](IMPLEMENTATION.md) · [JSON contract](FORMAT.md) · [Integration](INTEGRATION.md) · [Training results](../../docs/custom-lut-training/README.en.md) · [Agent training method](../../docs/custom-lut-training/AGENT_TRAINING.en.md) · [Interface language resources](UI-LANGUAGES.en.md) · [Joystick and dial input](INPUT.en.md)
+[中文](README.md) · [Implementation](IMPLEMENTATION.md) · [JSON contract](FORMAT.md) · [Integration](INTEGRATION.md) · [Training results](../../docs/custom-lut-training/README.en.md) · [Agent training method](../../docs/custom-lut-training/AGENT_TRAINING.en.md) · [Interface language resources](UI-LANGUAGES.en.md) · [Joystick and dial input](INPUT.en.md) · [34-language rename & Fn menu](FN-MENU.en.md)
 
 See the [runtime cleanup method](RUNTIME-CLEANUP.en.md) for the source reductions and current component identities. The maintainer tested the cleaned integrated firmware and reported normal operation with no observed problems.
 
@@ -13,7 +13,7 @@ Adds Custom LUTS under Exposure/Color → Color/Tone on the Sony A7 IV (ILCE-7M4
 
 ## Operation
 
-On builds with the shortcut, open Custom Key/Dial Set. for stills or movies and assign Custom LUTS under Color/Tone to a camera button. From the shooting screen, press the button to open the LUT slot selector. This was confirmed on an ILCE-7M4. [Shortcut registration and routing](IMPLEMENTATION.md#lut-shortcut)
+On builds with the shortcut, open Custom Key/Dial Set. for stills or movies and assign Custom LUTS / Custom Creative Look under Color/Tone to a camera button. On builds with [34-language renaming and Fn-menu integration](FN-MENU.en.md), the menu title is aligned across all 34 languages (e.g., "Custom Creative Look") and `MID 1589` can also be added under Fn Menu Settings → Exposure/Color → Color/Tone. The custom-button route was confirmed on an ILCE-7M4; the 34-language rename and Fn-grid activation have passed offline dual-ASLR emulation and remain pending on-camera verification. [Shortcut registration and routing](IMPLEMENTATION.md#lut-shortcut)
 
 Put converted `.json` files in `PRIVATE/M4ROOT/GENERAL/LUT/`. Open Custom LUTS, press Left to enter import, choose the card and file, and follow the on-camera import/replacement flow. Select a look using direction keys, the joystick, a dial or the left touch column. Press Right for the detailed editor, select a control with Left/Right, and change it with Up/Down, a dial or the on-screen controls. A right dial turn moves down in lists or increases the selected adjustment; a left turn does the reverse. Confirm saves; Cancel restores the previous selection/settings. Reset restores the look's defaults and 100% strength. The deletion page supports removing the current look or clearing all looks.
 

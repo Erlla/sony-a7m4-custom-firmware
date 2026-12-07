@@ -6,7 +6,7 @@ This update addresses the internal LUT interface described in [Issue #49](https:
 
 ## Resource placement
 
-IDs `0x0204E85E`–`0x0204E88F` live in the 34 common `share/app/string_<language>.uxc` banks (`0x27`), shared by landscape and portrait views. Each index grows from 2142 to 2192 entries. Existing index values and record contents remain intact; the record area moves after the expanded index. Common banks have room that some portrait banks lack within the native 16-bit record-offset limit.
+IDs `0x0204E85E`–`0x0204E88F` live in the 34 common `share/app/string_<language>.uxc` banks (`0x27`), shared by landscape and portrait views. Each index grows from 2142 to 2192 entries. Existing index values and record contents remain intact; the record area moves after the expanded index. Common banks have room that some portrait banks lack within the native 16-bit record-offset limit. To rename the title (`0x0204E85E` and `0x0200AB75` across all 102 banks) to "Custom Creative Look" across all 34 languages and add Fn-menu support, see [FN-MENU.en.md](FN-MENU.en.md).
 
 Custom shutter and focus sounds use orientation-specific bank `0x05`. Both mechanisms use the original AP language table and the same `libObj` database, XDB routing and UXC lookup. No separate language preference or replacement language switcher is introduced. LUT IDs do not overwrite sound strings.
 

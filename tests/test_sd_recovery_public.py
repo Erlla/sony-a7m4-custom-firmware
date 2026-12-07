@@ -48,7 +48,11 @@ def test_packaged_profile_has_no_local_runtime_or_generic_wildcard():
     assert config['product'] == 'ILCE-7M4'
     assert 'python_runtime' not in config
     assert list(config['approved_initrd_hashes']) == [
-        'bd81714ed85b175ad6da41947adcb80b7b3deb965c23aab04c84901c99e52d98']
+        '2aea454ee676c2019ea44026cb15421756ef0631ef45ce5311d168c0f8b318e5',
+        'bd81714ed85b175ad6da41947adcb80b7b3deb965c23aab04c84901c99e52d98',
+        'd385a2ba5cdf51a6cf80f2de6ec259aa9198c702b144ae70488579b84e6afec2',
+        '6e506948cdc86752c6f8702366802db6d62a612922e304013c345fff4f9473f5',
+    ]
 
 
 def test_missing_local_assets_stop_before_hardware(tmp_path):

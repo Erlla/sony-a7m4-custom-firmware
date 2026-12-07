@@ -64,6 +64,34 @@ python -m a7m4.offline resign local/prepared.DAT --private-key keys/published/A7
 
 **重新签名不会修复错误的内层包。** 若改变明文，需要更新镜像 CRC 清单、UDTRFIRM 头 CRC、UFU 1024 字节块校验，并按原 AES/帧格式重加密。此过程的独立代码在 [firmware.py](../../a7m4/firmware.py)。单独给原厂 DAT 重签名，也不会自动让尚未改过信任配置的相机接受它。
 
+## 直接对 `BODYDATA.DAT` 内置更新器打 `verifyKey` 补丁并深度校验
+
+如果需要在构建或再封装 `BODYDATA.DAT` 时，把升级包自带的 `0400_updater/dev/nflasha1` 也同步修改为“已打 `verifyKey` 补丁 + 替换 `etc/VerificationKey.pem`”的版本（防止通过 SD 升级后把机内更新器刷回原厂验签状态），可使用仓库新增的离线工具 [tools/bodydata_verifykey](../../tools/bodydata_verifykey/README.md)：
+
+```powershell
+# 1. 打补丁并重加密、RSA-2048 重签（建议传入自有 --key / --pub；默认指向 keys/published）
+python -X utf8 tools/bodydata_verifykey/cli.py build `
+  --src local/BODYDATA.DAT `
+  --out output/BODYDATA_mod.DAT `
+  --key local/my-keys/updater-private.pem `
+  --pub local/my-keys/updater-public.pem
+
+# 2. 独立 12 项深度校验（C1–C14），可选提供 --source 做逐帧与 initrd 逐文件对比
+python -X utf8 tools/bodydata_verifykey/cli.py verify `
+  --dat output/BODYDATA_mod.DAT `
+  --source local/BODYDATA.DAT `
+  --pub local/my-keys/updater-public.pem `
+  --key local/my-keys/updater-private.pem
+```
+
+该工具一次完成以下完整链路并保持输出与源包同尺寸（帧数不变）：
+1. 解码 UFU / FDAT（前 512 B AES-128-ECB + 其余帧 AES-256-CBC），定位固件 TAR 内的 `0400_updater/dev/nflasha1` 与 `0401_updater_sum/updater.sum`。
+2. 从 FAT12 取出 `boot/initrd.img` 并用外部 `squashfs-tools-ng`（按 `--tools-dir` / `A7M4_SQUASHFS_DIR` / `vendor/local/bin` / `PATH` 解析）解包；优先通过 `.dynsym` 定位 4 个更新器库的 `verifyKey` 符号（核对入口序言或幂等跳过已打补丁的库），写入 `00 00 80 52 C0 03 5F D6`，并将 `etc/VerificationKey.pem` 替换为与私钥配对的公钥。
+3. 重建 SquashFS 并写回 FAT12，更新 `p1chksum`（MD5）与 `0401_updater_sum/updater.sum`（`nflasha1` CRC32）；仅从首个改动帧起重算帧校验和与 CBC 密文，重算 `[0x7C, end-12-256)` 的 RSA-2048 签名与 `DEND` CRC32。
+4. `verify` 子命令独立执行 **C1–C14 共 12 项检查**：UFU TLV 结构、DEND CRC32、全部 1024 B 帧校验和与末块标志、UDTRFIRM 头 CRC/版本/机型、包内与外部公钥 RSA 验签、4 库 `verifyKey` 入口字节、`p1chksum` MD5、`updater.sum` CRC32、相对源包的逐帧明文/initrd 差异边界以及密钥对一致性。
+
+**注意**：本工具同样不取消外层 RSA 验签，生成的 `BODYDATA_mod.DAT` 只能安装到**已经信任同一条公钥且已打 `verifyKey` 补丁**的机身上。
+
 ## 恢复与边界
 
 用 `python -m a7m4 maintain --action restore_official` 或对应 BAT 选择**同机、同固件基线、改动前的完整备份**。工具校验备份绑定及除 PEM/入口补丁外的逻辑文件与元数据一致性，拒绝用另一个版本的更新器覆盖当前基线。

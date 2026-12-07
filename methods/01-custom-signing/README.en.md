@@ -63,6 +63,28 @@ The signer bounds-checks UFU big-endian length/tag chunks, locates FDAT's final 
 
 Re-signing does not repair internal firmware. Modified plaintext needs updated image checksum manifests, UDTRFIRM header CRC, 1024-byte UFU block sums and correct AES re-encryption. [firmware.py](../../a7m4/firmware.py) provides the independent implementation. Re-signing an original package cannot bootstrap trust on an unmodified updater.
 
+## Patching the embedded updater inside `BODYDATA.DAT` and deep verification
+
+When producing a self-signed `BODYDATA.DAT` whose embedded `0400_updater/dev/nflasha1` should also retain the 4-library `verifyKey` patch and custom `etc/VerificationKey.pem` (so SD installation does not revert the camera's updater back to stock verification), use the offline tool in [tools/bodydata_verifykey](../../tools/bodydata_verifykey/README.md):
+
+```powershell
+# 1. Patch embedded nflasha1, re-encrypt from first modified frame, and re-sign with RSA-2048
+python -X utf8 tools/bodydata_verifykey/cli.py build `
+  --src local/BODYDATA.DAT `
+  --out output/BODYDATA_mod.DAT `
+  --key local/my-keys/updater-private.pem `
+  --pub local/my-keys/updater-public.pem
+
+# 2. Run 12-point deep verification (C1-C14), optionally diffing against --source
+python -X utf8 tools/bodydata_verifykey/cli.py verify `
+  --dat output/BODYDATA_mod.DAT `
+  --source local/BODYDATA.DAT `
+  --pub local/my-keys/updater-public.pem `
+  --key local/my-keys/updater-private.pem
+```
+
+The tool preserves exact DAT size and frame count while automating: UFU/FDAT decoding, FAT12/SquashFS extraction via locally supplied `squashfs-tools-ng` (`--tools-dir`, `A7M4_SQUASHFS_DIR`, `vendor/local/bin` or `PATH`), `.dynsym`-first `verifyKey` patching across all four libraries, `VerificationKey.pem` replacement, `p1chksum` MD5 and `updater.sum` CRC32 updates, incremental CBC re-encryption, RSA-2048 re-signing, and 12-point verification (C1–C14). It still requires the target camera's currently installed updater to trust the matching public key.
+
 ## Restoration and validation limits
 
 Use `python -m a7m4 maintain --action restore_official` with a **complete pre-modification backup from the same camera and firmware base**. The host verifies content binding and logical files/metadata beyond the permitted PEM/entry changes, refusing unrelated firmware versions.

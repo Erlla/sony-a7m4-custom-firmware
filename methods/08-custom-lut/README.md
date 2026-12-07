@@ -1,6 +1,6 @@
 # 自定义 LUT：SD 卡导入与独立微调
 
-[English](README.en.md) · [修改位置与实现](IMPLEMENTATION.md) · [JSON 格式](FORMAT.md) · [与其他方法组合](INTEGRATION.md) · [训练结果](../../docs/custom-lut-training/README.md) · [Agent 训练方法](../../docs/custom-lut-training/AGENT_TRAINING.md) · [界面英文资源](UI-LANGUAGES.md) · [摇杆与拨轮输入](INPUT.md)
+[English](README.en.md) · [修改位置与实现](IMPLEMENTATION.md) · [JSON 格式](FORMAT.md) · [与其他方法组合](INTEGRATION.md) · [训练结果](../../docs/custom-lut-training/README.md) · [Agent 训练方法](../../docs/custom-lut-training/AGENT_TRAINING.md) · [界面英文资源](UI-LANGUAGES.md) · [摇杆与拨轮输入](INPUT.md) · [34 语言更名与 Fn 菜单](FN-MENU.md)
 
 运行时代码精简及当前组件身份见[精简方法](RUNTIME-CLEANUP.md)。维护者已测试精简后的组合固件，反馈运行正常、未发现问题。
 
@@ -13,7 +13,7 @@
 
 ## 使用
 
-在支持此功能的组合固件上，进入照片或视频的“自定键/转盘设置”，在“颜色/色调”中把“自定义 LUTS”分配给机身按键。回到拍摄画面，按该键即可打开 LUT 槽位选择页。此入口已在 ILCE-7M4 实机确认。[快捷键修改位置与方法](IMPLEMENTATION.md#lut-shortcut)
+在支持此功能的组合固件上，进入照片或视频的“自定键/转盘设置”，在“颜色/色调”中把“自定义 LUTS / 自定义创意外观”分配给机身按键；若已集成 [34 语言更名与 Fn 菜单方法](FN-MENU.md)，还可在“Fn 菜单设置 → 曝光/颜色 → 颜色/色调”中将其加入 Fn 12 宫格快捷菜单（菜单名称按 34 种语言统一为“自定义创意外观 / Custom Creative Look”）。回到拍摄画面，按自定义键或从 Fn 菜单点选即可打开槽位选择页。机身按键入口已在 ILCE-7M4 实机确认；Fn 菜单与 34 语言更名目前已完成双 ASLR 离线验证，待实机验收。[快捷键修改位置与方法](IMPLEMENTATION.md#lut-shortcut)
 
 1. 将转换好的 `.json` 文件放到 SD 卡的 `PRIVATE/M4ROOT/GENERAL/LUT/` 目录。
 2. 打开“自定义 LUTS”，按左键进入导入，选择存储卡和滤镜文件，按界面提示导入或替换槽位。

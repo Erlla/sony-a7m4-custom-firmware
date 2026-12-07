@@ -83,15 +83,15 @@ The Fastboot route requires a **Multi-port flashing cable and an RP2040-Zero boo
 | Method | Function | Guide |
 |---|---|---|
 | SD update recovery | Trigger the camera's SD recovery updater from Fastboot while preserving same-body settings. | [Instructions](methods/00-sd-recovery/README.en.md) |
-| Custom update signing | Replace the update key and modify key verification to support self-signed packages. | [Instructions](methods/01-custom-signing/README.en.md) |
+| Custom update signing | Replace the update key and modify key verification for self-signed packages, plus a standalone `BODYDATA.DAT` embedded-updater patch and 12-point deep-verify tool. | [Instructions](methods/01-custom-signing/README.en.md) |
 | Firmware version display | Set the firmware version reported by the camera. | [Instructions](methods/02-firmware-version/README.en.md) |
 | FL2 / FL3 port | Port FX2 FL2/FL3 Creative Looks and colour configuration, and embed two alternative parameter sets in RAW files for direct selection in Edit. | [Instructions](methods/03-fl2-fl3/README.en.md) |
 | Third-party batteries | Show battery percentage and suppress the caution while retaining charging and temperature protection. Updates still require a Sony battery. | [Instructions](methods/04-third-party-battery/README.en.md) |
 | Lens AF capability filtering | Retain lens-reported capabilities and speed profiles; no focus-speed improvement is promised. | [Instructions](methods/05-third-party-lens-af/README.en.md) |
-| Custom sounds | Import WAVs from SD for mechanical/electronic shutters; focus and shutter sounds preempt each other, with the latest trigger taking priority and separate clips and volumes. May take a few seconds to activate after power-on. | [Instructions](methods/06-custom-sounds/README.en.md) |
+| Custom sounds | Import WAVs from SD for mechanical/electronic shutters; focus and shutter sounds preempt each other with separate clips/volumes, custom buttons and Fn-menu (Shutter/Silent) support. May take a few seconds to activate after power-on. | [Instructions](methods/06-custom-sounds/README.en.md) |
 | Custom aspect ratios | Add 17:6, 65:24, 5:4, 7:6, 21:9 and 2.35:1 with matching menu icons and JPEG / HEIF cropping; preserve RAW area and photo proportions in normal automatic review. | [Instructions](methods/07-custom-aspect-ratios/README.en.md) |
-| Custom LUTs | Import converted JSON LUTs individually from SD; 16 replaceable slots with touch selection from the number column, eight adjustments plus strength per filter, and approximately one-second loading on first use after power-on. | [Instructions](methods/08-custom-lut/README.en.md) |
-| Shell / SSH | Activation and integration of network Telnet, USB shell, SSH / SFTP and Multi UART root terminals. | [Instructions](methods/09-shell-access/README.en.md) |
+| Custom LUTs (Custom Creative Look) | Import converted JSON LUTs individually from SD; 16 replaceable slots with touch selection, eight adjustments plus strength, 34-language renaming and Fn-menu integration, and approximately one-second loading on first use after power-on. | [Instructions](methods/08-custom-lut/README.en.md) |
+| Shell / SSH | Activation and integration of network Telnet, USB shell, SSH / SFTP (including the 8-file bounded RAM-log upgrade) and Multi UART root terminals. | [Instructions](methods/09-shell-access/README.en.md) |
 | White-balance tuning | Set Ambience to −1, retain Standard at 0, and set White priority to 97 using the existing AWB settings. | [Instructions](methods/10-awb-priority/README.en.md) |
 
 ### Documentation navigation
