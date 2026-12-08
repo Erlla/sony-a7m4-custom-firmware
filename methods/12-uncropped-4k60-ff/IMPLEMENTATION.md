@@ -60,6 +60,7 @@
   - `now()` 经 `bl dlsym@plt (0x17166A0)` 调用，根除 `appFw.so` 无 `DT_BIND_NOW` 下冷启动解引用 `.plt[0]` 的 `RTLD_LAZY` SIGSEGV；
   - `r357_snapshot_frame_get()` / `r357_snapshot_rec60_get()` 在 `op->param_dirty == 0`（`nu->before` 阶段）固定读原厂 `0x530/0x53A`，修复用过 OpenGate 后 `HS-FF → S-FF` 触发 `NR_BEFORE_MISMATCH (2)` 退回普通裁切 4K 的问题；
   - `r359_prepare_og_exit()` + `0x930A604` 置 `NOP`（`1F2003D5`），支持从 tick 线程切入的 FF 经 UI 线程原子退回至 OpenGate 或任意原厂模式，并清除持久化 `intent`。
+- **帧率菜单锁定与 `OG → FF` 自动重试**：与 OpenGate 联合集成时，经 `.rela.dyn` 挂钩 `0x52F`（`0x5973F28`）与 `0x530`（`0x596FEB8`）叶节点及 4 处 `0x1C9F0C4` 可见性谓词，在 NTSC/PAL 双制式下将 `XAVC S/HS 4K 60/50P FF` 锁定为 60p/50p；同时在 `movie_adapter.c` 的 `AD_WAIT_FF_COMMIT` 中对 `OG → FF` 遇 R358 瞬态忙自动重试，避免弹回 OpenGate。
 - **真代理透传与红框**：7.00 移除早期 R355/R356 全部 34 处代理屏蔽钩子，令 FF 透传真实 `PRM 0x5A7` 下发双流 `ENC_PROXY`；挂钩 LCD/EVF `update_rec_frame` 在 FF 激活时临时置 `PRM[0x643] = 0` 显示原厂红色录制边框。
 
 ---

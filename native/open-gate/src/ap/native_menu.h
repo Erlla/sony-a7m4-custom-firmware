@@ -24,6 +24,7 @@ int og_native_menu_commit(uint32_t);
 typedef int (*og_native_predicate)(void);
 int og_native_menu_disabled(void);
 og_native_predicate og_native_option_predicate(uint32_t);
+og_native_predicate og_native_option_vis_predicate(uint32_t);
 uint32_t port_option_disabled(void *, uint32_t);
 uint32_t port_cached_option_disabled(void *, uint32_t);
 extern uint8_t og_native_option_cache[(OG_NATIVE_ALIAS_57K + 1) * 24];

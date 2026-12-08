@@ -12,7 +12,7 @@
 |---|---|---|---|
 | `appFw.so` | `nflasha15:/lib/appFw.so` | MID 34 菜单扩展（17 行，新增别名 `5641/5642`）、`og_fw_sync` 跨核同步、STR 唤醒重同步、无黑屏 VDF 刷新、5.7K 回放拦截、`PRM 0x5A7` 代理互斥、无锁防误录门控、红框提示 | [`src/ap/og_fw_sync.h`](../../native/open-gate/src/ap/og_fw_sync.h) / [`src/ap/og_fw_sync.c`](../../native/open-gate/src/ap/og_fw_sync.c) 等 24 个独立源文件 + [`reference-layout.json`](../../native/open-gate/reference-layout.json) |
 | `libmpr.so` | `nflasha15:/lib/libmpr.so` | `PHDR[15]`（`0x642000`）12 处 PC 相对纯分支钩子 + `0x650200` 状态字，接管 `0x4F01/0x4F02` 控制口，零改动原厂 `.rodata g_videoParamComb` | [`og_mpr_branch.S`](../../native/open-gate/og_mpr_branch.S) + [`build_og_mpr.py`](../../native/open-gate/build_og_mpr.py) |
-| `cpapp-b.bin` | `nflasha8:/cpapp-b.bin` | 20 路永驻 `.rodata` 冷启动门控（`0x00BA33E0..0x00BA35F0`）+ CRC 校验 RX 热代码（`0x0010A000..0x0010D000`）+ RW 影子池（`0x00114200..0x00116200`），零 `.data` 改动、零冷复位栈破坏 | [`og_cp_gates.S`](../../native/open-gate/og_cp_gates.S) / [`og_cp_branch.c`](../../native/open-gate/og_cp_branch.c) + [`designs/`](../../native/open-gate/README.md) + [`build_og_cp_avcam.py`](../../native/open-gate/build_og_cp_avcam.py) |
+| `cpapp-b.bin` | `nflasha8:/cpapp-b.bin` | 22 路永驻 `.rodata` 冷启动门控（`0x00BA33E0..0x00BA35F0`，含 2 路 LUT 3D-Grid SRAM 去重防 4K 60P 白线）+ CRC 校验 RX 热代码（`0x0010A000..0x0010D000`）+ RW 影子池（`0x00114200..0x00116200`，含 `CP_DRIVE_RECORD` 一次性物化缓存），零 `.data`/复位栈/`XN=1` 页改动 | [`og_cp_gates.S`](../../native/open-gate/og_cp_gates.S) / [`og_cp_branch.c`](../../native/open-gate/og_cp_branch.c) + [`designs/`](../../native/open-gate/README.md) + [`build_og_cp_avcam.py`](../../native/open-gate/build_og_cp_avcam.py) |
 | `DmmCfg.bin` | `nflasha8:/DmmCfg.bin` | 同步 row 241 的 5.7K 输出内存池字段（`0x43F / 0x5F2`，共 10 字节改动） | [`dmmwb4688_v1.json`](../../native/open-gate/designs/dmmwb4688_v1.json) + [`build_og_cp_avcam.py`](../../native/open-gate/build_og_cp_avcam.py) |
 | `av-cam.bin` | `nflasha3:/av-cam.bin` | `0xFFFFFFC001CE8000..0xFFFFFFC001CF4000` 纯零 RX 空洞部署 100% 无状态 `(width, height)` 分发器（6 处 OpenGate 钩子 + 58 组描述符与档位；同时包含 4 处 FF 真代理钩子） | [`og_av_branch.S`](../../native/open-gate/og_av_branch.S) + [`ogfile2560_hs_s_v2.json`](../../native/open-gate/designs/ogfile2560_hs_s_v2.json) / [`ogfile57r300m1_v4.json`](../../native/open-gate/designs/ogfile57r300m1_v4.json) + [`build_og_cp_avcam.py`](../../native/open-gate/build_og_cp_avcam.py) |
 | 34 个通用语言库 | `nflasha15:/share/app/string_*.uxc` | 追加 `0x0204E890..0x0204E895`（含 `XAVC S 4K 3:2 24/25P` 与 `XAVC S 5.7K 3:2 24/25P`） | [`build_og_uxc.py`](../../native/open-gate/build_og_uxc.py) |
@@ -38,6 +38,10 @@
   - OG 激活时经 `.rela.dyn` 挂钩真实「代理录制」菜单叶 `0x059788D8`（原 `0x01C7B55C`）与「开」选项 `0x0510E588`（原 `0x01C7B604`）实现置灰。
 - **100% 无锁起录门控**：
   - 挂钩 `0x024F1824`（`cmd 0x43`）、`0x024F17F8`（`cmd 0x44`）、`0x024F17CC`（`cmd 0x45`），**严禁调用 `native_prop_pending (0x024E394C)`**（原属性分发循环 `0x02531148` 已持有非递归互斥锁 `0x089BCB10`，重入会导致起录瞬间主线程自死锁）。
+- **固定帧率锁定、`OG → FF` 重试与 HS 4K 裁切精准判定**：
+  - 经 `.rela.dyn` 挂钩 `0x52F`（`0x5973F28 → port_hs_fps_leaf_disabled`）与 `0x530`（`0x596FEB8 → port_s4k_fps_leaf_disabled`）叶节点，并在 4 处 `0x1C9F0C4` 可见性谓词及禁用谓词中做纵深保护（`pic_pred()` 强制 `adrp+add`，杜绝静态指针表破坏 ASLR），在 NTSC/PAL 双制式下锁定 4K/5.7K OG（24p/25p）与 S/HS 4K FF（60p/50p）的「记录帧速率」菜单；
+  - `movie_adapter.c` 新增无锁阶段 `AD_WAIT_FF_COMMIT`，在 `OG → FF` 遇 R358 瞬态忙（`error 2/6/-1`）时每 2 tick 自动重试，消除 `-30` 回弹；
+  - 绑定 `native_hs_frame_get (0x28F3F58)`（`PRM 0x52F`），确保处于原厂 `XAVC HS 4K` 时读取自身帧率 PRM 判定强制裁切状态。
 - **5.7K 回放保护**：在 `mpr::PbStart` 解析真实 MP4 `tkhd` 宽/高，对 `width > 4096` 直接拦截返回，避免硬解卡死。
 
 ---
@@ -62,19 +66,20 @@
 ## 四、CP（`cpapp-b.bin`）与 `DmmCfg.bin` 修改位置
 
 - **冷启动安全设计（关键）**：
-  - **零修改 CP `.data`**（`0x00F32000..0x01046000`）：紧凑 `u16` 派发表（20 项）与 20 个 6 字节门控入口全部放入永驻 `.rodata` 空洞 `0x00BA33E0..0x00BA35F0`（`AP=7, XN=0`）。每次进入先检双就绪标志 `*(u32*)0x00117F10 == 1 && *(u32*)0x01565EF0 == 1`，未就绪直接走原厂冷回退，不触碰 `0x0010A000`。
-  - **零修改 ARM 复位栈页**（`0x00108000..0x0010A000`，复位 `sp = 0x00109F20`）：热代码、传感器表与 3 路紧凑 SGC 字节差分表全部置于 `0x0010A000..0x0010D000`，由 `r320_boot_check`（`0x110FAC`）校验 `0x0010A000` 起 `0x6000` 字节 CRC32。
-  - **RW 影子池**（位于冷启动清零区 `0x00114200..0x00116200`，与 R356 RW `0x00116A30..0x00116FE0` 零重叠）：`0x00114200` / `0x00114DC0` 存放按需物化的 2×3000 B L/R SGC 影子缓冲；`0x00115F00` 存放 `og_cp_state` 与 PAL/NTSC 两份 348 B 影子 `CP_DRIVE_RECORD`。
+  - **零修改 CP `.data` 与 `XN=1` 页**：紧凑 `u16` 派发表（22 项）与 22 个冷启门控入口全部放入永驻 `.rodata` 空洞 `0x00BA33E0..0x00BA35F0`（`AP=7, XN=0`），`0x00F32000..0x01046000`（`.data`）与 `0x0011C000..0x0011E000`（启动阶段重映射为 `RW, XN=1` 的 LUT 缓冲页）保持 0 字节改动。每次进入先检双就绪标志 `*(u32*)0x00117F10 == 1 && *(u32*)0x01565EF0 == 1`，未就绪直接走原厂冷回退，不触碰 `0x0010A000`。
+  - **零修改 ARM 复位栈页**（`0x00108000..0x0010A000`，复位 `sp = 0x00109F20`）：热代码、传感器表与 3 路紧凑 SGC 字节差分表全部置于 `0x0010A000..0x0010D000`（`og_s4_tbl` 改为按需物化至 RW `0x00115980` 腾出 384 B），由 `r320_boot_check`（`0x110FAC`）校验 `0x0010A000` 起 `0x6000` 字节 CRC32。
+  - **RW 影子池**（位于冷启动清零区 `0x00114200..0x00116200`，与 R356 RW `0x00116A30..0x00116FE0` 零重叠）：`0x00114200` / `0x00114DC0` 存放 2×3000 B L/R SGC 影子缓冲；`0x00115980` 存放 `og_s4` 物化影表；`0x00115BE0` 存放 `CP_DRIVE_RECORD` 一次性物化缓存（消除任务与 48Hz VD 中断并发覆写/撕裂并保留 `[r6+0x10C]` 动态字段）；`0x00115F00` 存放 `og_cp_state`；`0x00115F20` 存放 2 槽 LUT 3D-Grid SRAM 去重缓存；`0x00115F40` / `0x001160A0` 存放 NTSC/PAL 两份 348 B 影子 `CP_DRIVE_RECORD`。
 - **隔离门控**：
   - `og_cp_base_mode()`：若 R356 FF 标志 `*(u32*)0x00116AE0 != 0` 强制返回 `OFF`；
   - `og_cp_movie_mode()`：额外要求 CP 拍摄模式 `*(u32*)(0x011CF8B8 + 0x11A4) == 3 (Movie)`，确保静态照片与 S&Q 100% 隔离。
-- **20 路挂钩功能分组**（详见 [`og_cp_gates.S`](../../native/open-gate/og_cp_gates.S) 与 [`og_cp_branch.c`](../../native/open-gate/og_cp_branch.c)）：
+- **22 路挂钩功能分组**（详见 [`og_cp_gates.S`](../../native/open-gate/og_cp_gates.S) 与 [`og_cp_branch.c`](../../native/open-gate/og_cp_branch.c)）：
   - `CMD 0x4000` 主/预入口（`0x3042EC` / `0x30C418`）：拦截 `'OGCP'` 哨兵包并原路回复 12 B 状态字；
   - 4 路 SGC 选择器（`880L/R`, `8C0L/R`）：按需从 ROM 复制并应用紧凑差分流生成 4K/5.7K SGC；
-  - `S0`（`0xFB401C` idx 9/10 → `5`）与 `S4`（`0xC3DC4C` → `og_s4_tbl`）传感器表；
-  - `CP_DRIVE_RECORD` 读取（`0x89B002`/`0x89B01A`）与构建（`0x348EA4`，栈上 `q_copy` 替换 `s2/s5/s7/s9/s10` 指针并设垂直比字节 `[6..7] = 0x1B, 0x20`）；
+  - `S0`（`0xFB401C` idx 9/10 → `5`）与 `S4`（`0xC3DC4C` → RW 影区 `0x00115980`）传感器表；
+  - `CP_DRIVE_RECORD` 读取（`0x89B002`/`0x89B01A`，经 `0x00115BE0` 一次性物化缓存零覆写返回）与构建（`0x348EA4`，清空缓存并在栈上 `q_copy` 替换 `s2/s5/s7/s9/s10` 指针、设垂直比字节 `[6..7] = 0x1B, 0x20`）；
   - `VDF Fit` + 3 路 AF/追焦 LCD 矩形表（`og_cp_select_lcdfill`）；
-  - 尺寸类 3 扩展：`split=3`（`0x430DA2`，仅限 5.7K 且 `size_class ∈ {2, 3}` 不影响 HD 停流）、`memid=0x43F`（`0x431888`）、输出宽高 `0x0A000F00` / `0x0F001680`（`0x4456B4`）。
+  - 尺寸类 3 扩展：`split=3`（`0x430DA2`，仅限 5.7K 且 `size_class ∈ {2, 3}` 不影响 HD 停流）、`memid=0x43F`（`0x431888`）、输出宽高 `0x0A000F00` / `0x0F001680`（`0x4456B4`）；
+  - ISP 405 点 3D-Grid SRAM 上传去重（`0x3D20B0` → `og_gate_lut_pre`、`0x3D20EC` → `og_gate_lut_dedup`）：修复 4K 60P 开启带 3D 网格的自定义创意外观时下半屏 2–3 px 水平白线。
 
 ---
 

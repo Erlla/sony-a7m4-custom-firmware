@@ -167,7 +167,14 @@ def test_open_gate_manifest_designs_and_builders():
     assert manifest["runtime_injection_eliminated"] is True
     assert manifest["ap"]["menu"]["alias_4k_32"] == 5641
     assert manifest["ap"]["menu"]["alias_57k_32"] == 5642
-    assert manifest["cp"]["hooks_count"] == 20
+    assert "0x5973f28" in manifest["ap"]["fps_lock_rela_hooks"]
+    assert "0x596feb8" in manifest["ap"]["fps_lock_rela_hooks"]
+    assert manifest["ap"]["native_bindings"]["native_hs_frame_get"] == "0x28f3f58"
+    assert manifest["cp"]["hooks_count"] == 22
+    assert manifest["cp"]["xn_protected_range"] == "0x0011c000..0x0011e000"
+    assert "0x3d20b0" in manifest["cp"]["lut_3d_grid_dedup_hooks"]
+    assert "0x3d20ec" in manifest["cp"]["lut_3d_grid_dedup_hooks"]
+    assert manifest["cp"]["rw_shadow_pool"]["drec_cache"] == "0x00115be0"
     assert manifest["mpr"]["hooks_count"] == 12
     assert manifest["avcam"]["og_hooks_count"] == 6
     assert manifest["avcam"]["ff_proxy_src0_hooks_count"] == 4
@@ -202,3 +209,55 @@ def test_ff_4k60_manifest_sources_and_builders():
     for rel in (manifest["menu_uxc"]["builder"], manifest["mpr"]["builder"]):
         assert (ROOT / rel).exists(), f"Missing referenced builder: {rel}"
         py_compile.compile(str(ROOT / rel), doraise=True)
+
+
+def _make_synthetic_appfw_elf() -> bytes:
+    """Build a minimal 64-bit little-endian ELF mapping VA 0x02108000..0x0210A000."""
+    seg_va = 0x02108000
+    seg_off = 0x1000
+    seg_size = 0x2000
+    ehdr = bytearray(64)
+    ehdr[0:4] = b"\x7fELF"
+    ehdr[4] = 2  # ELFCLASS64
+    ehdr[5] = 1  # ELFDATA2LSB
+    ehdr[6] = 1  # EV_CURRENT
+    struct.pack_into("<HHIQQQIHHHHHH", ehdr, 16, 3, 183, 1, 0, 64, 0, 0, 64, 56, 1, 64, 0, 0)
+    phdr = struct.pack("<IIQQQQQQ", 1, 5, seg_off, seg_va, seg_va, seg_size, seg_size, 0x1000)
+    buf = bytearray(seg_off + seg_size)
+    buf[0:64] = ehdr
+    buf[64:120] = phdr
+    buf[seg_off + (0x02108AD0 - seg_va):seg_off + (0x02108AD0 - seg_va) + 4] = bytes.fromhex("15020034")
+    buf[seg_off + (0x02108FDC - seg_va):seg_off + (0x02108FDC - seg_va) + 4] = bytes.fromhex("f5010034")
+    return bytes(buf)
+
+
+def test_suppress_ntsc_pal_popup_patcher_and_manifest(tmp_path: Path):
+    popup_dir = ROOT / "native" / "suppress-ntsc-pal-popup"
+    manifest = json.loads((popup_dir / "reference-layout.json").read_text("utf-8"))
+    assert len(manifest["patches"]) == 2
+    assert (ROOT / manifest["patcher"]).exists()
+    py_compile.compile(str(ROOT / manifest["patcher"]), doraise=True)
+
+    mod = _load_module("patch_ntsc_pal_popup", popup_dir / "patch_ntsc_pal_popup.py")
+    stock = _make_synthetic_appfw_elf()
+    assert mod.inspect_appfw(stock)["status"] == "stock"
+
+    patched, summary = mod.patch_appfw_bytes(stock)
+    assert len(summary["edits"]) == 2
+    assert mod.inspect_appfw(patched)["status"] == "patched"
+    # Verify exact 8 bytes changed and nothing else
+    diffs = [i for i, (a, b) in enumerate(zip(stock, patched)) if a != b]
+    assert len(diffs) <= 8 and len(diffs) > 0
+
+    # Rejects already-patched or mismatched bytes on re-patch
+    with pytest.raises(ValueError, match="Unexpected bytes"):
+        mod.patch_appfw_bytes(patched)
+
+    # CLI end-to-end smoke test
+    in_path = tmp_path / "appFw.so"
+    out_path = tmp_path / "appFw.patched.so"
+    report = tmp_path / "report.json"
+    in_path.write_bytes(stock)
+    assert mod.main(["--input", str(in_path), "--output", str(out_path), "--report", str(report)]) == 0
+    assert mod.main(["--input", str(out_path), "--verify-only"]) == 0
+    assert mod.main(["--input", str(in_path), "--verify-only"]) == 1

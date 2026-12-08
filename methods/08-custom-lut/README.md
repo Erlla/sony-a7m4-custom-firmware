@@ -71,3 +71,9 @@
 左侧编号栏可触摸选择“关”或01–16，滤镜名称与预览随选择更新。触摸选择后按OK保存，MENU取消返回原选择；未导入槽位仍可选择用于导入。维护者已实机确认编号栏触摸问题修复。
 
 实现与精确组件构建见[菜单UI组件](../../native/menu-ui-fixes/README.md)，组合顺序见[集成说明](INTEGRATION.md)。
+
+## 4K 60P 下半屏水平白线修复（CP 3D-Grid SRAM 上传去重）
+
+在 4K 60P 视频下启用带 3D 网格的自定义创意外观时，早期 CP 引擎 `grid_bind.c` 每帧无条件置 `param[0x24] = 1`，使 `0x3D20EC → 0x6DB6EA` 以 60 Hz 在有效扫描期拉高 `[mmio+0xAD40] = 1`（CPU 独占 405 点 3D-Grid SRAM），导致画面下半屏（`y ≈ 1745..1800`）出现 2–3 px 水平亮线。
+
+- **修复实现**：在 [`native/open-gate/og_cp_branch.c`](../../native/open-gate/og_cp_branch.c)、[`og_cp_gates.S`](../../native/open-gate/og_cp_gates.S) 与 [`build_og_cp_avcam.py`](../../native/open-gate/build_og_cp_avcam.py) 中，经永驻 RX 门控（`0x00BA33E0..0x00BA35F0`，避开实机启动重映射为 `RW, XN=1` 的 `0x0011C000..0x0011E000`）挂钩 `0x3D20B0`（`0x6DB656`）与 `0x3D20EC`（`0x6DB6EA`），利用 `0x00115F20` 的 2 槽按 MMIO 通道 64 位哈希缓存对 405 字 3D 网格去重：硬件已使能且网格内容未变时直接跳过 SRAM 锁定写入；切换滤镜、调强度、开关滤镜或 ISP 复位时即时触发原厂上传。

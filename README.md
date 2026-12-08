@@ -95,6 +95,7 @@ Fastboot 路线需要 **Multi 接口刷机线与 RP2040-Zero 启动桥**，普�
 | 白平衡优化 | 氛围优先 −1、标准 0、白色优先 97，沿用原有 AWB 优先设置。 | [使用方法](methods/10-awb-priority/README.md) |
 | OpenGate（3:2 片门全开视频） | 原厂视频菜单直切 4K（3840×2560）与 5.7K（5760×3840）3:2 片门全开录制（NTSC 24p / PAL 25p）；四核纯固件分支、零黑屏预览刷新、5.7K 回放防卡死、与代理录制双向互斥。 | [使用方法](methods/11-open-gate/README.md) |
 | 无裁切全画幅 4K 60P / 50P | 启用全画幅 `0x5002`（3504×2336）高速读出与双核 `SRC1` 实时缩放，新增 `XAVC S`（H.264）与 `XAVC HS`（H.265）全画幅 4K 60P/50P，支持 Active EIS 视野对齐与 720p/1080p 真代理录制。 | [使用方法](methods/12-uncropped-4k60-ff/README.md) |
+| 去除开机 NTSC/PAL 提示弹窗 | 在 `appFw.so` 中用 2 处 4 字节无条件跳转屏蔽开机「运行于 NTSC / 运行于 PAL」确认提示，保留其他开机警告且与全部功能正交兼容。 | [使用方法](methods/13-suppress-ntsc-pal-popup/README.md) |
 
 ### 文档导航
 

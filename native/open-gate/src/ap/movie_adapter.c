@@ -19,6 +19,7 @@
 extern const volatile uint32_t *native_mode(void);
 extern const volatile uint32_t *native_format_get(void);
 extern const volatile uint32_t *native_frame_get(void);
+extern const volatile uint32_t *native_hs_frame_get(void);
 extern const volatile uint32_t *native_quality_get(void);
 extern const volatile uint32_t *native_s4k25_quality_get(void);
 extern const volatile uint32_t *native_ntsc_get(void);
@@ -32,6 +33,8 @@ extern uint32_t r359_switch_guard_active(void);
 extern uint32_t r359_prepare_og_exit(void);
 extern int previous_proxy_leaf_disabled(void);
 extern int previous_proxy_opt_on_disabled(void);
+extern int previous_hs_fps_leaf_disabled(void);
+extern int previous_s4k_fps_leaf_disabled(void);
 extern void previous_fn_grid_req(void *pres, const uint32_t *s1, const uint32_t *s2, const uint32_t *s3);
 
 extern void native_s4k_frame_set(uint32_t);
@@ -81,7 +84,8 @@ enum {
     AD_WAIT_HD_SETTLE = 2u,
     AD_APPLYING = 3u,
     AD_WAIT_TARGET_SEQ = 4u,
-    AD_WAIT_TARGET_SETTLE = 5u
+    AD_WAIT_TARGET_SETTLE = 5u,
+    AD_WAIT_FF_COMMIT = 6u
 };
 
 static og_movie_switch adapter_engine;
@@ -197,6 +201,55 @@ int port_proxy_opt_on_disabled(void)
     if (og_proxy_menu_forbidden())
         return 1;
     return previous_proxy_opt_on_disabled();
+}
+
+/* Lock-free Rec Frame Rate policy queries & leaf-level menu locks across NTSC & PAL:
+ * - og_fps_lock_hs4k_active(): 1 in Movie mode when XAVC HS 4K 60/50P FF (H.265 FF) is active.
+ * - og_fps_lock_s4k_kind(): 1 for XAVC S 4K 60/50P FF (H.264 FF), 2 for 4K/5.7K OG, 0 otherwise.
+ * Stock 4K modes and Photo mode remain 100% unlocked. */
+int og_fps_lock_hs4k_active(void)
+{
+    const volatile uint32_t *dial = native_mode();
+    if (!dial || *dial != OG_DIAL_MOVIE)
+        return 0;
+    if (!r358_ff_active())
+        return 0;
+    const volatile uint32_t *fmt = native_format_get();
+    return (fmt && *fmt == RAW_XAVC_HS_4K) ? 1 : 0;
+}
+
+int og_fps_lock_s4k_kind(void)
+{
+    const volatile uint32_t *dial = native_mode();
+    if (!dial || *dial != OG_DIAL_MOVIE)
+        return 0;
+    if (r358_ff_active()) {
+        const volatile uint32_t *fmt = native_format_get();
+        return (fmt && *fmt == RAW_XAVC_S_4K) ? 1 : 0;
+    }
+    if (__atomic_load_n(&ad_applied_mode, __ATOMIC_ACQUIRE) != (uint32_t)OG_OFF)
+        return 2;
+    if (__atomic_load_n(&ad_phase, __ATOMIC_ACQUIRE) != AD_IDLE &&
+        ad_target_cfg.mode != OG_OFF)
+        return 2;
+    if (__atomic_load_n(&ad_inited, __ATOMIC_ACQUIRE) &&
+        adapter_engine.active.mode != OG_OFF)
+        return 2;
+    return 0;
+}
+
+int port_hs_fps_leaf_disabled(void)
+{
+    if (og_fps_lock_hs4k_active())
+        return 1;
+    return previous_hs_fps_leaf_disabled();
+}
+
+int port_s4k_fps_leaf_disabled(void)
+{
+    if (og_fps_lock_s4k_kind() != 0)
+        return 1;
+    return previous_s4k_fps_leaf_disabled();
 }
 
 /* Fn Menu Grid OK/Tap bridge for Custom Creative Look (MID 1589), Custom Shutter Sound (MID 1592),
@@ -490,6 +543,7 @@ static int read_raw_observation(og_movie_observation *out, og_mode mode_hint)
     const volatile uint32_t *dial = native_mode();
     const volatile uint32_t *fmt_p = native_format_get();
     const volatile uint32_t *fps_p = native_frame_get();
+    const volatile uint32_t *hs_fps_p = native_hs_frame_get();
     const volatile uint32_t *qual24_p = native_quality_get();
     const volatile uint32_t *qual25_p = native_s4k25_quality_get();
     const volatile uint32_t *ntsc_p = native_ntsc_get();
@@ -519,8 +573,12 @@ static int read_raw_observation(og_movie_observation *out, og_mode mode_hint)
     int proxy = (proxy_raw == 0u) ? 1 : 0;
     uint32_t apsc = *apsc_p;                 /* 0=On, 1=Auto, 2=Off */
     const volatile uint8_t *apsc_meta = native_apsc_disabled_get();
+    /* Forced 4K 60p/50p APS-C crop depends on the current 4K format's own FPS PRM
+     * (PRM 0x52f for XAVC HS 4K, PRM 0x530 for XAVC S 4K). */
+    uint32_t cur_4k_fps = (fmt == RAW_XAVC_HS_4K && hs_fps_p) ? *hs_fps_p :
+                          (fmt == RAW_XAVC_S_4K ? *fps_p : (ntsc ? 0u : 1u));
     int apsc_forced = apsc_meta && apsc_meta[0x1b] != 0u &&
-                      ((ntsc && fps == 0u) || (!ntsc && fps == 1u)) &&
+                      ((ntsc && cur_4k_fps == 0u) || (!ntsc && cur_4k_fps == 1u)) &&
                       (fmt == 6u || fmt == 7u || fmt == 9u);
     og_readout readout = (apsc != 0u) ? OG_READOUT_FULL :
                          (apsc_forced ? OG_READOUT_FORCED_CROP : OG_READOUT_CROP);
@@ -941,6 +999,26 @@ void og_movie_adapter_tick(void)
         return;
     }
 
+    if (phase == AD_WAIT_FF_COMMIT) {
+        if (ad_settle_ticks) {
+            ad_settle_ticks--;
+            return;
+        }
+        clear_phase_signals();
+        if (og_r358_commit_ff(ad_target_alias) == 0) {
+            ad_deadline_ticks = AD_DEADLINE_TICKS;
+            __atomic_store_n(&ad_phase, AD_WAIT_TARGET_SEQ, __ATOMIC_RELEASE);
+            return;
+        }
+        if (ad_deadline_ticks) {
+            ad_deadline_ticks--;
+            ad_settle_ticks = 2u;
+            return;
+        }
+        fail_current_switch(-30);
+        return;
+    }
+
     if (phase == AD_WAIT_HD_SEQ || phase == AD_WAIT_TARGET_SEQ) {
         if (phase == AD_WAIT_TARGET_SEQ &&
             ad_target_cfg.mode == OG_OFF && is_ff_alias(ad_target_alias)) {
@@ -1059,13 +1137,17 @@ void og_movie_adapter_tick(void)
 
         clear_phase_signals();
         ad_deadline_ticks = AD_DEADLINE_TICKS;
-        __atomic_store_n(&ad_phase, AD_WAIT_TARGET_SEQ, __ATOMIC_RELEASE);
         if (ad_target_cfg.mode == OG_OFF && is_ff_alias(ad_target_alias)) {
             if (og_r358_commit_ff(ad_target_alias) != 0) {
-                fail_current_switch(-30);
+                /* Retry transient R358 busy/pending (error 2/6/-1) cleanly on subsequent ticks
+                 * instead of failing (-30) and rolling back to OpenGate. */
+                ad_settle_ticks = 2u;
+                __atomic_store_n(&ad_phase, AD_WAIT_FF_COMMIT, __ATOMIC_RELEASE);
                 return;
             }
+            __atomic_store_n(&ad_phase, AD_WAIT_TARGET_SEQ, __ATOMIC_RELEASE);
         } else {
+            __atomic_store_n(&ad_phase, AD_WAIT_TARGET_SEQ, __ATOMIC_RELEASE);
             (void)og_native_menu_stock_commit(ad_target_alias);
         }
         return;

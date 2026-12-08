@@ -50,10 +50,18 @@
       "0x59788d8": {"original": "0x1c7b55c", "target": "port_proxy_leaf_disabled", "prm": "0x5a7"},
       "0x510e588": {"original": "0x1c7b604", "target": "port_proxy_opt_on_disabled", "alias": "0x230"}
     },
+    "fps_lock_rela_hooks": {
+      "0x5973f28": {"original": "0x1c8332c", "target": "port_hs_fps_leaf_disabled", "prm": "0x52f"},
+      "0x596feb8": {"original": "0x1c83134", "target": "port_s4k_fps_leaf_disabled", "prm": "0x530"}
+    },
     "menu_hooks": {
       "0x1c0d784": {"entry": "og_native_option_predicate", "chain_target": "0x1c9f054"},
       "0x1c1eba4": {"entry": "og_native_option_predicate", "chain_target": "0x1c9f054"},
       "0x1c1efb8": {"entry": "og_native_option_predicate", "chain_target": "0x1c9f054"},
+      "0x1c08c0c": {"entry": "og_native_option_vis_predicate", "chain_target": "0x1c9f0c4"},
+      "0x1c0f194": {"entry": "og_native_option_vis_predicate", "chain_target": "0x1c9f0c4"},
+      "0x1c1eb68": {"entry": "og_native_option_vis_predicate", "chain_target": "0x1c9f0c4"},
+      "0x1c1ef60": {"entry": "og_native_option_vis_predicate", "chain_target": "0x1c9f0c4"},
       "0x1c14ec0": {"entry": "port_option_disabled", "chain_target": "0x1c0e398"}
     },
     "registries": {
@@ -68,9 +76,11 @@
       "native_frame_set": "0x2649eb0",
       "native_quality_set": "0x264acd8",
       "native_option_predicate": "0x1c9f054",
+      "native_option_vis_predicate": "0x1c9f0c4",
       "native_file_format_leaf": "0x594df48",
       "native_format_get": "0x28f3ee0",
       "native_frame_get": "0x28f3f80",
+      "native_hs_frame_get": "0x28f3f58",
       "native_quality_get": "0x28f4160",
       "native_s4k25_quality_get": "0x28f4138",
       "native_ntsc_get": "0x290a420",
@@ -90,6 +100,8 @@
       "previous_cached_option_disabled": "0x1c1faf4",
       "previous_proxy_leaf_disabled": "0x1c7b55c",
       "previous_proxy_opt_on_disabled": "0x1c7b604",
+      "previous_hs_fps_leaf_disabled": "0x1c8332c",
+      "previous_s4k_fps_leaf_disabled": "0x1c83134",
       "previous_fn_grid_req": "0x21adb9c",
       "native_sidb_select": "0x1716bf0",
       "rp_record_api_slot": "0x9310008"
@@ -111,19 +123,27 @@
     "r320_boot_check_range": "0x0010a000..0x00110000",
     "permanent_rodata_gates": "0x00ba33e0..0x00ba35f0",
     "stock_data_protected_range": "0x00f32000..0x01046000",
+    "xn_protected_range": "0x0011c000..0x0011e000",
     "rw_shadow_pool": {
       "sgc_l": "0x00114200",
       "sgc_r": "0x00114dc0",
+      "s4_shadow": "0x00115980",
+      "drec_cache": "0x00115be0",
       "og_state": "0x00115f00",
+      "lut_3d_grid_cache": "0x00115f20",
       "drive_rec_ntsc": "0x00115f40",
       "drive_rec_pal": "0x001160a0"
+    },
+    "lut_3d_grid_dedup_hooks": {
+      "0x3d20b0": {"original": "09f3d1fa", "gate": "og_gate_lut_pre", "stock_target": "0x6db656"},
+      "0x3d20ec": {"original": "09f3fdfa", "gate": "og_gate_lut_dedup", "stock_target": "0x6db6ea"}
     },
     "crc_patches": [
       {"va": "0xba5a14", "range": "0x120000..0x128000"},
       {"va": "0x11afdc", "range": "0x110020..0x111000"},
       {"va": "0xba5a10", "range": "0x118000..0x11e000"}
     ],
-    "hooks_count": 20,
+    "hooks_count": 22,
     "builder": "native/open-gate/build_og_cp_avcam.py"
   },
   "dmmcfg": {

@@ -8,8 +8,11 @@ extern void register_parent(void *, const void *, const void *);
 extern void register_secondary(void *, const void *, const void *);
 extern void register_canonical(void *, const void *, const void *);
 extern og_native_predicate native_option_predicate(uint32_t);
+extern og_native_predicate native_option_vis_predicate(uint32_t);
 extern int native_format_commit(uint32_t);
 extern int port_proxy_opt_on_disabled(void);
+extern int og_fps_lock_hs4k_active(void);
+extern int og_fps_lock_s4k_kind(void);
 
 static _Alignas(8) uint8_t leaf_image[0xc0], rows[17][0x80];
 _Alignas(8) uint8_t og_native_option_cache[(OG_NATIVE_ALIAS_57K + 1) * 24];
@@ -52,10 +55,109 @@ int og_native_menu_disabled(void)
            (current.readout != OG_READOUT_FULL && current.readout != OG_READOUT_FORCED_CROP);
 }
 
+/* Rec Frame Rate option visibility (0x1c9f0c4) & disabled (0x1c9f054) wrappers across NTSC & PAL:
+ * - H.265 FF (0x52f): hide & disable all options except 60p/50p.
+ * - H.264 FF (0x530, kind==1): hide & disable all options except 60p/50p.
+ * - 4K OG / 5.7K OG (0x530, kind==2): hide & disable all options except 24p/25p.
+ * Stock modes delegate 100% to native stock predicates. */
+static int eval_vis_lock_hs_ff(uint32_t idx)
+{
+    if (og_fps_lock_hs4k_active()) return 0;
+    og_native_predicate fn = native_option_vis_predicate(idx);
+    return fn ? fn() : 1;
+}
+static int eval_dis_lock_hs_ff(uint32_t idx)
+{
+    if (og_fps_lock_hs4k_active()) return 1;
+    og_native_predicate fn = native_option_predicate(idx);
+    return fn ? fn() : 0;
+}
+/* mask bit 0 (1): block in H.264 FF; mask bit 1 (2): block in 4K/5.7K OG */
+static int eval_vis_lock_s4k(uint32_t idx, int block_mask)
+{
+    int k = og_fps_lock_s4k_kind();
+    if (k && (block_mask & (1 << (k - 1)))) return 0;
+    og_native_predicate fn = native_option_vis_predicate(idx);
+    return fn ? fn() : 1;
+}
+static int eval_dis_lock_s4k(uint32_t idx, int block_mask)
+{
+    int k = og_fps_lock_s4k_kind();
+    if (k && (block_mask & (1 << (k - 1)))) return 1;
+    og_native_predicate fn = native_option_predicate(idx);
+    return fn ? fn() : 0;
+}
+
+#define DEF_VIS_HSFF(x)      static int vis_hsff_##x(void) { return eval_vis_lock_hs_ff(x##u); }
+#define DEF_DIS_HSFF(x)      static int dis_hsff_##x(void) { return eval_dis_lock_hs_ff(x##u); }
+#define DEF_VIS_S4K(x, m)    static int vis_s4k_##x(void) { return eval_vis_lock_s4k(x##u, m); }
+#define DEF_DIS_S4K(x, m)    static int dis_s4k_##x(void) { return eval_dis_lock_s4k(x##u, m); }
+
+DEF_VIS_HSFF(0x1f) DEF_VIS_HSFF(0x20) DEF_VIS_HSFF(0x21)
+DEF_VIS_HSFF(0x23) DEF_VIS_HSFF(0x24) DEF_VIS_HSFF(0x25)
+DEF_DIS_HSFF(0x75) DEF_DIS_HSFF(0x76) DEF_DIS_HSFF(0x77) DEF_DIS_HSFF(0x78)
+
+/* 0x530_s4k_fps: 60p/50p blocked in OG(2); 25p/24p blocked in H.264 FF(1); others blocked in BOTH(3). */
+DEF_VIS_S4K(0x26, 2) DEF_VIS_S4K(0x27, 2) DEF_VIS_S4K(0x2d, 2)
+DEF_VIS_S4K(0x29, 1) DEF_VIS_S4K(0x2a, 1) DEF_VIS_S4K(0x2f, 1)
+DEF_VIS_S4K(0x28, 3) DEF_VIS_S4K(0x2b, 3) DEF_VIS_S4K(0x2c, 3)
+DEF_VIS_S4K(0x2e, 3) DEF_VIS_S4K(0x30, 3) DEF_VIS_S4K(0x31, 3)
+
+DEF_DIS_S4K(0x79, 2) DEF_DIS_S4K(0x7a, 2)
+DEF_DIS_S4K(0x7c, 1) DEF_DIS_S4K(0x7d, 1)
+DEF_DIS_S4K(0x7b, 3) DEF_DIS_S4K(0x7e, 3) DEF_DIS_S4K(0x7f, 3) DEF_DIS_S4K(0x80, 3)
+
+/* Force PC-relative adrp+add materialization (forbids Clang switch-to-pointer-table optimization
+ * which would embed non-relocated static VAs in .rodata and break ASLR at runtime!). */
+static inline og_native_predicate pic_pred(og_native_predicate fn)
+{
+    __asm__ volatile("" : "+r"(fn));
+    return fn;
+}
+
+og_native_predicate og_native_option_vis_predicate(uint32_t index)
+{
+    /* 0x52f_hs_fps: non-60/50p hidden in H.265 FF */
+    if (index == 0x1fu) return pic_pred(vis_hsff_0x1f);
+    if (index == 0x20u) return pic_pred(vis_hsff_0x20);
+    if (index == 0x21u) return pic_pred(vis_hsff_0x21);
+    if (index == 0x23u) return pic_pred(vis_hsff_0x23);
+    if (index == 0x24u) return pic_pred(vis_hsff_0x24);
+    if (index == 0x25u) return pic_pred(vis_hsff_0x25);
+    /* 0x530_s4k_fps: locked to 60/50p in H.264 FF, 24/25p in 4K/5.7K OG */
+    if (index == 0x26u) return pic_pred(vis_s4k_0x26);
+    if (index == 0x27u) return pic_pred(vis_s4k_0x27);
+    if (index == 0x28u) return pic_pred(vis_s4k_0x28);
+    if (index == 0x29u) return pic_pred(vis_s4k_0x29);
+    if (index == 0x2au) return pic_pred(vis_s4k_0x2a);
+    if (index == 0x2bu) return pic_pred(vis_s4k_0x2b);
+    if (index == 0x2cu) return pic_pred(vis_s4k_0x2c);
+    if (index == 0x2du) return pic_pred(vis_s4k_0x2d);
+    if (index == 0x2eu) return pic_pred(vis_s4k_0x2e);
+    if (index == 0x2fu) return pic_pred(vis_s4k_0x2f);
+    if (index == 0x30u) return pic_pred(vis_s4k_0x30);
+    if (index == 0x31u) return pic_pred(vis_s4k_0x31);
+    return native_option_vis_predicate(index);
+}
+
 og_native_predicate og_native_option_predicate(uint32_t index)
 {
-    if (index == OG_NATIVE_DISABLE_INDEX) return og_native_menu_disabled;
-    if (index == 0x230u) return port_proxy_opt_on_disabled; /* PRM 0x5a7 Proxy Recording ON (value 0) */
+    if (index == OG_NATIVE_DISABLE_INDEX) return pic_pred(og_native_menu_disabled);
+    if (index == 0x230u) return pic_pred(port_proxy_opt_on_disabled); /* PRM 0x5a7 Proxy Recording ON (value 0) */
+    /* 0x52f_hs_fps: non-60/50p disabled in H.265 FF */
+    if (index == 0x75u) return pic_pred(dis_hsff_0x75);
+    if (index == 0x76u) return pic_pred(dis_hsff_0x76);
+    if (index == 0x77u) return pic_pred(dis_hsff_0x77);
+    if (index == 0x78u) return pic_pred(dis_hsff_0x78);
+    /* 0x530_s4k_fps: locked to 60/50p in H.264 FF, 24/25p in 4K/5.7K OG */
+    if (index == 0x79u) return pic_pred(dis_s4k_0x79);
+    if (index == 0x7au) return pic_pred(dis_s4k_0x7a);
+    if (index == 0x7bu) return pic_pred(dis_s4k_0x7b);
+    if (index == 0x7cu) return pic_pred(dis_s4k_0x7c);
+    if (index == 0x7du) return pic_pred(dis_s4k_0x7d);
+    if (index == 0x7eu) return pic_pred(dis_s4k_0x7e);
+    if (index == 0x7fu) return pic_pred(dis_s4k_0x7f);
+    if (index == 0x80u) return pic_pred(dis_s4k_0x80);
     return native_option_predicate(index);
 }
 

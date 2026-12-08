@@ -61,7 +61,7 @@ og_ready_dispatch:
 .Lhot_base_thumb:
     .word   0x0010a000      /* og_hot_* are .thumb_func (already odd / bit 0 = 1!) */
 
-/* Compact 80-byte dispatch table: 20 x {u16 (cold - 0xba33e0), u16 (hot - 0x10a000)}
+/* Compact 88-byte dispatch table: 22 x {u16 (cold - 0xba33e0), u16 (hot - 0x10a000)}
  * Stored right inside permanent-RX .rodata 0x00ba33e0..0x00ba35f0 (0 bytes in .data!).
  */
     .p2align 2
@@ -87,6 +87,8 @@ og_gate_dispatch_tbl:
     .hword  (.Lcold_split        - og_gates_base), (og_hot_split        - og_hot_base)
     .hword  (.Lcold_memid        - og_gates_base), (og_hot_memid        - og_hot_base)
     .hword  (.Lcold_outwh        - og_gates_base), (og_hot_outwh        - og_hot_base)
+    .hword  (.Lcold_lut_pre      - og_gates_base), (og_hot_lut_pre      - og_hot_base)
+    .hword  (.Lcold_lut_dedup    - og_gates_base), (og_hot_lut_dedup    - og_hot_base)
 
 /* Macro: 6-byte permanent-RX gate entry (mov.w ip, #(idx*4); b og_ready_dispatch) */
 .macro OG_GATE_ENT name, idx
@@ -126,8 +128,10 @@ OG_GATE_ENT og_gate_af2,         16
 OG_GATE_ENT og_gate_split,       17
 OG_GATE_ENT og_gate_memid,       18
 OG_GATE_ENT og_gate_outwh,       19
+OG_GATE_ENT og_gate_lut_pre,     20
+OG_GATE_ENT og_gate_lut_dedup,   21
 
-/* ---- 20 compact cold fallbacks ---- */
+/* ---- 22 compact cold fallbacks ---- */
 .Lcold_cmd4000_main:
     push    {r4, r5, r6, r7, lr}
     add     r7, sp, #0xc
@@ -234,6 +238,12 @@ OG_GATE_ENT og_gate_outwh,       19
 .Lcold_outwh:
     ldr.w   r0, [r0, #0x88]
     b.w     cp_ret_4456b8
+
+.Lcold_lut_pre:
+    b.w     cp_fn_6db656
+
+.Lcold_lut_dedup:
+    b.w     cp_fn_6db6ea
 
 
 /* =========================================================================
@@ -498,3 +508,14 @@ og_hot_outwh:
     bl      og_cp_outwh_sc3
     pop     {r1, r2, r3, ip, lr}
     b.w     cp_ret_4456b8
+
+/* ---- 11. ISP 405-point 3D-grid SRAM upload dedup (0x3d20b0 & 0x3d20ec) ---- */
+    .global og_hot_lut_pre
+    .thumb_func
+og_hot_lut_pre:
+    b.w     og_lut_grid_pre_6db656
+
+    .global og_hot_lut_dedup
+    .thumb_func
+og_hot_lut_dedup:
+    b.w     og_lut_grid_dedup_6db6ea

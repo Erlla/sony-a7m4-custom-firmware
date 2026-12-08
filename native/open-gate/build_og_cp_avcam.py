@@ -298,7 +298,6 @@ def build_cp(input_cp: Path, output_cp: Path, zig: str) -> dict:
     og_s10 = build_rom_table(0xD95F20, 30 * 38, [0xD96090, 0xD960B6])
     og_s7 = build_rom_table(0xD96394, 30 * 14, [0xD9641A, 0xD9641E, 0xD96428, 0xD9642C])
     og_s9 = build_rom_table(0xD96538, 30 * 18, [0xD965E2, 0xD965EA, 0xD965F4, 0xD965FC])
-    og_s4 = build_rom_table(0xC3DC4C, 32 * 12, [0xC3DC86, 0xC3DC92])
 
     lcd_map = {int(s["ram_address"], 16): (bytes.fromhex(s["old"]), bytes.fromhex(s["new"])) for s in d_lcdfill["sites"]}
     og_lcd = []
@@ -326,7 +325,6 @@ def build_cp(input_cp: Path, output_cp: Path, zig: str) -> dict:
             ("og_s10_tbl", og_s10, 4),
             ("og_s7_tbl", og_s7, 4),
             ("og_s9_tbl", og_s9, 4),
-            ("og_s4_tbl", og_s4, 4),
             ("og_lcdfill_tbl0", og_lcd[0], 4),
             ("og_lcdfill_tbl1", og_lcd[1], 4),
             ("og_lcdfill_tbl2", og_lcd[2], 4),
@@ -347,6 +345,7 @@ def build_cp(input_cp: Path, output_cp: Path, zig: str) -> dict:
             "cp_ret_128564": 0x00128565, "cp_ret_128e34": 0x00128E35,
             "cp_ret_129956": 0x00129957, "cp_ret_430dac": 0x00430DAD,
             "cp_ret_43188c": 0x0043188D, "cp_ret_4456b8": 0x004456B9,
+            "cp_fn_6db656": 0x006DB657, "cp_fn_6db6ea": 0x006DB6EB,
         }
         cp_ld = work / "og_cp.ld"
         cp_ld.write_text(
@@ -365,6 +364,7 @@ def build_cp(input_cp: Path, output_cp: Path, zig: str) -> dict:
             "og_gate_drec_get1", "og_gate_drec_get2", "og_gate_drec_build",
             "og_gate_vdf_fit", "og_gate_af0", "og_gate_af1", "og_gate_af2",
             "og_gate_split", "og_gate_memid", "og_gate_outwh",
+            "og_gate_lut_pre", "og_gate_lut_dedup",
         ]
         cp_elf = work / "og_cp.elf"
         run_cmd([
@@ -429,12 +429,23 @@ def build_cp(input_cp: Path, output_cp: Path, zig: str) -> dict:
         assert cp_out[off:off + len(expect)] == expect, (hex(va), cp_out[off:off + len(expect)].hex(), expect_hex)
         cp_out[off:off + len(expect)] = thumb_branch(va, syms[gate_sym], link=False) + nop2 * n_nops
 
+    # ISP 405-point 3D-grid SRAM upload dedup (fixes 4K 60P Custom LUT white line; cold-boot safe via .og_cp_gates)
+    for va, expect_hex, gate_sym in (
+        (0x3D20B0, "09f3d1fa", "og_gate_lut_pre"),
+        (0x3D20EC, "09f3fdfa", "og_gate_lut_dedup"),
+    ):
+        off = va - CP_BASE
+        expect = bytes.fromhex(expect_hex)
+        assert cp_out[off:off + 4] == expect, (hex(va), cp_out[off:off + 4].hex(), expect_hex)
+        cp_out[off:off + 4] = thumb_branch(va, syms[gate_sym], link=True)
+
     # Recompute 3 CP CRCs
     for crc_va, lo, hi in ((0xBA5A14, 0x120000, 0x128000), (0x11AFDC, 0x110020, 0x111000), (0xBA5A10, 0x118000, 0x11E000)):
         struct.pack_into("<I", cp_out, crc_va - CP_BASE, zlib.crc32(cp_out[lo - CP_BASE:hi - CP_BASE]))
 
     assert cp_out[CP_DATA_LO - CP_BASE:CP_DATA_HI - CP_BASE] == raw[CP_DATA_LO - CP_BASE:CP_DATA_HI - CP_BASE]
     assert cp_out[0:CP_RX_LO - CP_BASE] == raw[0:CP_RX_LO - CP_BASE]
+    assert cp_out[0x0011C000 - CP_BASE:0x0011E000 - CP_BASE] == raw[0x0011C000 - CP_BASE:0x0011E000 - CP_BASE]
 
     output_cp.parent.mkdir(parents=True, exist_ok=True)
     output_cp.write_bytes(cp_out)

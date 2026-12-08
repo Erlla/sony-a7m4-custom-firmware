@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "feature": "suppress-ntsc-pal-boot-popup",
+  "target": "Sony ILCE-7M4 (A7 IV) 6.02-derived appFw.so",
+  "binary": "nflasha15:/lib/appFw.so",
+  "symbol": "rep_boot_controller::init (cons/rep_boot_controller.cpp)",
+  "cautions_suppressed": [
+    {"caution_id": "0x379", "string_id": "0x0200a1b7", "label": "Running on NTSC."},
+    {"caution_id": "0x381", "string_id": "0x0200a1b6", "label": "Running on PAL."}
+  ],
+  "patches": [
+    {
+      "va": "0x02108ad0",
+      "original_hex": "15020034",
+      "original_asm": "cbz w21, #0x2108b10",
+      "patched_hex": "10000014",
+      "patched_asm": "b #0x2108b10",
+      "target_va": "0x02108b10"
+    },
+    {
+      "va": "0x02108fdc",
+      "original_hex": "f5010034",
+      "original_asm": "cbz w21, #0x2109018",
+      "patched_hex": "0f000014",
+      "patched_asm": "b #0x2109018",
+      "target_va": "0x02109018"
+    }
+  ],
+  "patcher": "native/suppress-ntsc-pal-popup/patch_ntsc_pal_popup.py"
+}

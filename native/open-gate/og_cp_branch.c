@@ -37,7 +37,10 @@
 /* RW allocations inside boot-zeroed 0x00114000..0x00116fe0 (zero R356 overlap) */
 #define OG_SGC_SHADOW_L    0x00114200u /* 3000 B -> 0x114db8 */
 #define OG_SGC_SHADOW_R    0x00114dc0u /* 3000 B -> 0x115978 */
-#define OG_STATE_ADDR      0x00115f00u /*   64 B -> 0x115f40 */
+#define OG_S4_SHADOW_ADDR  0x00115980u /*  384 B -> 0x115b00 (materialized S4 table) */
+#define OG_DREC_CACHE_ADDR 0x00115be0u /*    8 B -> 0x115be8 (2-slot materialize-once cache) */
+#define OG_STATE_ADDR      0x00115f00u /*   32 B -> 0x115f20 */
+#define OG_LUT_CACHE_ADDR  0x00115f20u /*   32 B -> 0x115f40 (2-slot 3D-grid SRAM upload dedup) */
 #define OG_SHADOW_NTSC_ADR 0x00115f40u /*  348 B -> 0x11609c */
 #define OG_SHADOW_PAL_ADR  0x001160a0u /*  348 B -> 0x1161fc */
 
@@ -94,7 +97,6 @@ extern const uint8_t og_s5_tbl[];
 extern const uint8_t og_s10_tbl[];
 extern const uint8_t og_s7_tbl[];
 extern const uint8_t og_s9_tbl[];
-extern const uint8_t og_s4_tbl[];
 extern const uint8_t og_lcdfill_tbl0[];
 extern const uint8_t og_lcdfill_tbl1[];
 extern const uint8_t og_lcdfill_tbl2[];
@@ -179,6 +181,9 @@ uint32_t og_cp_handle_cmd4000(const uint8_t *req)
             st->mode = req_mode;
             st->family = req_family;
             st->flags = req_flags;
+            volatile uint32_t *dc = (volatile uint32_t *)OG_DREC_CACHE_ADDR;
+            dc[0] = 0u;
+            dc[1] = 0u;
             st->seq = st->seq + 1u;
             st->set_count = st->set_count + 1u;
             status = OG_CP_STATUS_OK;
@@ -260,11 +265,18 @@ uint32_t og_cp_s0_lookup(uint32_t idx)
     return rd32_addr(0x00fb401cu + (idx << 2));
 }
 
-/* S4 table selector (0xc3dc4c -> og_s4_tbl when OG active). */
+/* S4 table selector (0xc3dc4c -> boot-zeroed RW shadow 0x115980 with +0x3a/+0x46 zeroed when OG active). */
 uint32_t og_cp_select_s4(uint32_t stock_ptr)
 {
-    if (stock_ptr == 0x00c3dc4cu && og_cp_base_mode() != OG_MODE_OFF)
-        return (uint32_t)(uintptr_t)og_s4_tbl;
+    if (stock_ptr == 0x00c3dc4cu && og_cp_base_mode() != OG_MODE_OFF) {
+        uint32_t *dst32 = (uint32_t *)OG_S4_SHADOW_ADDR;
+        const uint32_t *src32 = (const uint32_t *)0x00c3dc4cu;
+        for (uint32_t i = 0u; i < 96u; i++)
+            dst32[i] = src32[i];
+        *(volatile uint16_t *)(OG_S4_SHADOW_ADDR + 0x3au) = 0u;
+        *(volatile uint16_t *)(OG_S4_SHADOW_ADDR + 0x46u) = 0u;
+        return OG_S4_SHADOW_ADDR;
+    }
     return stock_ptr;
 }
 
@@ -306,7 +318,10 @@ uint32_t og_cp_outwh_sc3(uint32_t base_ptr)
     return rd32_addr(base_ptr + 0x88u);
 }
 
-/* Shadow CP_DRIVE_RECORD getter (0x89b002 & 0x89b01a): NEVER mutates stock q->records! */
+/* Shadow CP_DRIVE_RECORD getter (0x89b002 & 0x89b01a): NEVER mutates stock q->records!
+ * Materialize-once into dedicated NTSC/PAL shadow buffers tracked by OG_DREC_CACHE_ADDR (0x115be0):
+ * subsequent calls return dst directly with ZERO overwrites, preventing concurrent task/VD-ISR
+ * torn reads and preserving caller-written dynamic fields (e.g. [r6+0x10c] written by 0x89b5bc). */
 uint32_t og_cp_drec_get(const cp_drive_q_t *q, uint32_t idx, uint32_t flag, uint32_t fallback)
 {
     if (flag != 0u || !q || idx >= q->count)
@@ -319,23 +334,30 @@ uint32_t og_cp_drec_get(const cp_drive_q_t *q, uint32_t idx, uint32_t flag, uint
     if (!modes)
         return stock_rec_addr;
     uint32_t dmode = modes[idx];
+    uint32_t slot = 0u;
     uint8_t *dst = 0;
     const uint8_t *delta = 0;
     if (dmode == DRIVE_MODE_NTSC) {
+        slot = 0u;
         dst = (uint8_t *)OG_SHADOW_NTSC_ADR;
         delta = og_stored_ntsc_new;
     } else if (dmode == DRIVE_MODE_PAL) {
+        slot = 1u;
         dst = (uint8_t *)OG_SHADOW_PAL_ADR;
         delta = og_stored_pal_new;
     } else {
         return stock_rec_addr;
     }
 
-    const uint8_t *src = (const uint8_t *)(uintptr_t)stock_rec_addr;
-    for (uint32_t i = 0u; i < DRIVE_RECORD_BYTES; i++)
-        dst[i] = src[i];
-    for (uint32_t i = 0u; i < STORED_DELTA_LEN; i++)
-        dst[og_stored_offsets[i]] = delta[i];
+    volatile uint32_t *dc = (volatile uint32_t *)OG_DREC_CACHE_ADDR;
+    if (dc[slot] != stock_rec_addr) {
+        const uint8_t *src = (const uint8_t *)(uintptr_t)stock_rec_addr;
+        for (uint32_t i = 0u; i < DRIVE_RECORD_BYTES; i++)
+            dst[i] = src[i];
+        for (uint32_t i = 0u; i < STORED_DELTA_LEN; i++)
+            dst[og_stored_offsets[i]] = delta[i];
+        dc[slot] = stock_rec_addr;
+    }
     return (uint32_t)(uintptr_t)dst;
 }
 
@@ -343,6 +365,9 @@ uint32_t og_cp_drec_get(const cp_drive_q_t *q, uint32_t idx, uint32_t flag, uint
 void og_cp_drec_build(const cp_drive_q_t *q, uint32_t a1, uint32_t a2, uint32_t idx,
                       uint8_t *out_rec, uint32_t a5)
 {
+    volatile uint32_t *dc = (volatile uint32_t *)OG_DREC_CACHE_ADDR;
+    dc[0] = 0u;
+    dc[1] = 0u;
     if (!q || og_cp_base_mode() == OG_MODE_OFF || idx >= q->count || !q->mode_list) {
         og_stock_348ea4(q, a1, a2, idx, out_rec, a5);
         return;
@@ -368,4 +393,73 @@ void og_cp_drec_build(const cp_drive_q_t *q, uint32_t a1, uint32_t a2, uint32_t 
         out_rec[6] = 0x1bu;
         out_rec[7] = 0x20u;
     }
+}
+
+/* =========================================================================
+ * ISP 405-point 3D-Grid SRAM upload deduplication (fixes 4K 60P Custom LUT white line).
+ * Placed inside boot-mapped RX cave .og_cp_rx (0x0010a000..0x0010d000, AP=7 XN=0, CRC32-verified)
+ * and gated via permanent-RX .og_cp_gates (0x00ba33e0..0x00ba35f0) so cold boot runs stock
+ * 0x6db656 / 0x6db6ea with ZERO touches to 0x10a000..0x10d000 or 0x115f20, and ZERO touches
+ * to 0x0011c000..0x0011e000 (which is remapped RW XN=1 at boot!).
+ * ========================================================================= */
+typedef struct {
+    uint32_t mmio;
+    uint32_t h1;
+    uint32_t h2;
+} og_lut_slot_t;
+
+typedef struct {
+    uint32_t pre_hw_en;
+    uint32_t pre_mmio;
+    og_lut_slot_t slot[2];
+} og_lut_grid_cache_t;
+
+void og_lut_grid_pre_6db656(uint32_t r0_ctx, uint32_t r1_param)
+{
+    if (r0_ctx != 0u) {
+        uint32_t mmio = rd32_addr(r0_ctx + 4u);
+        if (mmio != 0u) {
+            volatile og_lut_grid_cache_t *c = (volatile og_lut_grid_cache_t *)OG_LUT_CACHE_ADDR;
+            c->pre_hw_en = rd32_addr(mmio + 0xad00u) & 1u;
+            c->pre_mmio = mmio;
+            if (r1_param != 0u && *(const volatile uint8_t *)(uintptr_t)r1_param == 0u) {
+                if (c->slot[0].mmio == mmio) c->slot[0].mmio = 0u;
+                if (c->slot[1].mmio == mmio) c->slot[1].mmio = 0u;
+            }
+        }
+    }
+    ((void (*)(uint32_t, uint32_t))0x006db657u)(r0_ctx, r1_param);
+}
+
+void og_lut_grid_dedup_6db6ea(uint32_t r0_ctx, uint32_t r1_desc)
+{
+    if (r0_ctx != 0u && r1_desc != 0u) {
+        uint32_t mmio = rd32_addr(r0_ctx + 4u);
+        const uint32_t *packed = (const uint32_t *)(uintptr_t)rd32_addr(r1_desc + 4u);
+        if (mmio != 0u && packed != 0) {
+            uint32_t h1 = 0x811c9dc5u;
+            uint32_t h2 = 0x9e3779b9u;
+            for (uint32_t i = 0u; i < 405u; i++) {
+                uint32_t w = packed[i];
+                h1 = (h1 ^ w) * 0x01000193u;
+                h2 = ((h2 << 5) | (h2 >> 27)) ^ (w * 0x85ebca6bu);
+            }
+            volatile og_lut_grid_cache_t *c = (volatile og_lut_grid_cache_t *)OG_LUT_CACHE_ADDR;
+            uint32_t idx = (c->slot[0].mmio == mmio) ? 0u :
+                           (c->slot[1].mmio == mmio) ? 1u :
+                           (c->slot[0].mmio == 0u)   ? 0u :
+                           (c->slot[1].mmio == 0u)   ? 1u : 0u;
+            if (c->pre_hw_en == 1u && c->pre_mmio == mmio &&
+                c->slot[idx].mmio == mmio &&
+                c->slot[idx].h1 == h1 && c->slot[idx].h2 == h2) {
+                return;
+            }
+            ((void (*)(uint32_t, uint32_t))0x006db6ebu)(r0_ctx, r1_desc);
+            c->slot[idx].mmio = mmio;
+            c->slot[idx].h1 = h1;
+            c->slot[idx].h2 = h2;
+            return;
+        }
+    }
+    ((void (*)(uint32_t, uint32_t))0x006db6ebu)(r0_ctx, r1_desc);
 }

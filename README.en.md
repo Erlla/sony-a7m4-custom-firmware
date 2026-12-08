@@ -95,6 +95,7 @@ The Fastboot route requires a **Multi-port flashing cable and an RP2040-Zero boo
 | White-balance tuning | Set Ambience to −1, retain Standard at 0, and set White priority to 97 using the existing AWB settings. | [Instructions](methods/10-awb-priority/README.en.md) |
 | OpenGate (3:2 full-sensor video) | Native Movie File Format menu entries for 4K (3840×2560) and 5.7K (5760×3840) 3:2 OpenGate in NTSC 24p & PAL 25p; four-core pure firmware-branch architecture, zero-blink preview refresh, 5.7K playback guard, and bidirectional Proxy exclusion. | [Instructions](methods/11-open-gate/README.en.md) |
 | Uncropped Full-Frame 4K 60P / 50P | Uses full-frame `0x5002` (3504×2336) high-speed readout and dual-core `SRC1` scaling to add uncropped `XAVC S` (H.264) and `XAVC HS` (H.265) 4K 60P/50P with Active EIS FOV parity and real 720p/1080p Proxy recording. | [Instructions](methods/12-uncropped-4k60-ff/README.en.md) |
+| Suppress NTSC/PAL boot popup | Two 4-byte branch patches in `appFw.so` skip the "Running on NTSC." / "Running on PAL." boot confirmation modals while preserving all other cautions. | [Instructions](methods/13-suppress-ntsc-pal-popup/README.en.md) |
 
 ### Documentation navigation
 

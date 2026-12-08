@@ -59,3 +59,9 @@ Follow the [integration notes](INTEGRATION.md) when combining methods.
 Touch the left number column to select Off or slots 01–16; the look name and preview follow the selection. OK saves, while MENU cancels back to the committed choice. Empty slots remain selectable for import. The maintainer confirmed the reported number-column touch issue is resolved.
 
 See the authored source and exact [menu UI components](../../native/menu-ui-fixes/README.md) and the [integration order](INTEGRATION.md).
+
+## 4K 60P Horizontal White-Line Fix (CP 3D-Grid SRAM Upload Dedup)
+
+When using a 3D-grid Custom Creative Look in 4K 60P video, `grid_bind.c` unconditionally sets `param[0x24] = 1` on every frame, causing `0x3D20EC → 0x6DB6EA` to assert `[mmio+0xAD40] = 1` (CPU SRAM lockout for the 405-point 3D-grid SRAM) at 60 Hz during active scanout (`y ≈ 1745..1800`) and producing a 2–3 px full-width bright line.
+
+- **Fix**: Implemented in [`native/open-gate/og_cp_branch.c`](../../native/open-gate/og_cp_branch.c), [`og_cp_gates.S`](../../native/open-gate/og_cp_gates.S), and [`build_og_cp_avcam.py`](../../native/open-gate/build_og_cp_avcam.py). Two cold-boot-safe permanent-RX gates in `0x00BA33E0..0x00BA35F0` (strictly keeping `0x0011C000..0x0011E000` untouched because boot remaps it `RW, XN=1`) hook `0x3D20B0` (`0x6DB656`) and `0x3D20EC` (`0x6DB6EA`) with a 2-slot per-MMIO 64-bit hash cache at `0x00115F20`: unchanged grids skip redundant SRAM lockouts, while any look/strength/mode change or ISP reset uploads immediately.
