@@ -70,6 +70,20 @@ Dual-stream EncOpen2 muxes main + proxy clips"]
     AP -.->|"Dual-codec / NTSC-PAL PRMs"| MPR
 ```
 
+## On-Camera Frame-Drop & Duplicate-Frame Test (2026-12-07)
+
+To verify that the full-frame `0x5002` + dual-core `SRC1` pipeline produces genuine 59.94p capture with no container frame drops and no repeated frames, both codecs were recorded continuously for ~1 minute (`3,630` frames / `60.5605 s` at `60000/1001`, `1/500 s` shutter) on an ILCE-7M4 filming a **180 Hz monitor running the Blur Busters UFO test** (180 Hz / 90 Hz / 45 Hz tracks), followed by full-clip PTS audit and per-frame phase-correlation motion tracking:
+
+| Metric | `XAVC S 4K 60P FF` (H.264 4:2:2 10-bit) | `XAVC HS 4K 60P FF` (H.265 4:2:2 10-bit) |
+|---|---|---|
+| Frames / Duration / Bitrate | `3,630` frames / `60.5605 s` / ~221.7 Mbps | `3,630` frames / `60.5605 s` / ~221.7 Mbps |
+| Container PTS / Duration gaps | **0** (exact `1001/60000 s` cadence) | **0** (exact `1001/60000 s` cadence) |
+| Duplicate frames (`dx ≈ 0`) | **0** (min frame-to-frame `MAD = 13.86`) | **0** (min frame-to-frame `MAD = 20.75`) |
+| Full dropped frames (6-step jump) | **0** | **0** |
+| 180 Hz track total steps / mean | `10,887` ÷ `3,629` intervals = **`3.000000` steps/frame** | `10,887` ÷ `3,629` intervals = **`3.000000` steps/frame** |
+
+- **Verdict**: Total motion steps over all `3,629` inter-frame intervals are conserved exactly (`10,887 = 3,629 × 3`; rare zero-sum `(2, 4)` / `(1, 5)` pairs were confirmed via cross-track frame inspection as 180 Hz display-side VSync jitter). Both H.264 and H.265 full-frame 4K 60P deliver **100% true 59.94p independent exposures with 0 dropped frames and 0 duplicate frames**. (Tested at the higher-throughput NTSC 60P rate; PAL 50P recording and real proxy were verified on-camera separately without a dedicated 180 Hz track capture.)
+
 ## Supported Bitrate Profiles & Validation Boundaries
 
 All 7 profiles across NTSC 60P and PAL 50P are supported:
