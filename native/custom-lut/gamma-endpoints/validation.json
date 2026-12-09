@@ -5,6 +5,7 @@
   "accepted": [
     "existing published M4 CC",
     "all 129 R5 CC photo values with endpoint 131071 and M4 controls, with live endpoint 124000",
+    "migrated native JSON with live endpoint 130944 (e.g. PORTRA400-NB-L.json) and standard live endpoint 122844 (e.g. Portra 400 NB.json)",
     "photo/live endpoints 4096 and 4097",
     "18-bit maximum endpoint 262143"
   ],
@@ -15,11 +16,26 @@
     "nonzero curve start",
     "decreasing curve",
     "wrong photo or live template controls",
-    "unsupported control field"
+    "unsupported control field",
+    "out-of-range strength-blended endpoint on CP p6n_validate_pair"
   ],
   "strength_cases_executed_on_host": 40,
   "strength_range_percent": [10, 100],
   "derived_validator_compiled_for_arm32": true,
-  "camera_tested": false,
-  "installable_firmware_built": false
+  "ap_binary_emulation": {
+    "aslr_bases": ["0x0", "0x7100000000"],
+    "cases_per_base": 19,
+    "p4_json_compile_live_130944_rc": 0,
+    "p4_json_compile_live_122844_rc": 0,
+    "all_passed": true
+  },
+  "cp_binary_emulation": {
+    "in_place_slots_verified": 3,
+    "cases_passed": 61,
+    "covers_p3n_and_p6n_strength_10_to_100": true,
+    "crc_verified": true,
+    "all_passed": true
+  },
+  "installable_firmware_built": true,
+  "camera_tested": false
 }

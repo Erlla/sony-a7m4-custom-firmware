@@ -300,7 +300,7 @@ def build_avcam(input_av: Path, output_av: Path, zig: str, *, include_ff_proxy_h
     }
 
 
-def build_cp(input_cp: Path, output_cp: Path, zig: str) -> dict:
+def build_cp(input_cp: Path, output_cp: Path, zig: str, include_gamma_endpoints: bool = True) -> dict:
     raw = input_cp.read_bytes()
     assert not any(raw[CP_RX_LO - CP_BASE:CP_RX_HI - CP_BASE]), "CP RX cave 0x10a000..0x10d000 not zero"
     assert not any(raw[CP_GATE_LO - CP_BASE:CP_GATE_HI - CP_BASE]), "CP gate cave 0xba33e0..0xba35f0 not zero"
@@ -492,6 +492,53 @@ def build_cp(input_cp: Path, output_cp: Path, zig: str) -> dict:
         b_code = ELFFile(io.BytesIO(boot_ins_o.read_bytes())).get_section_by_name(".text").data()
         mov_r1_6000, mov_r2_6000 = b_code[:4], b_code[4:8]
 
+        gamma_slot_writes: list[tuple[int, int, bytes, dict]] = []
+        if include_gamma_endpoints:
+            gamma_dir = HERE.parent / "custom-lut" / "gamma-endpoints"
+            gamma_src = gamma_dir / "cp_gamma_endpoints.c"
+            gamma_ld = gamma_dir / "cp_gamma.ld"
+            gamma_elf_path = work / "cp_gamma_endpoints.elf"
+            run_cmd([
+                zig, "cc", "-target", "thumb-freestanding-eabihf", "-mcpu=cortex_a9",
+                "-mthumb", "-mno-unaligned-access", "-Oz", "-g", "-std=c11",
+                "-ffreestanding", "-fno-builtin", "-fno-stack-protector",
+                "-fno-unwind-tables", "-fno-asynchronous-unwind-tables",
+                "-nostdlib", "-Wall", "-Wextra", "-Werror",
+                "-Wl,--build-id=none,-e,cp_p6n_validate_pair",
+                "-Wl,-u,cp_live_valid_part0", "-Wl,-u,cp_p6n_validate_pair", "-Wl,-u,cp_gamma_valid",
+                "-Wl,-T," + str(gamma_ld),
+                str(gamma_src),
+                "-o", str(gamma_elf_path),
+            ])
+            g_elf = ELFFile(io.BytesIO(gamma_elf_path.read_bytes()))
+            g_syms = {s.name: int(s["st_value"]) for s in g_elf.get_section_by_name(".symtab").iter_symbols() if s.name}
+            g_undef = [
+                s.name for s in g_elf.get_section_by_name(".symtab").iter_symbols()
+                if s.name and s["st_shndx"] == "SHN_UNDEF"
+            ]
+            assert not g_undef, f"Undefined CP gamma symbols: {g_undef}"
+            for sec_name, lo, hi, entry_sym in (
+                (".cp_gamma_live", 0x00126070, 0x0012610C, "cp_live_valid_part0"),
+                (".cp_gamma_p6", 0x001262A8, 0x001264EC, "cp_p6n_validate_pair"),
+                (".cp_gamma_photo", 0x00126710, 0x00126818, "cp_gamma_valid"),
+            ):
+                assert g_syms[entry_sym] == (lo | 1), (entry_sym, hex(g_syms[entry_sym]), hex(lo | 1))
+                sec = g_elf.get_section_by_name(sec_name)
+                data = sec.data()
+                slot_len = hi - lo
+                assert sec["sh_addr"] == lo and len(data) <= slot_len and len(data) % 2 == 0, (
+                    sec_name, len(data), slot_len
+                )
+                padded = data + bytes.fromhex("00bf") * ((slot_len - len(data)) // 2)
+                gamma_slot_writes.append((lo, hi, padded, {
+                    "section": sec_name,
+                    "entry": entry_sym,
+                    "va": hex(lo),
+                    "limit": hex(hi),
+                    "code_bytes": len(data),
+                    "slot_bytes": slot_len,
+                }))
+
     cp_out = bytearray(raw)
     cp_out[CP_RX_LO - CP_BASE:CP_RX_LO - CP_BASE + len(rx_data)] = rx_data
     cp_out[CP_GATE_LO - CP_BASE:CP_GATE_LO - CP_BASE + len(gate_data)] = gate_data
@@ -578,6 +625,10 @@ def build_cp(input_cp: Path, output_cp: Path, zig: str) -> dict:
         assert cp_out[off:off + 4] == expect, (hex(va), cp_out[off:off + 4].hex(), expect_hex)
         cp_out[off:off + 4] = thumb_branch(va, syms[gate_sym], link=True)
 
+    # Variable Gamma endpoints: in-place replacement inside 0x120000..0x128000 (covered by CRC 0xba5a14)
+    for lo, hi, padded, _ in gamma_slot_writes:
+        cp_out[lo - CP_BASE:hi - CP_BASE] = padded
+
     # Recompute 3 CP CRCs
     for crc_va, lo, hi in ((0xBA5A14, 0x120000, 0x128000), (0x11AFDC, 0x110020, 0x111000), (0xBA5A10, 0x118000, 0x11E000)):
         struct.pack_into("<I", cp_out, crc_va - CP_BASE, zlib.crc32(cp_out[lo - CP_BASE:hi - CP_BASE]))
@@ -594,6 +645,7 @@ def build_cp(input_cp: Path, output_cp: Path, zig: str) -> dict:
         "rx_bytes": len(rx_data),
         "gate_bytes": len(gate_data),
         "gate2_bytes": len(gate2_data),
+        "gamma_endpoint_slots": [meta for _, _, _, meta in gamma_slot_writes],
     }
 
 
@@ -605,6 +657,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out-dir", required=True, type=Path, help="Output directory")
     parser.add_argument("--zig", default=shutil.which("zig") or "zig", help="Path to zig executable")
     parser.add_argument("--no-ff-proxy-hooks", action="store_true", help="Omit FF 4K60/50P Real Proxy SRC0 hooks on av-cam.bin")
+    parser.add_argument("--no-gamma-endpoints", action="store_true", help="Omit variable LUT Gamma endpoint in-place replacement on cpapp-b.bin")
     args = parser.parse_args(argv)
 
     summary = {}
@@ -613,7 +666,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.input_av:
         summary["avcam"] = build_avcam(args.input_av, args.out_dir / "av-cam.bin", args.zig, include_ff_proxy_hooks=not args.no_ff_proxy_hooks)
     if args.input_cp:
-        summary["cp"] = build_cp(args.input_cp, args.out_dir / "cpapp-b.bin", args.zig)
+        summary["cp"] = build_cp(args.input_cp, args.out_dir / "cpapp-b.bin", args.zig, include_gamma_endpoints=not args.no_gamma_endpoints)
     if not summary:
         parser.error("Provide at least one of --input-dmm, --input-av, or --input-cp")
     print(json.dumps(summary, ensure_ascii=False, indent=2))

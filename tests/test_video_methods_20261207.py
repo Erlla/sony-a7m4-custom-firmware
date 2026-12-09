@@ -332,3 +332,31 @@ def test_bypass_media_speed_check_patcher_and_manifest(tmp_path: Path):
     assert mod.main(["--input", str(in_path), "--output", str(out_path), "--report", str(report)]) == 0
     assert mod.main(["--input", str(out_path), "--verify-only"]) == 0
     assert mod.main(["--input", str(in_path), "--verify-only"]) == 1
+
+
+def test_gamma_endpoints_manifest_sources_and_og_integration():
+    gamma_dir = ROOT / "native" / "custom-lut" / "gamma-endpoints"
+    layout = json.loads((gamma_dir / "reference-layout.json").read_text("utf-8"))
+    validation = json.loads((gamma_dir / "validation.json").read_text("utf-8"))
+    og_manifest = json.loads((OG_DIR / "reference-layout.json").read_text("utf-8"))
+
+    assert layout["contract"]["endpoint_min"] == 1
+    assert layout["contract"]["endpoint_max"] == 262143
+    assert layout["contract"]["control_word_offset"] == "0x220"
+    assert (ROOT / layout["ap"]["source"]).exists()
+    assert (ROOT / layout["cp"]["source"]).exists()
+    assert (ROOT / layout["cp"]["linker_script"]).exists()
+    assert (ROOT / layout["cp"]["builder"]).exists()
+    assert set(layout["ap"]["hooks"].keys()) == {"0x0903bab8", "0x0903d158"}
+    assert len(layout["cp"]["slots"]) == 3
+    assert [s["entry"] for s in layout["cp"]["slots"]] == [
+        "cp_live_valid_part0",
+        "cp_p6n_validate_pair",
+        "cp_gamma_valid",
+    ]
+    assert validation["ap_binary_emulation"]["all_passed"] is True
+    assert validation["cp_binary_emulation"]["all_passed"] is True
+    assert og_manifest["ap"]["lut_gamma_endpoints_hooks"]["0x0903bab8"]["entry"] == "lut_live_valid"
+    assert og_manifest["ap"]["lut_gamma_endpoints_hooks"]["0x0903d158"]["entry"] == "lut_gamma_valid"
+    assert len(og_manifest["cp"]["lut_gamma_endpoint_slots"]["slots"]) == 3
+

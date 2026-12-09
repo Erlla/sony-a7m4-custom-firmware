@@ -25,7 +25,7 @@
 | `id` / `revision` | 小写、带连字符、非零 UUID；正整数修订 |
 | `draft` | 机内使用必须为 `false`，但改标记不等于完成转换验证 |
 | `name` / `author` / `description` | 名称、作者、说明；名称为最多 63 个 UTF-8 字节 |
-| `parameters.photo` / `.live` | 分开的原生系数、矩阵与 Gamma 参数；不能把照片分支直接复制成取景分支 |
+| `parameters.photo` / `.live` | 分开的原生系数、矩阵与 Gamma 参数；不能把照片分支直接复制成取景分支；启用[Gamma 可变末点](../../native/custom-lut/gamma-endpoints/README.md)的 AP/CP 允许 `1..262143` 内任意非零末点（须同步控制字 `0x220 == Y[128]`） |
 | `parameters.grid` | `mode: disabled`，或 `mode: custom` 加 `encoding: a7m4-grid405-native-s7-v1` 与独立 photo/live 网格 |
 | `defaults` | contrast、highlights、shadows、fade、saturation、sharpness、sharpness_range、clarity 八个整数默认值 |
 | `required_capabilities` | 原生系数矩阵、照片/取景 Gamma、整组代际；启用网格时额外声明独立网格能力 |

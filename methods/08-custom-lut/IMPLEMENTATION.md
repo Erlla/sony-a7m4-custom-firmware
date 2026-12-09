@@ -154,3 +154,11 @@ CP LUT RX 使用 `0x118000..0x11B000`；网格/生命周期代码使用 `0x11C00
 ## 34 语言更名与 Fn 快捷菜单接入
 
 [34 语言更名与 Fn 菜单方法](FN-MENU.md)（[源码与脚本](../../native/custom-lut/fn-menu/README.md)）将 34 个共用语言库（`0x0204E85E`）和 68 个横竖屏语言库（`0x0200AB75`，保留 `\ue662` 图标前缀）统一更名为原厂「创意外观」对应的 34 语种术语（如「自定义创意外观 / Custom Creative Look」）；同时在 `Fn 菜单设置` 表 `0x03EFB588` 第 1 页第 21 组（`0x03F03208`）槽位 6 写入 `MID 1589`、为 `0x08F60060` 绑定原厂「创意外观」静态图标 `0x02002290`，并挂钩 `0x021AE62C`（`port_fn_grid_req`）将 Fn 12 宫格对 `MID 1589` 的 `0x16D` 请求重写为 `0x2D6 + tag 2` 复用既有快捷键拉起链路。该变更已完成 102 个 UXC 往返校验与双 ASLR 离线指令回放，尚待实机验收。
+
+## Gamma 可变末点校验（AP + CP）
+
+[Gamma 可变末点源码与说明](../../native/custom-lut/gamma-endpoints/README.md)（[布局清单](../../native/custom-lut/gamma-endpoints/reference-layout.json)）提供零重定位、ASLR 安全的二进制级替换，移除 AP 与 CP 对 Gamma 曲线固定末点值（`122844` / `130944` / `130945`）的硬编码校验：
+
+- **AP `appFw.so`**（[`lut_gamma_endpoints.c`](../../native/custom-lut/gamma-endpoints/lut_gamma_endpoints.c)）：链接至组合 AP RX 洞，以无条件分支 `B` 替换 `0x0903bab8`（`live_valid`，原始字节 `c00900b4`）与 `0x0903d158`（`gamma_valid`，原始字节 `200100b4`）。
+- **CP `cpapp-b.bin`**（[`cp_gamma_endpoints.c`](../../native/custom-lut/gamma-endpoints/cp_gamma_endpoints.c) + [`cp_gamma.ld`](../../native/custom-lut/gamma-endpoints/cp_gamma.ld)）：在扩展 CRC（`0x00ba5a14`，覆盖 `0x00120000..0x00128000`）保护区间内原地替换 `live_valid.part.0`（`0x00126070..0x0012610c`）、`p6n_validate_pair`（`0x001262a8..0x001264ec`）与 `gamma_valid`（`0x00126710..0x00126818`），空余以 Thumb NOP（`00bf`）填充并重算 `0x00ba5a14` CRC（[`native/open-gate/build_og_cp_avcam.py`](../../native/open-gate/build_og_cp_avcam.py) 默认启用）。
+- 照片与取景分支均允许 `1..262143` 内任意非零末点，仍严格校验起点 `0`、单调非递减、128 采样分段、`0x220 == Y[128]`、非末点控制模板字节及 CP 10%–100% 强度混合区间 `[mixed(st, 1, s), mixed(st, 262143, s)]`。

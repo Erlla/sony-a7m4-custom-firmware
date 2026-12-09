@@ -83,6 +83,11 @@
       "0x218e5d8": "port_update_rec_frame_lcd",
       "0x219a1a8": "port_update_rec_frame_evf"
     },
+    "lut_gamma_endpoints_hooks": {
+      "source": "native/custom-lut/gamma-endpoints/lut_gamma_endpoints.c",
+      "0x0903bab8": {"original": "c00900b4", "entry": "lut_live_valid", "branch": "B"},
+      "0x0903d158": {"original": "200100b4", "entry": "lut_gamma_valid", "branch": "B"}
+    },
     "proxy_exclusion_rela_hooks": {
       "0x59788d8": {"original": "0x1c7b55c", "target": "port_proxy_leaf_disabled", "prm": "0x5a7"},
       "0x510e588": {"original": "0x1c7b604", "target": "port_proxy_opt_on_disabled", "alias": "0x230"}
@@ -204,6 +209,16 @@
       "table_base": "0x0100c454",
       "subtables": 7,
       "modes": ["3456x2304 (2-stripe)", "3840x2560 (2-stripe)", "5760x3840 (4-stripe)"]
+    },
+    "lut_gamma_endpoint_slots": {
+      "source": "native/custom-lut/gamma-endpoints/cp_gamma_endpoints.c",
+      "linker_script": "native/custom-lut/gamma-endpoints/cp_gamma.ld",
+      "crc_va": "0xba5a14",
+      "slots": [
+        {"section": ".cp_gamma_live", "entry": "cp_live_valid_part0", "range": "0x00126070..0x0012610c", "bytes": 156},
+        {"section": ".cp_gamma_p6", "entry": "cp_p6n_validate_pair", "range": "0x001262a8..0x001264ec", "bytes": 580},
+        {"section": ".cp_gamma_photo", "entry": "cp_gamma_valid", "range": "0x00126710..0x00126818", "bytes": 264}
+      ]
     },
     "crc_patches": [
       {"va": "0xba5a14", "range": "0x120000..0x128000"},

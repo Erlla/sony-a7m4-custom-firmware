@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "feature": "custom-lut-variable-gamma-endpoints",
+  "target": "Sony ILCE-7M4 (A7 IV) Custom LUT AP + CP",
+  "contract": {
+    "endpoint_min": 1,
+    "endpoint_max": 262143,
+    "curve_start": 0,
+    "monotonic_nondecreasing": true,
+    "intervals_sum": 128,
+    "control_word_offset": "0x220",
+    "control_word_matches_y128": true,
+    "non_endpoint_control_bytes_strict": true,
+    "strength_blend_range": "[mixed(st, 1, s), mixed(st, 262143, s)] for s in 1..10"
+  },
+  "ap": {
+    "source": "native/custom-lut/gamma-endpoints/lut_gamma_endpoints.c",
+    "arch": "aarch64-freestanding-none",
+    "aslr_safe": true,
+    "writable_globals": 0,
+    "hooks": {
+      "0x0903bab8": {
+        "original_symbol": "live_valid",
+        "original_bytes": "c00900b4",
+        "replacement_symbol": "lut_live_valid",
+        "branch_kind": "B"
+      },
+      "0x0903d158": {
+        "original_symbol": "gamma_valid",
+        "original_bytes": "200100b4",
+        "replacement_symbol": "lut_gamma_valid",
+        "branch_kind": "B"
+      }
+    }
+  },
+  "cp": {
+    "source": "native/custom-lut/gamma-endpoints/cp_gamma_endpoints.c",
+    "linker_script": "native/custom-lut/gamma-endpoints/cp_gamma.ld",
+    "arch": "thumb-freestanding-eabihf",
+    "cpu": "cortex_a9",
+    "in_place_region": "0x00120000..0x00128000",
+    "crc_va": "0x00ba5a14",
+    "pad_insn_hex": "00bf",
+    "existing_symbols": {
+      "cp_rd32": "0x00126001",
+      "cp_widths": "0x0012624c",
+      "cp_live_metadata": "0x00126264",
+      "cp_hi": "0x00126504",
+      "cp_low": "0x0012650c",
+      "pc_coeff_decode": "0x00126819",
+      "pc_matrix_domain": "0x001268af",
+      "cp_pc_profiles": "0x00126a6c"
+    },
+    "slots": [
+      {
+        "section": ".cp_gamma_live",
+        "entry": "cp_live_valid_part0",
+        "va": "0x00126070",
+        "limit": "0x0012610c",
+        "slot_bytes": 156,
+        "replaces": "live_valid.part.0"
+      },
+      {
+        "section": ".cp_gamma_p6",
+        "entry": "cp_p6n_validate_pair",
+        "va": "0x001262a8",
+        "limit": "0x001264ec",
+        "slot_bytes": 580,
+        "replaces": "p6n_validate_pair"
+      },
+      {
+        "section": ".cp_gamma_photo",
+        "entry": "cp_gamma_valid",
+        "va": "0x00126710",
+        "limit": "0x00126818",
+        "slot_bytes": 264,
+        "replaces": "gamma_valid"
+      }
+    ],
+    "builder": "native/open-gate/build_og_cp_avcam.py"
+  }
+}

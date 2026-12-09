@@ -77,3 +77,9 @@
 在 4K 60P 视频下启用带 3D 网格的自定义创意外观时，早期 CP 引擎 `grid_bind.c` 每帧无条件置 `param[0x24] = 1`，使 `0x3D20EC → 0x6DB6EA` 以 60 Hz 在有效扫描期拉高 `[mmio+0xAD40] = 1`（CPU 独占 405 点 3D-Grid SRAM），导致画面下半屏（`y ≈ 1745..1800`）出现 2–3 px 水平亮线。
 
 - **修复实现**：在 [`native/open-gate/og_cp_branch.c`](../../native/open-gate/og_cp_branch.c)、[`og_cp_gates.S`](../../native/open-gate/og_cp_gates.S) 与 [`build_og_cp_avcam.py`](../../native/open-gate/build_og_cp_avcam.py) 中，经永驻 RX 门控（`0x00BA33E0..0x00BA35F0`，避开实机启动重映射为 `RW, XN=1` 的 `0x0011C000..0x0011E000`）挂钩 `0x3D20B0`（`0x6DB656`）与 `0x3D20EC`（`0x6DB6EA`），利用 `0x00115F20` 的 2 槽按 MMIO 通道 64 位哈希缓存对 405 字 3D 网格去重：硬件已使能且网格内容未变时直接跳过 SRAM 锁定写入；切换滤镜、调强度、开关滤镜或 ISP 复位时即时触发原厂上传。
+
+## Gamma 可变末点支持（AP + CP 同步移除固定末点限制）
+
+早期固件将照片与取景 Gamma 曲线末点固定为原厂常量（取景 `122844`，照片 `130944` / `130945`），导致部分原生参数迁移 JSON（例如 `live.gamma` 末点为 `130944` 或 R5 照片末点为 `131071`）在导入时触发 AP `p4_json_compile` 返回 `-11 (P4J_NATIVE)`（快扫模式下表现异常）。
+
+- **修复实现**：详见 [Gamma 可变末点说明与独立源码](../../native/custom-lut/gamma-endpoints/README.md)（[布局清单](../../native/custom-lut/gamma-endpoints/reference-layout.json)）。在 AP（`lut_gamma_endpoints.c`，跳转替换 `0x0903bab8` `live_valid` 与 `0x0903d158` `gamma_valid`）和 CP（`cp_gamma_endpoints.c` + `cp_gamma.ld`，原地替换 `0x00126070` / `0x001262a8` / `0x00126710` 并重算 CRC `0x00ba5a14`）同步移除固定末点值检查，允许任意非零 18 位末点（`1..262143`），仍严格校验起点为 `0`、单调非递减、128 采样分段、`0x220` 控制字等于 `Y[128]`、非末点控制模板字节及 CP 10%–100% 强度混合可达范围。该修改已完成 AP 双 ASLR 与 CP 全路径离线仿真验证。
