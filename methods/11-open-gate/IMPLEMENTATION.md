@@ -10,7 +10,7 @@
 
 | 成员 | 分区与路径 | 修改内容 | 公开核心源码与工具 |
 |---|---|---|---|
-| `appFw.so` | `nflasha15:/lib/appFw.so` | `MID 34` 菜单扩展（21 行，新增 `5641..5646`）、独立 `MR1/2/3` 持久化（`/setting/og_mr_slots.dat`）、首帧前预同步一步直达、真 `VDF SET_YUV_MUTE (0x014d)` 防黄闪、上层 5 入口 + `cmd 0x43/44/45` 无锁防误录、`exposure_mode` 真 S&Q 防护、`system_mode==4` 拔线/回放菜单修复、`XAVC HS HD` 相册回放与角标、代理互斥与全模式红框 | [`src/ap/`](../../native/open-gate/README.md) 全部 24 个独立源文件 + [`reference-layout.json`](../../native/open-gate/reference-layout.json) |
+| `appFw.so` | `nflasha15:/lib/appFw.so` | `MID 34` 菜单扩展（21 行，新增 `5641..5646`）、独立 `MR1/2/3` 持久化（`/setting/og_mr_slots.dat`）、首帧前预同步一步直达、真 `VDF SET_YUV_MUTE (0x014d)` 防黄闪、上层 5 入口 + `cmd 0x43/44/45` 无锁防误录、`exposure_mode` 真 S&Q 防护、`system_mode==4` 拔线/回放菜单修复、全 8 项自定义格式禁用 APS-C/S35（`PRM 0x5aa`）、`XAVC HS HD` 相册回放与角标、代理互斥与全模式红框 | [`src/ap/`](../../native/open-gate/README.md) 全部 24 个独立源文件 + [`reference-layout.json`](../../native/open-gate/reference-layout.json) |
 | `libmpr.so` | `nflasha15:/lib/libmpr.so` | `PHDR[15]`（`0x642000`）17 处 PC 相对纯分支钩子（`H0..H16`）+ `0x650200` 状态字、`M1..M8` `comb=8`（HEVC FHD 4:2:2 10-bit）位掩码、默认内置 `M9` 卡速限制解除（可选关闭），零改动原厂 `.rodata g_videoParamComb` | [`og_mpr_branch.S`](../../native/open-gate/og_mpr_branch.S) + [`build_og_mpr.py`](../../native/open-gate/build_og_mpr.py) |
 | `cpapp-b.bin` | `nflasha8:/cpapp-b.bin` | Bank-1（`0x00BA33E0..0x00BA35F0`）与 Bank-2（`0x00BA6594..0x00BA66E8`）永驻 `.rodata` 冷启动门控（共 37 路钩子）+ CRC 校验 RX 热代码（`0x0010A000..0x0010D000`）+ RW 影子池（`0x00114200..0x00116200`）；涵盖 `3.5K OG 3456×2304`、`H=375/V=4004` 24p、`27/32` 追焦框、EVF 3:2、STP `slot[15]`、双点 ClockControl 保护与 3D-Grid 去重；零 `.data`/复位栈/`XN=1` 页改动 | [`og_cp_gates.S`](../../native/open-gate/og_cp_gates.S) / [`og_cp_branch.c`](../../native/open-gate/og_cp_branch.c) + [`designs/`](../../native/open-gate/README.md) + [`build_og_cp_avcam.py`](../../native/open-gate/build_og_cp_avcam.py) |
 | `DmmCfg.bin` | `nflasha8:/DmmCfg.bin` | 同步 row 241 的 5.7K 输出内存池字段（`0x43F / 0x5F2`）与 `dmmwb4688_v1` | [`dmmwb4688_v1.json`](../../native/open-gate/designs/dmmwb4688_v1.json) + [`build_og_cp_avcam.py`](../../native/open-gate/build_og_cp_avcam.py) |
@@ -39,6 +39,11 @@
   - 绑定权威无锁参数 `native_exposure_mode (0x02909CC8)`：`og_sq_mode_active()` 仅判定 S&Q（`10..14, 16`）与 Timelapse（`24..29`），全路径置灰并拦截全部 8 项自定义格式（`5638, 5639, 5641..5646`）；
   - `og_movie_dial_active()`（`!og_sq_mode_active() && system_mode != 1 && exposure_mode ∈ {5..9, 15}`）修复 `system_mode == 4`（USB 存储器拔线 / 回放直进菜单）误置灰问题，并补齐非取景态延迟提交 `AD_DEFERRED_COMPLETE`；
   - `port_set_media_transfer_rate (0x026F992C)` 与 `port_eval_movie_media_rate (0x0264CB54)` 提供卡速解除纵深防护。
+- **全 8 项新增自定义视频格式禁用 APS-C / Super 35mm 拍摄（`PRM 0x5aa`）**：
+  - `movie_adapter.c` 新增 `og_apsc_forbidden()`，仅在普通视频模式且任一自定义格式（`5638/5639` FF 或 `5641..5646` OG/3.5K）活跃或切换中返回 `1`（原厂视频格式、静态照片与 S&Q/Timelapse 均返回 `0` 不受限制）；
+  - 重定向 `.rela.dyn` `0x05916030`（原 `0x01C7B214`）→ `port_apsc_leaf_disabled`（禁用主菜单 / 我的菜单 / Fn 菜单叶节点）及 `0x0510E5E0 / 0x0510E5E8 / 0x0510E5F0`（原 `0x01C7B2BC / 0x01C7B284 / 0x01C7B24C`）+ `og_native_option_predicate` 索引 `0x23b..0x23d` → `port_apsc_opt_{on,auto,off}_disabled`；
+  - 挂钩 `0x02598514 → port_toggle_super_35mm`（原 `0x02598470`，拦截两路自定义按键切换）与 `0x025CA0C0 → port_set_super_35mm`（原 `0x025C9F90`，拦截命令设置）；
+  - 反向互斥：`og_manual_apsc_crop_active()` 接入 `5638/5639`（`og_native_menu_disabled_ff_{s4k,hs4k}` 及 `port_{,cached_}option_disabled`），手动开启 APS-C=On 时全部 8 项自定义格式统一置灰，同时保留原厂 4K 60/50p 强制裁切直切进入与 `FF ↔ FF` 互切。
 - **`XAVC HS 3.5K HD` 相册回放与专属角标（`7.07 ~ 7.10`）**：
   - `0x34BFBA8 → port_convert_codec_type_str` 映射 4 条 `HEVC_1920_1080_*` 字符串；`0x360556C`/`0x3605618`/`0x360CC88` 对 1080p HEVC 返回 `5` 确保流畅回放；3 处 UI 视图调用点（`0x3612B34`/`0x3613D74`/`0x3614FB4 → og_hevc_hd_ui_fmt_54dc`）返回 `6` 命中定制 `XAVC HS HD` 图标（`0x020024DC`）。
 

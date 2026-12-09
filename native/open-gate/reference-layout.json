@@ -56,7 +56,9 @@
       "0x35c02f8": {"entry": "port_vdf_set_yuv_layout_ipc", "chain_target": "0x35b8ab4"},
       "0x35990c4": {"entry": "port_vdf_set_yuv_mute", "chain_target": "0x35bfba8", "vdf_cmd": "0x014d"},
       "0x26f992c": {"entry": "port_set_media_transfer_rate", "chain_target": "0x26f8f78"},
-      "0x264cb54": {"entry": "port_eval_movie_media_rate", "chain_target": "0x35a734c"}
+      "0x264cb54": {"entry": "port_eval_movie_media_rate", "chain_target": "0x35a734c"},
+      "0x2598514": {"entry": "port_toggle_super_35mm", "chain_target": "0x2598470"},
+      "0x25ca0c0": {"entry": "port_set_super_35mm", "chain_target": "0x25c9f90"}
     },
     "mr_and_35k_crop_hooks": {
       "0x930b96c": {"entry": "port_35k_send_size", "purpose": "3.5K OG 60/50p full-frame size override"},
@@ -91,6 +93,12 @@
     "proxy_exclusion_rela_hooks": {
       "0x59788d8": {"original": "0x1c7b55c", "target": "port_proxy_leaf_disabled", "prm": "0x5a7"},
       "0x510e588": {"original": "0x1c7b604", "target": "port_proxy_opt_on_disabled", "alias": "0x230"}
+    },
+    "apsc_exclusion_rela_hooks": {
+      "0x5916030": {"original": "0x1c7b214", "target": "port_apsc_leaf_disabled", "prm": "0x5aa"},
+      "0x510e5e0": {"original": "0x1c7b2bc", "target": "port_apsc_opt_on_disabled", "alias": "0x23b"},
+      "0x510e5e8": {"original": "0x1c7b284", "target": "port_apsc_opt_auto_disabled", "alias": "0x23c"},
+      "0x510e5f0": {"original": "0x1c7b24c", "target": "port_apsc_opt_off_disabled", "alias": "0x23d"}
     },
     "fps_lock_rela_hooks": {
       "0x5973f28": {"original": "0x1c8332c", "target": "port_hs_fps_leaf_disabled", "prm": "0x52f"},
@@ -149,6 +157,12 @@
       "previous_cached_option_disabled": "0x1c1faf4",
       "previous_proxy_leaf_disabled": "0x1c7b55c",
       "previous_proxy_opt_on_disabled": "0x1c7b604",
+      "previous_apsc_leaf_disabled": "0x1c7b214",
+      "previous_apsc_opt_on_disabled": "0x1c7b2bc",
+      "previous_apsc_opt_auto_disabled": "0x1c7b284",
+      "previous_apsc_opt_off_disabled": "0x1c7b24c",
+      "previous_toggle_super_35mm": "0x2598470",
+      "previous_set_super_35mm": "0x25c9f90",
       "previous_hs_fps_leaf_disabled": "0x1c8332c",
       "previous_s4k_fps_leaf_disabled": "0x1c83134",
       "stock_set_media_transfer_rate_impl": "0x26f8f78",

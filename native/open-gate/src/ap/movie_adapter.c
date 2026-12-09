@@ -47,6 +47,12 @@ extern uint32_t r359_prepare_og_exit(void);
 extern void native_r312_save_intent(uint32_t wanted);
 extern int previous_proxy_leaf_disabled(void);
 extern int previous_proxy_opt_on_disabled(void);
+extern int previous_apsc_leaf_disabled(void);
+extern int previous_apsc_opt_on_disabled(void);
+extern int previous_apsc_opt_auto_disabled(void);
+extern int previous_apsc_opt_off_disabled(void);
+extern void previous_toggle_super_35mm(void *ctx);
+extern void previous_set_super_35mm(void *ctx, uint32_t val);
 extern int previous_hs_fps_leaf_disabled(void);
 extern int previous_s4k_fps_leaf_disabled(void);
 extern void stock_set_media_transfer_rate_impl(void *impl, uint32_t slot, uint32_t rate, uint32_t media_type);
@@ -814,6 +820,80 @@ int port_proxy_opt_on_disabled(void)
     if (og_proxy_menu_forbidden())
         return 1;
     return previous_proxy_opt_on_disabled();
+}
+
+/* Main 6.01 (2026-12-09): Disable APS-C / Super 35mm Shooting (PRM 0x5aa) across ALL 8 custom-added
+ * video formats (5638/5639 R358 FF + 5641..5646 OG/3.5K) in Normal Movie mode while keeping ALL
+ * stock movie formats, Still/Photo mode, and S&Q/Timelapse 100% unrestricted! */
+int og_apsc_forbidden(void)
+{
+    if (!og_movie_dial_active())
+        return 0;
+    if (r358_ff_active())
+        return 1;
+    if (__atomic_load_n(&ad_applied_mode, __ATOMIC_ACQUIRE) != (uint32_t)OG_OFF)
+        return 1;
+    if (__atomic_load_n(&ad_phase, __ATOMIC_ACQUIRE) != AD_IDLE &&
+        ad_target_cfg.mode != OG_OFF)
+        return 1;
+    if (__atomic_load_n(&ad_inited, __ATOMIC_ACQUIRE) &&
+        adapter_engine.active.mode != OG_OFF)
+        return 1;
+    return 0;
+}
+
+/* Returns 1 when user manually enabled APS-C S35=On (not forced 4K 60/50p crop) outside R358 FF,
+ * keeping bidirectional mutual exclusion consistent across FF 4K (5638/5639) and OG/3.5K (5641..5646). */
+int og_manual_apsc_crop_active(void)
+{
+    if (r358_ff_active())
+        return 0;
+    og_movie_observation obs;
+    if (read_raw_observation(&obs, OG_OFF) != 0)
+        return 0;
+    return (obs.readout == OG_READOUT_CROP) ? 1 : 0;
+}
+
+int port_apsc_leaf_disabled(void)
+{
+    if (og_apsc_forbidden())
+        return 1;
+    return previous_apsc_leaf_disabled();
+}
+
+int port_apsc_opt_on_disabled(void)
+{
+    if (og_apsc_forbidden())
+        return 1;
+    return previous_apsc_opt_on_disabled();
+}
+
+int port_apsc_opt_auto_disabled(void)
+{
+    if (og_apsc_forbidden())
+        return 1;
+    return previous_apsc_opt_auto_disabled();
+}
+
+int port_apsc_opt_off_disabled(void)
+{
+    if (og_apsc_forbidden())
+        return 1;
+    return previous_apsc_opt_off_disabled();
+}
+
+void port_toggle_super_35mm(void *ctx)
+{
+    if (og_apsc_forbidden())
+        return;
+    previous_toggle_super_35mm(ctx);
+}
+
+void port_set_super_35mm(void *ctx, uint32_t val)
+{
+    if (og_apsc_forbidden())
+        return;
+    previous_set_super_35mm(ctx, val);
 }
 
 /* Main 7.08 Items #3 & #4: Lock-free Rec Frame Rate policy queries & leaf-level menu locks.

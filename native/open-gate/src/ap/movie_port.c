@@ -11,6 +11,7 @@ extern const unsigned char native_file_format_leaf[];
 extern uint32_t previous_option_disabled(void *, uint32_t);
 extern uint32_t previous_cached_option_disabled(void *, uint32_t);
 extern int og_sq_mode_active(void);
+extern int og_manual_apsc_crop_active(void);
 
 static void *maps[OG_REG_COUNT];
 static unsigned collected;
@@ -35,11 +36,11 @@ uint32_t port_option_disabled(void *mgr, uint32_t alias)
     if (is_35k_hd_alias(alias))
         return (uint32_t)og_native_menu_disabled_hd();
     if (alias == OG_NATIVE_ALIAS_FF_S4K) {
-        if (og_sq_mode_active()) return 1u;
+        if (og_sq_mode_active() || og_manual_apsc_crop_active()) return 1u;
         return installed ? (uint32_t)og_native_menu_disabled_ff_s4k() : previous_option_disabled(mgr, alias);
     }
     if (alias == OG_NATIVE_ALIAS_FF_HS4K) {
-        if (og_sq_mode_active()) return 1u;
+        if (og_sq_mode_active() || og_manual_apsc_crop_active()) return 1u;
         return installed ? (uint32_t)og_native_menu_disabled_ff_hs4k() : previous_option_disabled(mgr, alias);
     }
     return previous_option_disabled(mgr, alias);
@@ -52,11 +53,11 @@ uint32_t port_cached_option_disabled(void *mgr, uint32_t alias)
     if (is_35k_hd_alias(alias))
         return (uint32_t)og_native_menu_disabled_hd();
     if (alias == OG_NATIVE_ALIAS_FF_S4K) {
-        if (og_sq_mode_active()) return 1u;
+        if (og_sq_mode_active() || og_manual_apsc_crop_active()) return 1u;
         return installed ? (uint32_t)og_native_menu_disabled_ff_s4k() : previous_cached_option_disabled(mgr, alias);
     }
     if (alias == OG_NATIVE_ALIAS_FF_HS4K) {
-        if (og_sq_mode_active()) return 1u;
+        if (og_sq_mode_active() || og_manual_apsc_crop_active()) return 1u;
         return installed ? (uint32_t)og_native_menu_disabled_ff_hs4k() : previous_cached_option_disabled(mgr, alias);
     }
     return previous_cached_option_disabled(mgr, alias);

@@ -213,8 +213,15 @@ def test_open_gate_manifest_designs_and_builders():
     assert manifest["ap"]["menu"]["mr_slots_persistence"] == "/setting/og_mr_slots.dat"
     assert "0x5973f28" in manifest["ap"]["fps_lock_rela_hooks"]
     assert "0x596feb8" in manifest["ap"]["fps_lock_rela_hooks"]
+    assert set(manifest["ap"]["apsc_exclusion_rela_hooks"].keys()) == {
+        "0x5916030", "0x510e5e0", "0x510e5e8", "0x510e5f0"
+    }
     assert "0x35990c4" in manifest["ap"]["panel_vdf_and_media_hooks"]
+    assert "0x2598514" in manifest["ap"]["panel_vdf_and_media_hooks"]
+    assert "0x25ca0c0" in manifest["ap"]["panel_vdf_and_media_hooks"]
     assert manifest["ap"]["native_bindings"]["native_exposure_mode"] == "0x2909cc8"
+    assert manifest["ap"]["native_bindings"]["previous_toggle_super_35mm"] == "0x2598470"
+    assert manifest["ap"]["native_bindings"]["previous_set_super_35mm"] == "0x25c9f90"
     assert manifest["cp"]["hooks_count"] == 37
     assert manifest["cp"]["xn_protected_range"] == "0x0011c000..0x0011e000"
     assert "0x449274" in manifest["cp"]["clock_control_guard_hooks"]

@@ -18,6 +18,10 @@ extern og_native_predicate native_option_predicate(uint32_t);
 extern og_native_predicate native_option_vis_predicate(uint32_t);
 extern int native_format_commit(uint32_t);
 extern int port_proxy_opt_on_disabled(void);
+extern int port_apsc_opt_on_disabled(void);
+extern int port_apsc_opt_auto_disabled(void);
+extern int port_apsc_opt_off_disabled(void);
+extern int og_manual_apsc_crop_active(void);
 extern int og_35k_hd_active(void);
 extern int og_fps_lock_hs4k_active(void);
 extern int og_fps_lock_s4k_kind(void);
@@ -86,12 +90,14 @@ int og_native_menu_disabled_hd(void)
 int og_native_menu_disabled_ff_s4k(void)
 {
     if (og_sq_mode_active()) return 1;
+    if (og_manual_apsc_crop_active()) return 1;
     return stock_disabled ? stock_disabled() : 0;
 }
 
 int og_native_menu_disabled_ff_hs4k(void)
 {
     if (og_sq_mode_active()) return 1;
+    if (og_manual_apsc_crop_active()) return 1;
     return stock_disabled_hs4k ? stock_disabled_hs4k() : 0;
 }
 
@@ -209,6 +215,9 @@ og_native_predicate og_native_option_predicate(uint32_t index)
     if (index == OG_NATIVE_DISABLE_INDEX_FF_S) return pic_pred(og_native_menu_disabled_ff_s4k);
     if (index == OG_NATIVE_DISABLE_INDEX_FF_HS) return pic_pred(og_native_menu_disabled_ff_hs4k);
     if (index == 0x230u) return pic_pred(port_proxy_opt_on_disabled); /* PRM 0x5a7 Proxy Recording ON (value 0) */
+    if (index == 0x23bu) return pic_pred(port_apsc_opt_on_disabled);  /* PRM 0x5aa APS-C S35 On (value 0) */
+    if (index == 0x23cu) return pic_pred(port_apsc_opt_auto_disabled);/* PRM 0x5aa APS-C S35 Auto (value 1) */
+    if (index == 0x23du) return pic_pred(port_apsc_opt_off_disabled); /* PRM 0x5aa APS-C S35 Off (value 2) */
     /* 0x531_shd_fps: 120p / 100p disabled in 3.5K S/HS HD */
     if (index == 0x86u) return pic_pred(dis_35k_0x86);
     if (index == 0x87u) return pic_pred(dis_35k_0x87);
