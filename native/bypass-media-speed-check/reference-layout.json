@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "feature": "bypass-media-speed-check",
+  "target": "Sony ILCE-7M4 (A7 IV) 6.02-derived libmpr.so (+ optional appFw.so defense-in-depth hooks)",
+  "primary_binary": "nflasha15:/lib/libmpr.so",
+  "symbol": "RateCheck::GetMediaTransferRateInh (0x00105a64)",
+  "callers_covered": [
+    "mpr::GetMovieRecStatus (0x000f6014) -> AP 0x0264cb54 -> cautions 0x3b3..0x3bc",
+    "mpr::StartMovieRec (0x0012d548) -> AP 0x0345c29c -> rec inhibit 0x1716/0x1717"
+  ],
+  "patches": [
+    {
+      "name": "M9_MediaRateInhBypass",
+      "binary": "libmpr.so",
+      "va": "0x00105b5c",
+      "original_hex": "bf160071",
+      "original_asm": "cmp w21, #5",
+      "patched_hex": "13000014",
+      "patched_asm": "b #0x105ba8",
+      "target_va": "0x00105ba8"
+    }
+  ],
+  "optional_ap_defense_in_depth_hooks": [
+    {
+      "binary": "appFw.so",
+      "va": "0x026f992c",
+      "entry": "port_set_media_transfer_rate",
+      "chain_target": "0x026f8f78",
+      "source": "native/open-gate/src/ap/movie_adapter.c"
+    },
+    {
+      "binary": "appFw.so",
+      "va": "0x0264cb54",
+      "entry": "port_eval_movie_media_rate",
+      "chain_target": "0x035a734c",
+      "source": "native/open-gate/src/ap/movie_adapter.c"
+    }
+  ],
+  "patcher": "native/bypass-media-speed-check/patch_media_speed_check.py"
+}

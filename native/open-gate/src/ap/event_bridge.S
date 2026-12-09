@@ -214,3 +214,70 @@ og_r358_commit_ff_inner:
     ldp x29,x30,[sp],#0x60
     ret
     .size og_r358_commit_ff_inner,.-og_r358_commit_ff_inner
+
+/* Main 7.07/7.10: XAVC HS 3.5K HD (1920x1080 HEVC LongGOP, res==2) playback + dedicated album badge hooks.
+ * Stock appFw.so classifies (codec==1 HEVC, gop==0 LongGOP) ONLY for res==3 (4K -> 5 XAVC HS 4K)
+ * and res==4 (8K -> 6 XAVC HS 8K, unused on A7M4), falling through to 0 (UNKNOWN) for res==2:
+ *   - 0x360556c & 0x3605618 (internal classifiers used by BOTH playback gates 0x22657bc [x21+0xa88 in 2..5]
+ *       & 0x24749a0 [x0+0xb0c] AND UI): return 5 (XAVC HS) for res==2 and res==3 so 100% of Sony's playback
+ *       engine accepts and plays XAVC HS 3.5K HD (proven on camera in 7.07)!
+ *   - 0x360cc88 (sidb_GetMoviePlayInfo -> ds_movie_param_t[+0x14] -> is_movie_playable_content):
+ *       return 5 (XAVC HS) for res==2 and res==3.
+ *   - og_hevc_hd_ui_fmt_54dc (hooked ONLY at the 3 UI view-model callers 0x3612b34 / 0x3613d74 / 0x3614fb4
+ *       that populate [x23,#0xa80] -> 0x242e758 album badge icon switch):
+ *       return 6 ONLY for valid HEVC LongGOP 1920x1080 (maps to patched 0x020024dc "XAVC HS HD" bitmap!),
+ *       tail-branching to stock 0x36054dc for all other clips! */
+    .global og_hevc_hd_fmt_556c
+    .type og_hevc_hd_fmt_556c,%function
+og_hevc_hd_fmt_556c:
+    cmp w1,#2
+    b.eq 1f
+    cmp w1,#3
+    b.eq 1f
+    b hevc_hd_556c_miss
+1:
+    b hevc_hd_556c_hit
+    .size og_hevc_hd_fmt_556c,.-og_hevc_hd_fmt_556c
+
+    .global og_hevc_hd_fmt_5618
+    .type og_hevc_hd_fmt_5618,%function
+og_hevc_hd_fmt_5618:
+    cmp w1,#2
+    b.eq 1f
+    cmp w1,#3
+    b.eq 1f
+    b hevc_hd_5618_miss
+1:
+    b hevc_hd_5618_hit
+    .size og_hevc_hd_fmt_5618,.-og_hevc_hd_fmt_5618
+
+    .global og_hevc_hd_fmt_cc88
+    .type og_hevc_hd_fmt_cc88,%function
+og_hevc_hd_fmt_cc88:
+    cmp w3,#2
+    b.eq 1f
+    cmp w3,#3
+    b.eq 1f
+    b hevc_hd_cc88_miss
+1:
+    b hevc_hd_cc88_hit
+    .size og_hevc_hd_fmt_cc88,.-og_hevc_hd_fmt_cc88
+
+    .global og_hevc_hd_ui_fmt_54dc
+    .type og_hevc_hd_ui_fmt_54dc,%function
+og_hevc_hd_ui_fmt_54dc:
+    ldrb w1,[x0,#0x26]
+    cbz w1,1f
+    ldr w1,[x0,#0x28]
+    cmp w1,#1
+    b.ne 1f
+    ldr w1,[x0,#0x2c]
+    cbnz w1,1f
+    ldr w1,[x0,#0x30]
+    cmp w1,#2
+    b.ne 1f
+    mov w0,#6
+    ret
+1:
+    b stock_sidb_54dc
+    .size og_hevc_hd_ui_fmt_54dc,.-og_hevc_hd_ui_fmt_54dc

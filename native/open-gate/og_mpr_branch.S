@@ -44,7 +44,7 @@ og_mpr_api_gate:
     b    r326_api_gate
 
 .L_og_set_mode:
-    cmp  w1, #2
+    cmp  w1, #6
     b.hi .L_og_einval
     adrp x9, og_mpr_state
     add  x9, x9, :lo12:og_mpr_state
@@ -116,7 +116,18 @@ og_mpr_hook_enc_open_1:
     cmp  w10, #1
     b.eq .L_enc1_4k
     cmp  w10, #2
+    b.eq .L_enc1_57k
+    cmp  w10, #3
+    b.eq .L_enc1_35k
+    cmp  w10, #4
     b.ne .L_enc1_stock
+.L_enc1_35k:
+    mov  w0, #0x0d80              /* 3456 */
+    strh w0, [x19, #0x68]
+    mov  w0, #0x0900              /* 2304 */
+    strh w0, [x19, #0x6a]
+    b    .L_enc1_hit
+.L_enc1_57k:
     mov  w0, #0x1680              /* 5760 */
     strh w0, [x19, #0x68]
     mov  w0, #0x0f00              /* 3840 */
@@ -161,7 +172,18 @@ og_mpr_hook_enc_open_2:
     cmp  w10, #1
     b.eq .L_enc2_4k
     cmp  w10, #2
+    b.eq .L_enc2_57k
+    cmp  w10, #3
+    b.eq .L_enc2_35k
+    cmp  w10, #4
     b.ne .L_enc2_stock
+.L_enc2_35k:
+    mov  w0, #0x0d80              /* 3456 */
+    strh w0, [x19, #0x68]
+    mov  w0, #0x0900              /* 2304 */
+    strh w0, [x19, #0x6a]
+    b    .L_enc2_hit
+.L_enc2_57k:
     mov  w0, #0x1680              /* 5760 */
     strh w0, [x19, #0x68]
     mov  w0, #0x0f00              /* 3840 */
@@ -206,7 +228,16 @@ og_mpr_hook_clip_info:
     cmp  w10, #1
     b.eq .L_clip_4k
     cmp  w10, #2
+    b.eq .L_clip_57k
+    cmp  w10, #3
+    b.eq .L_clip_35k
+    cmp  w10, #4
     b.ne .L_clip_stock
+.L_clip_35k:
+    mov  w0, #0x0d80              /* 3456 */
+    mov  w1, #0x0900              /* 2304 */
+    b    .L_clip_hit
+.L_clip_57k:
     mov  w0, #0x1680              /* 5760 */
     mov  w1, #0x0f00              /* 3840 */
     b    .L_clip_hit
@@ -269,7 +300,16 @@ og_mpr_hook_mp4size_avc:
     cmp  w10, #1
     b.eq .L_mp4_avc_4k
     cmp  w10, #2
+    b.eq .L_mp4_avc_57k
+    cmp  w10, #3
+    b.eq .L_mp4_avc_35k
+    cmp  w10, #4
     b.ne .L_mp4_avc_stock
+.L_mp4_avc_35k:
+    mov  w6, #0x0900              /* 2304 */
+    mov  w7, #0x0d80              /* 3456 */
+    b    .L_mp4_avc_hit
+.L_mp4_avc_57k:
     mov  w6, #0x0f00              /* 3840 */
     mov  w7, #0x1680              /* 5760 */
     b    .L_mp4_avc_hit
@@ -302,7 +342,16 @@ og_mpr_hook_mp4size_hevc:
     cmp  w10, #1
     b.eq .L_mp4_hevc_4k
     cmp  w10, #2
+    b.eq .L_mp4_hevc_57k
+    cmp  w10, #3
+    b.eq .L_mp4_hevc_35k
+    cmp  w10, #4
     b.ne .L_mp4_hevc_stock
+.L_mp4_hevc_35k:
+    mov  w6, #0x0900              /* 2304 */
+    mov  w7, #0x0d80              /* 3456 */
+    b    .L_mp4_hevc_hit
+.L_mp4_hevc_57k:
     mov  w6, #0x0f00              /* 3840 */
     mov  w7, #0x1680              /* 5760 */
     b    .L_mp4_hevc_hit
@@ -321,8 +370,8 @@ og_mpr_hook_mp4size_hevc:
 .size og_mpr_hook_mp4size_hevc, .-og_mpr_hook_mp4size_hevc
 
 /* =========================================================================
- * H7: L4-stsd width check @ 0x224174 (replaces mov w1, #0x1e00)
- *   In 5.7K OG, accepts w0 == 0x1680 (5760) while preserving 0x1e00 (7680).
+ * H7: L4-stsd width check @ 0x224158 (replaces cmp w0, #0xf00; reached by all w > 1440!)
+ *   Accepts 5760 (mode==2) and 3504 (mode in {3,4}) while preserving 1920/3840/4096/7680.
  * ========================================================================= */
 .global og_mpr_hook_stsd_width
 .hidden og_mpr_hook_stsd_width
@@ -332,17 +381,27 @@ og_mpr_hook_stsd_width:
     add  x9, x9, :lo12:og_mpr_state
     ldar w10, [x9]
     cmp  w10, #2
+    b.eq .L_stsd_chk57
+    cmp  w10, #3
+    b.eq .L_stsd_chk35
+    cmp  w10, #4
     b.ne .L_stsd_stock
+.L_stsd_chk35:
+    mov  w10, #0x0d80
+    cmp  w0, w10
+    b.eq .L_stsd_hit
+    b    .L_stsd_stock
+.L_stsd_chk57:
     mov  w10, #0x1680
     cmp  w0, w10
     b.ne .L_stsd_stock
+.L_stsd_hit:
     ldr  w10, [x9, #28]
     add  w10, w10, #1
     str  w10, [x9, #28]
     b    stsd_valid
 .L_stsd_stock:
-    mov  w1, #0x1e00
-    cmp  w0, w1
+    cmp  w0, #0xf00
     b    stsd_cmp_ret
 .size og_mpr_hook_stsd_width, .-og_mpr_hook_stsd_width
 
@@ -358,10 +417,21 @@ og_mpr_hook_prof_avc:
     add  x9, x9, :lo12:og_mpr_state
     ldar w10, [x9]
     cmp  w10, #2
+    b.eq .L_prof_avc_chk57
+    cmp  w10, #3
+    b.eq .L_prof_avc_chk35
+    cmp  w10, #4
     b.ne .L_prof_avc_ret
+.L_prof_avc_chk35:
+    mov  w10, #0x0d80
+    cmp  w3, w10
+    b.eq .L_prof_avc_map
+    b    .L_prof_avc_ret
+.L_prof_avc_chk57:
     mov  w10, #0x1680
     cmp  w3, w10
     b.ne .L_prof_avc_ret
+.L_prof_avc_map:
     mov  w3, #0x0f00
     ldr  w10, [x9, #28]
     add  w10, w10, #1
@@ -372,6 +442,7 @@ og_mpr_hook_prof_avc:
 
 /* =========================================================================
  * H9: L4-prof HEVC chroma==2 width @ 0x225b64 (replaces ldrh w0, [x1, #0x2a])
+ *   Maps 5760 (mode==2), 3504 (mode in {3,4}), AND 1920 (mode==6, comb 8 HEVC 1080p 4:2:2 10b!) -> 3840.
  * ========================================================================= */
 .global og_mpr_hook_prof_hevc2
 .hidden og_mpr_hook_prof_hevc2
@@ -382,10 +453,26 @@ og_mpr_hook_prof_hevc2:
     add  x9, x9, :lo12:og_mpr_state
     ldar w10, [x9]
     cmp  w10, #2
+    b.eq .L_prof_h2_chk57
+    cmp  w10, #3
+    b.eq .L_prof_h2_chk35
+    cmp  w10, #4
+    b.eq .L_prof_h2_chk35
+    cmp  w10, #6
     b.ne .L_prof_h2_ret
+    cmp  w0, #0x780
+    b.eq .L_prof_h2_map
+    b    .L_prof_h2_ret
+.L_prof_h2_chk35:
+    mov  w10, #0x0d80
+    cmp  w0, w10
+    b.eq .L_prof_h2_map
+    b    .L_prof_h2_ret
+.L_prof_h2_chk57:
     mov  w10, #0x1680
     cmp  w0, w10
     b.ne .L_prof_h2_ret
+.L_prof_h2_map:
     mov  w0, #0x0f00
     ldr  w10, [x9, #28]
     add  w10, w10, #1
@@ -406,10 +493,21 @@ og_mpr_hook_prof_hevc1:
     add  x9, x9, :lo12:og_mpr_state
     ldar w10, [x9]
     cmp  w10, #2
+    b.eq .L_prof_h1_chk57
+    cmp  w10, #3
+    b.eq .L_prof_h1_chk35
+    cmp  w10, #4
     b.ne .L_prof_h1_ret
+.L_prof_h1_chk35:
+    mov  w10, #0x0d80
+    cmp  w0, w10
+    b.eq .L_prof_h1_map
+    b    .L_prof_h1_ret
+.L_prof_h1_chk57:
     mov  w10, #0x1680
     cmp  w0, w10
     b.ne .L_prof_h1_ret
+.L_prof_h1_map:
     mov  w0, #0x0f00
     ldr  w10, [x9, #28]
     add  w10, w10, #1
@@ -419,8 +517,8 @@ og_mpr_hook_prof_hevc1:
 .size og_mpr_hook_prof_hevc1, .-og_mpr_hook_prof_hevc1
 
 /* =========================================================================
- * H11: L4-prof-pas width check @ 0x225d88 (replaces mov w0, #0x1e00)
- *   In 5.7K OG, accepts w1 == 0x1680 -> 1:1 PAR while preserving 0x1e00 (7680).
+ * H11: L4-prof-pas width check @ 0x225d6c (replaces cmp w1, #0xf00; reached by all w > 1440!)
+ *   Accepts 5760 (mode==2) and 3504 (mode in {3,4}) -> 1:1 PAR while preserving 1920/3840/4096/7680.
  * ========================================================================= */
 .global og_mpr_hook_prof_pas
 .hidden og_mpr_hook_prof_pas
@@ -430,18 +528,207 @@ og_mpr_hook_prof_pas:
     add  x9, x9, :lo12:og_mpr_state
     ldar w10, [x9]
     cmp  w10, #2
+    b.eq .L_pas_chk57
+    cmp  w10, #3
+    b.eq .L_pas_chk35
+    cmp  w10, #4
     b.ne .L_pas_stock
+.L_pas_chk35:
+    mov  w10, #0x0d80
+    cmp  w1, w10
+    b.eq .L_pas_hit
+    b    .L_pas_stock
+.L_pas_chk57:
     mov  w10, #0x1680
     cmp  w1, w10
     b.ne .L_pas_stock
+.L_pas_hit:
     ldr  w10, [x9, #28]
     add  w10, w10, #1
     str  w10, [x9, #28]
     b    prof_pas_valid
 .L_pas_stock:
-    mov  w0, #0x1e00
-    cmp  w1, w0
+    cmp  w1, #0xf00
     b    prof_pas_cmp_ret
 .size og_mpr_hook_prof_pas, .-og_mpr_hook_prof_pas
+
+/* =========================================================================
+ * H12: In-Camera Album Playback whitelist @ 0x10cd68
+ *   Inside XavcsMovieReader::ConvertLibSizeAndFrameRateToMprStreamProperty (0x10ccec):
+ *   Preceded by 0x10cd64: cmp w1, #0x800; replaces 0x10cd68: b.ne #0x10cd14.
+ *   UNCONDITIONAL (active in Playback mode even when og_mpr_state.mode == 0!):
+ *   - w1 == 0x800 (2048): continue stock DCI-2K path @ 0x10cd6c
+ *   - w1 == 0xdb0 (3504): jump to stock 4K FPS switch @ 0x10ce5c (24p->0x1b, 25/30p->0x1c, 50/60p->0x1d)
+ *   - All other widths:   jump to stock unknown-width return 0 @ 0x10cd14
+ * ========================================================================= */
+.global og_mpr_hook_pb_3504
+.hidden og_mpr_hook_pb_3504
+.type og_mpr_hook_pb_3504, %function
+og_mpr_hook_pb_3504:
+    b.ne .L_pb_chk3504
+    b    pb_2048_cont
+.L_pb_chk3504:
+    mov  w9, #0x0d80              /* 3456 (7.11 3.5K OG) */
+    cmp  w1, w9
+    b.eq .L_pb_hit35
+    mov  w9, #0x0db0              /* 3504 (legacy 3.5K OG clip compat) */
+    cmp  w1, w9
+    b.ne .L_pb_miss
+.L_pb_hit35:
+    b    pb_4k_fps_switch
+.L_pb_miss:
+    b    pb_unknown_ret0
+.size og_mpr_hook_pb_3504, .-og_mpr_hook_pb_3504
+
+/* =========================================================================
+ * H13: GetVideoResolution comb==8 (HEVC FHD 4:2:2 10bit) @ 0xd22b4
+ *   Stock table 0x2d3d68[8] is 0xff (unused on stock A7M4), causing XAVC HS 3.5K HD
+ *   4:2:2 10-bit to report unknown resolution. Pure branch preserves 100% stock .rodata:
+ *   - w19 == 8: return 2 (FHD/1080p, matching comb 1/3/6/10)
+ *   - others:   execute stock ldrb w19, [x0, w19, uxtw] and return to 0xd22b8.
+ * ========================================================================= */
+.global og_mpr_hook_comb8_res
+.hidden og_mpr_hook_comb8_res
+.type og_mpr_hook_comb8_res, %function
+og_mpr_hook_comb8_res:
+    cmp  w19, #8
+    b.ne .L_c8_res_stock
+    mov  w19, #2
+    b    comb8_res_ret
+.L_c8_res_stock:
+    ldrb w19, [x0, w19, uxtw]
+    b    comb8_res_ret
+.size og_mpr_hook_comb8_res, .-og_mpr_hook_comb8_res
+
+/* =========================================================================
+ * H14: ConvertMPFPictureQualityLevel HEVC branch @ 0x11985c (replaces adrp x0, #0x2d6000)
+ *   Reached ONLY when comb is in HEVC mask 0x21f0 ({4, 5, 6, 7, 8, 13}).
+ *   Stock 12-entry table 0x2d6670 has (4,1)->0x2b and (5,1)->0x2d for 4:2:0 10-bit FHD,
+ *   but omits (4,2)->0x2c and (5,2)->0x2e for comb==8 (4:2:2 10-bit FHD), causing
+ *   *out_mpf to stay 0x11 (AVC L4.1!) -> broken MEDIAPRO.XML / missing XAVC HS badge!
+ *   Pure branch preserves 100% stock .rodata and all stock HEVC/AVC mappings.
+ * ========================================================================= */
+.global og_mpr_hook_mpf_pql_hevc
+.hidden og_mpr_hook_mpf_pql_hevc
+.type og_mpr_hook_mpf_pql_hevc, %function
+og_mpr_hook_mpf_pql_hevc:
+    cmp  w3, #2
+    b.ne .L_mpf_stock
+    cmp  w2, #4
+    b.eq .L_mpf_l4_422
+    cmp  w2, #5
+    b.ne .L_mpf_stock
+    mov  w0, #0x2e                /* HEVC L4.1 M42210P (50/60p) */
+    str  w0, [x4]
+    ret
+.L_mpf_l4_422:
+    mov  w0, #0x2c                /* HEVC L4.0 M42210P (24/25/30p) */
+    str  w0, [x4]
+    ret
+.L_mpf_stock:
+    adrp x0, mpf_hevc_tbl
+    add  x0, x0, :lo12:mpf_hevc_tbl
+    mov  w1, #0xc
+    b    mpf_pql_loop
+.size og_mpr_hook_mpf_pql_hevc, .-og_mpr_hook_mpf_pql_hevc
+
+/* =========================================================================
+ * H15: VideoRecFormat -> VideoCodecType enum @ 0x250544 (replaces ldrh w0, [x19, #0x3c])
+ *   Reached ONLY for Main HEVC ([x19+0x4c]==0, [x19+4]==5).
+ *   Stock 0x245848 rejects width==1920 (returns -1 -> 0x99 INVALID), causing empty
+ *   <VideoFrame/> & missing <VideoLayout> in NRT XML and empty codec string in
+ *   ConvertVideoCodecTypeName -> unplayable clip & missing XAVC HS badge!
+ *   Maps 1920x1080 Main HEVC to synthetic enums 0x9a..0x9d (matching H16 below):
+ *     0x9a: profile=1 (4:2:0 10b), level=4 (24/25/30p) -> HEVC_1920_1080_M10P@L4MT
+ *     0x9b: profile=2 (4:2:2 10b), level=4 (24/25/30p) -> HEVC_1920_1080_M42210P@L4HT
+ *     0x9c: profile=1 (4:2:0 10b), level=5 (50/60p)    -> HEVC_1920_1080_M10P@L41MT
+ *     0x9d: profile=2 (4:2:2 10b), level=5 (50/60p)    -> HEVC_1920_1080_M42210P@L41HT
+ * ========================================================================= */
+.global og_mpr_hook_vct_enum
+.hidden og_mpr_hook_vct_enum
+.type og_mpr_hook_vct_enum, %function
+og_mpr_hook_vct_enum:
+    ldrh w0, [x19, #0x3c]
+    cmp  w0, #0x780               /* 1920 */
+    b.ne .L_vct_enum_stock
+    ldrh w1, [x19, #0x3e]
+    cmp  w1, #0x438               /* 1080 */
+    b.ne .L_vct_enum_stock
+    ldr  w9, [x19, #8]            /* profile: 1=M10P, 2=M42210P */
+    ldr  w10, [x19, #0x14]        /* level:   4=L4.0, 5=L4.1 */
+    cmp  w10, #4
+    b.eq .L_vct_l4
+    cmp  w10, #5
+    b.ne .L_vct_enum_stock
+    cmp  w9, #1
+    b.eq .L_vct_9c
+    cmp  w9, #2
+    b.ne .L_vct_enum_stock
+    mov  w20, #0x9d
+    b    vct_enum_ret
+.L_vct_9c:
+    mov  w20, #0x9c
+    b    vct_enum_ret
+.L_vct_l4:
+    cmp  w9, #1
+    b.eq .L_vct_9a
+    cmp  w9, #2
+    b.ne .L_vct_enum_stock
+    mov  w20, #0x9b
+    b    vct_enum_ret
+.L_vct_9a:
+    mov  w20, #0x9a
+    b    vct_enum_ret
+.L_vct_enum_stock:
+    b    vct_enum_stock
+.size og_mpr_hook_vct_enum, .-og_mpr_hook_vct_enum
+
+/* =========================================================================
+ * H16: VideoCodecType enum -> std::string @ 0x2466e8 (replaces stp x1, xzr, [x8])
+ *   Handles synthetic enums 0x9a..0x9d via stock std::string(const char*) ctor
+ *   (0x245568) with PC-relative embedded strings (100% ASLR-safe, zero relocs).
+ * ========================================================================= */
+.global og_mpr_hook_vct_str
+.hidden og_mpr_hook_vct_str
+.type og_mpr_hook_vct_str, %function
+og_mpr_hook_vct_str:
+    ldr  w9, [x0]
+    sub  w10, w9, #0x9a
+    cmp  w10, #3
+    b.hi .L_vct_str_stock
+    cbz  w10, .L_vct_s9a
+    cmp  w10, #1
+    b.eq .L_vct_s9b
+    cmp  w10, #2
+    b.eq .L_vct_s9c
+    adr  x1, .L_vct_str_9d
+    b    .L_vct_do_ctor
+.L_vct_s9a:
+    adr  x1, .L_vct_str_9a
+    b    .L_vct_do_ctor
+.L_vct_s9b:
+    adr  x1, .L_vct_str_9b
+    b    .L_vct_do_ctor
+.L_vct_s9c:
+    adr  x1, .L_vct_str_9c
+.L_vct_do_ctor:
+    mov  x0, x19
+    bl   vct_str_ctor
+    b    vct_str_ret
+.L_vct_str_stock:
+    stp  x1, xzr, [x8]
+    b    vct_str_stock
+
+.balign 4
+.L_vct_str_9a:
+    .asciz "HEVC_1920_1080_M10P@L4MT"
+.L_vct_str_9b:
+    .asciz "HEVC_1920_1080_M42210P@L4HT"
+.L_vct_str_9c:
+    .asciz "HEVC_1920_1080_M10P@L41MT"
+.L_vct_str_9d:
+    .asciz "HEVC_1920_1080_M42210P@L41HT"
+.balign 4
+.size og_mpr_hook_vct_str, .-og_mpr_hook_vct_str
 
 .section .note.GNU-stack,"",%progbits

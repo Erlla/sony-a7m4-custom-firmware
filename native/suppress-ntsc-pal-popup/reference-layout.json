@@ -1,15 +1,23 @@
 {
-  "schema": 1,
-  "feature": "suppress-ntsc-pal-boot-popup",
+  "schema": 2,
+  "feature": "suppress-ntsc-pal-and-hs10bit-popups",
   "target": "Sony ILCE-7M4 (A7 IV) 6.02-derived appFw.so",
   "binary": "nflasha15:/lib/appFw.so",
-  "symbol": "rep_boot_controller::init (cons/rep_boot_controller.cpp)",
   "cautions_suppressed": [
-    {"caution_id": "0x379", "string_id": "0x0200a1b7", "label": "Running on NTSC."},
-    {"caution_id": "0x381", "string_id": "0x0200a1b6", "label": "Running on PAL."}
+    {"caution_id": "0x379", "string_id": "0x0200a1b7", "label": "Running on NTSC.", "group": "ntsc-pal"},
+    {"caution_id": "0x381", "string_id": "0x0200a1b6", "label": "Running on PAL.", "group": "ntsc-pal"},
+    {
+      "caution_id": "0x45c",
+      "string_id": "0x0200a480",
+      "table_va": "0x59b71c8",
+      "replacement_caution_id": "0x4cf",
+      "label": "Playback of movies recorded in XAVC HS 4:2:2 10bit requires an appropriate environment.",
+      "group": "hs10bit"
+    }
   ],
   "patches": [
     {
+      "group": "ntsc-pal",
       "va": "0x02108ad0",
       "original_hex": "15020034",
       "original_asm": "cbz w21, #0x2108b10",
@@ -18,6 +26,7 @@
       "target_va": "0x02108b10"
     },
     {
+      "group": "ntsc-pal",
       "va": "0x02108fdc",
       "original_hex": "f5010034",
       "original_asm": "cbz w21, #0x2109018",
@@ -25,6 +34,21 @@
       "patched_asm": "b #0x2109018",
       "target_va": "0x02109018"
     }
+  ],
+  "hs10bit_patches": [
+    {"va": "0x01b491d4", "original_hex": "e1020037", "patched_hex": "17000014", "patched_asm": "b #0x1b49230"},
+    {"va": "0x01b4c160", "original_hex": "41040054", "patched_hex": "22000014", "patched_asm": "b #0x1b4c1e8"},
+    {"va": "0x01cdd8d0", "original_hex": "818b8052", "patched_hex": "e1998052", "patched_asm": "mov w1, #0x4cf"},
+    {"va": "0x01cdda5c", "original_hex": "948b8052", "patched_hex": "f4998052", "patched_asm": "mov w20, #0x4cf"},
+    {"va": "0x01cddb08", "original_hex": "948b8052", "patched_hex": "f4998052", "patched_asm": "mov w20, #0x4cf"},
+    {"va": "0x01cddb44", "original_hex": "808b8052", "patched_hex": "e0998052", "patched_asm": "mov w0, #0x4cf"},
+    {"va": "0x01cddb90", "original_hex": "808b8052", "patched_hex": "e0998052", "patched_asm": "mov w0, #0x4cf"},
+    {"va": "0x01cddbf0", "original_hex": "808b8052", "patched_hex": "e0998052", "patched_asm": "mov w0, #0x4cf"},
+    {"va": "0x01cddc40", "original_hex": "808b8052", "patched_hex": "e0998052", "patched_asm": "mov w0, #0x4cf"},
+    {"va": "0x01cddc7c", "original_hex": "818b8052", "patched_hex": "e1998052", "patched_asm": "mov w1, #0x4cf"},
+    {"va": "0x01cddcec", "original_hex": "808b8052", "patched_hex": "e0998052", "patched_asm": "mov w0, #0x4cf"},
+    {"va": "0x01cddd3c", "original_hex": "808b8052", "patched_hex": "e0998052", "patched_asm": "mov w0, #0x4cf"},
+    {"va": "0x01cddd78", "original_hex": "818b8052", "patched_hex": "e1998052", "patched_asm": "mov w1, #0x4cf"}
   ],
   "patcher": "native/suppress-ntsc-pal-popup/patch_ntsc_pal_popup.py"
 }

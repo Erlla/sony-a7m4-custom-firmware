@@ -1,4 +1,5 @@
 /* GPL-3.0. Unified AP event bridge chaining over R358's separate SetMovieParam / EnterRec / ExitRec hooks. */
+#include "og.h"
 #include "event_runtime.h"
 #include "movie_adapter.h"
 #include "og_config.h"
@@ -75,11 +76,43 @@ int port_mpr_init(const void *input)
     emit(OG_EVENT_MPR_INIT_RESULT, result, 1, 0, 0);
     return result;
 }
+extern uint32_t og_movie_adapter_active_mode(void);
+
+static void rewrite_hevc_slot(unsigned char *buf, size_t comb_off, size_t vq_off, uint32_t mode)
+{
+    uint32_t *comb = (uint32_t *)(buf + comb_off);
+    uint32_t *vq = (uint32_t *)(buf + vq_off);
+    if (mode == (uint32_t)OG_35K_HS_OG) {
+        if (*comb == 0u) *comb = 5u;      /* AVC 4K 4:2:0 8b  -> HEVC 4K 4:2:0 10b */
+        else if (*comb == 2u) *comb = 7u; /* AVC 4K 4:2:2 10b -> HEVC 4K 4:2:2 10b */
+        if (*vq == 0x0au) *vq = 0x0eu;    /* 60M -> 50M (stock HEVC 4K 30/25/24p)  */
+    } else if (mode == (uint32_t)OG_35K_HS_HD) {
+        if (*comb == 1u) *comb = 6u;      /* AVC HD 4:2:0 8b  -> HEVC HD 4:2:0 10b */
+        else if (*comb == 3u) *comb = 8u; /* AVC HD 4:2:2 10b -> HEVC HD 4:2:2 10b */
+        if (*vq == 0x06u) *vq = 0x08u;    /* 16M -> 25M (stock HEVC HD 30/25/24p)  */
+    }
+}
+
+static const void *maybe_rewrite_movie_param(const void *input, unsigned char copy[0x1d8])
+{
+    uint32_t mode = og_movie_adapter_active_mode();
+    if (!input || (mode != (uint32_t)OG_35K_HS_OG && mode != (uint32_t)OG_35K_HS_HD))
+        return input;
+    memcpy(copy, input, 0x1d8u);
+    /* Rewrite ONLY main recording stream (+0x178/+0x17c). +0x1a6/+0x1a8/+0x1ac is the
+     * Proxy stream (convert2proxyParams @ 0x3605b28) and MUST remain untouched so
+     * Proxy Recording in XAVC HS 3.5K HD keeps its valid H.264 proxy codec/bitrate! */
+    rewrite_hevc_slot(copy, 0x178u, 0x17cu, mode);
+    return copy;
+}
+
 int port_mpr_set_movie_param_1(const void *input)
 {
     og_movie_adapter_on_native_activity();
     emit(OG_EVENT_MPR_PARAM_REQUEST, 0, 0, 0, OG_EVENT_RESULT_UNKNOWN);
-    int result = previous_mpr_set_movie_param_1(input);
+    _Alignas(8) unsigned char copy[0x1d8];
+    const void *arg = maybe_rewrite_movie_param(input, copy);
+    int result = previous_mpr_set_movie_param_1(arg);
     emit(OG_EVENT_MPR_PARAM_RESULT, result, 0, 0, 0);
     return result;
 }
@@ -87,7 +120,9 @@ int port_mpr_set_movie_param_2(const void *input)
 {
     og_movie_adapter_on_native_activity();
     emit(OG_EVENT_MPR_PARAM_REQUEST, 0, 1, 0, OG_EVENT_RESULT_UNKNOWN);
-    int result = previous_mpr_set_movie_param_2(input);
+    _Alignas(8) unsigned char copy[0x1d8];
+    const void *arg = maybe_rewrite_movie_param(input, copy);
+    int result = previous_mpr_set_movie_param_2(arg);
     emit(OG_EVENT_MPR_PARAM_RESULT, result, 1, 0, 0);
     return result;
 }
@@ -121,7 +156,7 @@ void port_trace_mpr_callback(const uint32_t *payload, unsigned id)
         if (payload[2] == 0u) og_movie_adapter_on_rec_state(0, 0);
     }
     else if (id == 0x1006 && payload[2] == 0u) og_movie_adapter_on_rec_state(1, 1);
-    else if (id == 0x1007) og_movie_adapter_on_rec_state(0, 1);
+    else if (id == 0x1007) og_movie_adapter_on_rec_state(0, payload[2] == 0u ? 1 : 0);
     else if (id == 0x100a) og_movie_adapter_on_rec_state(0, 0);
     if (id == 0x1006) {
         og_event started = { .source = OG_SOURCE_MPR, .event = OG_EVENT_NATIVE_REC_STARTED,

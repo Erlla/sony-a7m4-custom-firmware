@@ -200,12 +200,9 @@ OG_GATE_ENT og_gate_lut_dedup,   21
     b.w     cp_ret_348ea8
 
 .Lcold_vdf_fit:
-    cmp     r2, #6
-    blo     .Lcold_vdf_inrange
-    movs    r0, #0
-    bx      lr
-.Lcold_vdf_inrange:
-    b.w     cp_ret_1e4ba4
+    mov     r2, r0
+    cmp     r2, r1
+    b.w     cp_ret_1e4b7c
 
 .Lcold_af0:
     movw    r2, #0xb560
@@ -263,6 +260,7 @@ og_hot_cmd4000_main:
     cbz     r0, .Lcmd4000_main_stock
     ldr     r0, [sp, #0]
     bl      og_cp_handle_cmd4000
+.Lret_pop16:
     add     sp, sp, #16
     pop     {pc}
 .Lcmd4000_main_stock:
@@ -279,52 +277,41 @@ og_hot_cmd4000_pre:
     bl      og_cp_is_ogcp_req
     cbz     r0, .Lcmd4000_pre_stock
     movs    r0, #0
-    add     sp, sp, #16
-    pop     {pc}
+    b       .Lret_pop16
 .Lcmd4000_pre_stock:
     pop     {r0, r1, r2, r3, lr}
     push    {r4, r5, r6, r7, lr}
     add     r7, sp, #0xc
     b.w     cp_ret_30c418
 
-/* ---- 2a..2d. SGC 0x880/0x8c0 L/R ---- */
+/* ---- 2a..2d. SGC 0x880/0x8c0 L/R (stock_ptr = 0xbf5ec8 + slot*3000 computed in C) ---- */
     .global og_hot_sgc_880l
     .thumb_func
 og_hot_sgc_880l:
     push    {r1, r2, r3, lr}
     movs    r0, #0
-    movw    r1, #0x5ec8
-    movt    r1, #0x00bf
-    bl      og_cp_select_sgc
-    pop     {r1, r2, r3, pc}
+    b       .Lsgc_common
 
     .global og_hot_sgc_880r
     .thumb_func
 og_hot_sgc_880r:
     push    {r1, r2, r3, lr}
     movs    r0, #1
-    movw    r1, #0x6a80
-    movt    r1, #0x00bf
-    bl      og_cp_select_sgc
-    pop     {r1, r2, r3, pc}
+    b       .Lsgc_common
 
     .global og_hot_sgc_8c0l
     .thumb_func
 og_hot_sgc_8c0l:
     push    {r1, r2, r3, lr}
     movs    r0, #2
-    movw    r1, #0x7638
-    movt    r1, #0x00bf
-    bl      og_cp_select_sgc
-    pop     {r1, r2, r3, pc}
+    b       .Lsgc_common
 
     .global og_hot_sgc_8c0r
     .thumb_func
 og_hot_sgc_8c0r:
     push    {r1, r2, r3, lr}
     movs    r0, #3
-    movw    r1, #0x81f0
-    movt    r1, #0x00bf
+.Lsgc_common:
     bl      og_cp_select_sgc
     pop     {r1, r2, r3, pc}
 
@@ -384,8 +371,7 @@ og_hot_s4_b:
 og_hot_drec_get1:
     push    {r4, lr}
     movs    r3, #0
-    bl      og_cp_drec_get
-    pop     {r4, pc}
+    b       .Ldrec_get_go
 
 /* ---- 5b. CP_DRIVE_RECORD getter 2 (0x89b01a) ---- */
     .global og_hot_drec_get2
@@ -394,6 +380,7 @@ og_hot_drec_get2:
     push    {r4, lr}
     movw    r3, #0x95d8
     movt    r3, #0x00c9
+.Ldrec_get_go:
     bl      og_cp_drec_get
     pop     {r4, pc}
 
@@ -418,35 +405,29 @@ og_stock_348ea4:
     add     r7, sp, #0xc
     b.w     cp_ret_348ea8
 
-/* ---- 6. VDF fit (0x1e4ba0) ---- */
+/* ---- 6. VDF fit (0x1e4b78): Main 7.16 maps picture 2 (16:9) -> 1 (3:2) at entry for ALL panels (LCD=0, EVF=3, HDMI=2)! ---- */
     .global og_hot_vdf_fit
     .thumb_func
 og_hot_vdf_fit:
-    cmp     r2, #1
+    cmp     r1, #2
     bne     .Lvdf_stock
-    push    {r1, r2, r3, ip, lr}
-    bl      og_cp_movie_mode
+    push    {r0, r1, r2, r3, ip, lr}
+    bl      og_cp_movie_is_og_32
     cmp     r0, #0
-    pop     {r1, r2, r3, ip, lr}
-    beq     .Lvdf_stock
-    movs    r0, #0
-    bx      lr
+    pop     {r0, r1, r2, r3, ip, lr}
+    it      ne
+    movne   r1, #1
 .Lvdf_stock:
-    cmp     r2, #6
-    blo     .Lvdf_stock_inrange
-    movs    r0, #0
-    bx      lr
-.Lvdf_stock_inrange:
-    b.w     cp_ret_1e4ba4
+    mov     r2, r0
+    cmp     r2, r1
+    b.w     cp_ret_1e4b7c
 
-/* ---- 7a/7b/7c. AF/Tracking LCD rects ---- */
+/* ---- 7a/7b/7c. AF/Tracking LCD rects (stock_ptr = 0xd7b560 + which*120 computed in C) ---- */
     .global og_hot_af0
     .thumb_func
 og_hot_af0:
     push    {r0, r1, r3, ip, lr}
     movs    r0, #0
-    movw    r1, #0xb560
-    movt    r1, #0x00d7
     bl      og_cp_select_lcdfill
     mov     r2, r0
     pop     {r0, r1, r3, ip, lr}
@@ -458,8 +439,6 @@ og_hot_af0:
 og_hot_af1:
     push    {r0, r1, r3, ip, lr}
     movs    r0, #1
-    movw    r1, #0xb5d8
-    movt    r1, #0x00d7
     bl      og_cp_select_lcdfill
     mov     r2, r0
     pop     {r0, r1, r3, ip, lr}
@@ -471,8 +450,6 @@ og_hot_af1:
 og_hot_af2:
     push    {r0, r1, r3, ip, lr}
     movs    r0, #2
-    movw    r1, #0xb650
-    movt    r1, #0x00d7
     bl      og_cp_select_lcdfill
     mov     r2, r0
     pop     {r0, r1, r3, ip, lr}
@@ -490,15 +467,20 @@ og_hot_split:
     pop     {r0, r1, r3, ip, lr}
     b.w     cp_ret_430dac
 
-/* ---- 9. Size class 3 memid (0x431888) ---- */
+/* ---- 9. Size class 3 memid (0x431888) + rec/pin WH (0x431890 -> [sl+0x45c/0x45e]) ---- */
     .global og_hot_memid
     .thumb_func
 og_hot_memid:
-    push    {r0, r2, r3, ip, lr}
+    push    {r0, r2, r3, r4, ip, lr}
     bl      og_cp_memid_sc3
-    mov     r1, r0
-    pop     {r0, r2, r3, ip, lr}
-    b.w     cp_ret_43188c
+    mov     r4, r0
+    str.w   r4, [sl, #0x178]
+    ldr     r0, [sp, #0]
+    bl      og_cp_recwh_sc3
+    mov     r1, r4
+    add     sp, sp, #4
+    pop     {r2, r3, r4, ip, lr}
+    b.w     cp_ret_4319f2
 
 /* ---- 10. Size class 3 output WH (0x4456b4) ---- */
     .global og_hot_outwh
@@ -509,7 +491,160 @@ og_hot_outwh:
     pop     {r1, r2, r3, ip, lr}
     b.w     cp_ret_4456b8
 
-/* ---- 11. ISP 405-point 3D-grid SRAM upload dedup (0x3d20b0 & 0x3d20ec) ---- */
+/* ---- 10b. R356 0x44b8e0 hot slot wrapper (0x446d7c):
+ *   policy 0 (FF / Legacy OG / Still / stock): run R356 0x110180 untouched
+ *   policy 1 (ALL 3.5K Movie 3..6, 1-stripe): bypass R356 0x110180 directly to stock 0x446d7c ---- */
+    .global og_hot_wrap_446d7c
+    .thumb_func
+og_hot_wrap_446d7c:
+    push    {r0, r1, r2, r3, ip, lr}
+    mrs     ip, apsr
+    push    {r4, ip}
+    bl      og_cp_446d7c_policy
+    mov     r4, r0
+    pop     {r0, ip}              /* r0 = saved r4, ip = saved apsr */
+    cmp     r4, #0
+    mov     r4, r0
+    beq     .Lwrap_446d7c_r356
+    msr     apsr_nzcvq, ip
+    pop     {r0, r1, r2, r3, ip, lr}
+    b.w     cp_fn_446d7c
+.Lwrap_446d7c_r356:
+    msr     apsr_nzcvq, ip
+    pop     {r0, r1, r2, r3, ip, lr}
+    b.w     cp_fn_110180
+
+/* ---- 10c. R356 0xba5ba8 hot slot wrapper (0x464ce8): 3.5K OG 2-stripe 3520 align WITHOUT R356 0x113214 16:9 crop! ---- */
+    .global og_hot_wrap_464ce8
+    .thumb_func
+og_hot_wrap_464ce8:
+    push    {r0, r1, r2, r3, ip, lr}
+    mrs     ip, apsr
+    push    {r4, ip}
+    mov     r1, lr
+    bl      og_cp_patch_35k_og_2stripe
+    mov     r4, r0
+    pop     {r0, ip}
+    cmp     r4, #0
+    mov     r4, r0
+    bne     .Lwrap_464ce8_stock
+    msr     apsr_nzcvq, ip
+    pop     {r0, r1, r2, r3, ip, lr}
+    b.w     cp_fn_113b48
+.Lwrap_464ce8_stock:
+    msr     apsr_nzcvq, ip
+    pop     {r0, r1, r2, r3, ip, lr}
+    b.w     cp_fn_464ce8
+
+/* ---- 11. Live View 0x5002 sensor mode (0x43029c, replaces mov r0, r8 ; bl 0x44b8d8) ---- */
+    .global og_hot_lv_mode
+    .thumb_func
+og_hot_lv_mode:
+    push    {r0, r2, r3, r4, ip, lr}
+    mov     r0, r1
+    mov     r1, r6
+    bl      og_cp_lv_sensor_mode
+    mov     r1, r0
+    pop     {r0, r2, r3, r4, ip, lr}
+    mov     r0, r8
+    bl      cp_fn_44b8d8
+    b.w     cp_ret_4302a2
+
+/* ---- 12. Recording 24p 0x5002 sensor mode (0x430a30) ---- */
+    .global og_hot_rec24_mode
+    .thumb_func
+og_hot_rec24_mode:
+    push    {r0, r1, r2, r3, ip, lr}
+    mov     r0, r2
+    movs    r1, #1
+    mov     r2, r6
+    bl      og_cp_rec_sensor_mode
+    cbz     r0, .Lrec24_stock
+    b       .Lret_pop20
+.Lrec24_stock:
+    pop     {r0, r1, r2, r3, ip, lr}
+    push    {r4, r5, r6, r7, lr}
+    add     r7, sp, #0xc
+    b.w     cp_ret_430a34
+
+/* ---- 13. Recording 30p/25p 0x5002 sensor mode (0x430b64) ---- */
+    .global og_hot_rec30_mode
+    .thumb_func
+og_hot_rec30_mode:
+    push    {r0, r1, r2, r3, ip, lr}
+    mov     r0, r2
+    movs    r1, #0
+    mov     r2, r6
+    bl      og_cp_rec_sensor_mode
+    cbz     r0, .Lrec30_stock
+    b       .Lret_pop20
+.Lrec30_stock:
+    pop     {r0, r1, r2, r3, ip, lr}
+    push    {r4, r5, r6, r7, lr}
+    add     r7, sp, #0xc
+    b.w     cp_ret_430b68
+
+/* ---- 14. Recording 60p/50p 0x5002 sensor mode (0xa1c7d0) ---- */
+/* Main 7.17: 0x4303be (cases 7 & 8 60p/50p) calls R356 gate 0xba5c60 -> 0x112f12 -> 0x110bfc,
+ * which clobbers r6 with 0x004302a2 at 0x110c52 before calling 0x110cce: bl 0xa1c7d0 (lr=0x00110cd3).
+ * Caller's original r6 (out_bank = CP_NEW_BANK_ADDR or stack preview) is saved at [r4, #8]
+ * (after 0x110ccc: ldm r4!, {r0..r3}). Restore it when lr == 0x00110cd3 so 24p -> 60p/50p
+ * stages pending_24p=1 and triggers a clean full Sensor/TG/STP/FACE restart! */
+    .global og_hot_rec60_mode
+    .thumb_func
+og_hot_rec60_mode:
+    push    {r0, r1, r2, r3, ip, lr}
+    mov     r0, r2
+    movs    r1, #0
+    mov     r2, r6
+    movw    r3, #0x0cd3
+    movt    r3, #0x0011
+    cmp     lr, r3
+    it      eq
+    ldreq   r2, [r4, #8]
+    bl      og_cp_rec_sensor_mode
+    cbz     r0, .Lrec60_stock
+    b       .Lret_pop20
+.Lrec60_stock:
+    pop     {r0, r1, r2, r3, ip, lr}
+    push    {r4, r5, r6, r7, lr}
+    add     r7, sp, #0xc
+    b.w     cp_ret_a1c7d4
+
+/* ---- 15. Sensor timing getter (0x89b03a): 0x5002 NTSC 24p -> 0x00c98cf0 (47.952 fps / N=2) ---- */
+    .global og_hot_time_get
+    .thumb_func
+og_hot_time_get:
+    push    {r0, r1, r2, r3, ip, lr}
+    bl      og_cp_time_override
+    cbz     r0, .Ltime_stock
+    b       .Lret_pop20
+.Lret_zero_pop20:
+    movs    r0, #0
+.Lret_pop20:
+    add     sp, sp, #20
+    pop     {pc}
+.Ltime_stock:
+    pop     {r0, r1, r2, r3, ip, lr}
+    mov     r3, r0
+    movw    r0, #0x9890
+    b.w     cp_ret_89b040
+
+/* ---- 16. R356 is_ff_movie_cp direct RX hook (0x10eb28, inside boot-verified 0x10a000..0x110000) ---- */
+    .global og_cp_is_ff_or_35k_movie
+    .thumb_func
+og_cp_is_ff_or_35k_movie:
+    push    {r0, r1, r2, r3, ip, lr}
+    bl      og_cp_ff_or_35k_enabled
+    cmp     r0, #0
+    pop     {r0, r1, r2, r3, ip, lr}
+    beq     .Lis_ff_false
+    b.w     cp_ret_10eb34
+.Lis_ff_false:
+    movs    r0, #0
+    bx      lr
+
+/* ---- 17. ISP 405-point 3D-grid SRAM upload dedup (0x3d20b0 & 0x3d20ec) ---- */
     .global og_hot_lut_pre
     .thumb_func
 og_hot_lut_pre:
@@ -519,3 +654,271 @@ og_hot_lut_pre:
     .thumb_func
 og_hot_lut_dedup:
     b.w     og_lut_grid_dedup_6db6ea
+
+/* ---- 18. Main 7.12: Native 3:2 aspect override for 3.5K OG (0x4458f2, 0x445de6, 0x445e72) ---- */
+    .global og_hot_aspect_55a4
+    .thumb_func
+og_hot_aspect_55a4:
+    push    {r1, r2, r3, ip, lr}
+    mov     r0, r6
+    bl      og_cp_aspect_35k_og
+    pop     {r1, r2, r3, ip, lr}
+    cmp     r0, #7
+    b.w     cp_ret_4458f6
+
+    .global og_hot_aspect_a38a
+    .thumb_func
+og_hot_aspect_a38a:
+    push    {r0, r1, r2, ip, lr}
+    mov     r0, sl
+    bl      og_cp_aspect_35k_og
+    mov     r3, r0
+    pop     {r0, r1, r2, ip, lr}
+    b.w     cp_ret_445dea
+
+    .global og_hot_aspect_a38b
+    .thumb_func
+og_hot_aspect_a38b:
+    push    {r1, r2, r3, ip, lr}
+    mov     r0, sl
+    bl      og_cp_aspect_35k_og
+    pop     {r1, r2, r3, ip, lr}
+    b.w     cp_ret_445e76
+
+/* ---- 19. Main 7.15: 24p<->30p/60p compat break (0xa1e49a, 0xa1e51e) & NEW->OLD commit (0x9ffcde) ---- */
+    .global og_hot_is_same_mode
+    .thumb_func
+og_hot_is_same_mode:
+    push    {r0, r1, r2, r3, ip, lr}
+    bl      og_cp_24p_differs
+    cbz     r0, .Lis_same_stock
+    b       .Lret_zero_pop20
+.Lis_same_stock:
+    pop     {r0, r1, r2, r3, ip, lr}
+    ldr     r2, [r1]
+    ldr     r3, [r0]
+    b.w     cp_ret_a1e49e
+
+    .global og_hot_is_sensor_compat
+    .thumb_func
+og_hot_is_sensor_compat:
+    push    {r0, r1, r2, r3, ip, lr}
+    bl      og_cp_24p_differs
+    cbz     r0, .Lis_compat_stock
+    b       .Lret_zero_pop20
+.Lis_compat_stock:
+    pop     {r0, r1, r2, r3, ip, lr}
+    push    {r4, r6, r7, lr}
+    add     r7, sp, #8
+    b.w     cp_ret_a1e522
+
+    .global og_hot_commit_24p
+    .thumb_func
+og_hot_commit_24p:
+    push    {r0, r1, r2, r3, ip, lr}
+    bl      og_cp_commit_pending_24p
+    pop     {r0, r1, r2, r3, ip, lr}
+    push    {r4, r5, r6, r7, lr}
+    add     r7, sp, #0xc
+    b.w     cp_ret_9ffce2
+
+/* ---- 20. Main 7.16: VDF rect calc (0x1e4da0: picture 2->1 for EVF/LCD/HDMI 3:2) & Tracking box (0x5b08b2: 27/32 vertical fix) ---- */
+    .global og_hot_vdf_rect
+    .thumb_func
+og_hot_vdf_rect:
+    cmp     r3, #2
+    bne     .Lvdf_rect_stock
+    push    {r0, r1, r2, r3, ip, lr}
+    bl      og_cp_movie_is_og_32
+    cmp     r0, #0
+    pop     {r0, r1, r2, r3, ip, lr}
+    it      ne
+    movne   r3, #1
+.Lvdf_rect_stock:
+    push    {r7, lr}
+    mov     r7, sp
+    b.w     cp_ret_1e4da4
+
+    .global og_hot_track_box
+    .thumb_func
+og_hot_track_box:
+    push    {r4, lr}
+    mov     r4, r1
+    bl      .Ltrack_box_stock
+    mov     r1, r4
+    bl      og_cp_fix_track_box
+    pop     {r4, pc}
+.Ltrack_box_stock:
+    push    {r4, r5, r6, r7, lr}
+    add     r7, sp, #0xc
+    b.w     cp_ret_5b08b6
+
+    .global og_hot_clk_guard
+    .thumb_func
+og_hot_clk_guard:
+    mov     r2, fp
+    movs    r3, #0
+    b       og_cp_clk_dispatch
+
+    .global og_hot_clk_ctl
+    .thumb_func
+og_hot_clk_ctl:
+    movs    r3, #1
+    b       og_cp_clk_dispatch
+
+/* =========================================================================
+ * Section 3: Permanent-RX Bank-2 Gates in true .rodata padding 0x00ba6594..0x00ba66e8 (340 B, AP=7 XN=0)
+ * ========================================================================= */
+    .section .og_cp_gates2, "ax", %progbits
+    .p2align 2
+    .global og_gates2_base
+og_gates2_base:
+
+    .thumb_func
+og_ready_dispatch2:
+    push    {r0, r1, r2, r3}
+    mrs     r2, apsr
+    adr     r3, og_gate2_dispatch_tbl
+    add     r3, r3, ip
+    ldr     r0, .L2_ready_flag_a
+    ldr     r1, [r0]
+    cmp     r1, #1
+    bne     .L2_not_ready
+    ldr     r0, .L2_ready_flag_b
+    ldr     r1, [r0]
+    cmp     r1, #1
+    bne     .L2_not_ready
+    ldrh    r0, [r3, #2]
+    ldr     r1, .L2_hot_base_thumb
+    b       .L2_jump
+.L2_not_ready:
+    ldrh    r0, [r3, #0]
+    ldr     r1, .L2_cold_base_thumb
+.L2_jump:
+    add     r0, r0, r1
+    mov     ip, r0
+    msr     apsr_nzcvq, r2
+    pop     {r0, r1, r2, r3}
+    bx      ip
+
+    .p2align 2
+.L2_ready_flag_a:
+    .word   0x00117f10
+.L2_ready_flag_b:
+    .word   0x01565ef0
+.L2_cold_base_thumb:
+    .word   0x00ba6595      /* .L2cold_* labels are even; +1 sets Thumb bit 0 */
+.L2_hot_base_thumb:
+    .word   0x0010a000      /* og_hot_* are .thumb_func (already odd / bit 0 = 1!) */
+
+    .p2align 2
+    .global og_gate2_dispatch_tbl
+og_gate2_dispatch_tbl:
+    .hword  (.L2cold_lv_mode      - og_gates2_base), (og_hot_lv_mode      - og_hot_base)
+    .hword  (.L2cold_rec24_mode   - og_gates2_base), (og_hot_rec24_mode   - og_hot_base)
+    .hword  (.L2cold_rec30_mode   - og_gates2_base), (og_hot_rec30_mode   - og_hot_base)
+    .hword  (.L2cold_rec60_mode   - og_gates2_base), (og_hot_rec60_mode   - og_hot_base)
+    .hword  (.L2cold_time_get     - og_gates2_base), (og_hot_time_get     - og_hot_base)
+    .hword  (.L2cold_aspect_55a4  - og_gates2_base), (og_hot_aspect_55a4  - og_hot_base)
+    .hword  (.L2cold_aspect_a38a  - og_gates2_base), (og_hot_aspect_a38a  - og_hot_base)
+    .hword  (.L2cold_aspect_a38b     - og_gates2_base), (og_hot_aspect_a38b     - og_hot_base)
+    .hword  (.L2cold_is_same_mode    - og_gates2_base), (og_hot_is_same_mode    - og_hot_base)
+    .hword  (.L2cold_is_sensor_compat - og_gates2_base), (og_hot_is_sensor_compat - og_hot_base)
+    .hword  (.L2cold_commit_24p      - og_gates2_base), (og_hot_commit_24p      - og_hot_base)
+    .hword  (.L2cold_vdf_rect        - og_gates2_base), (og_hot_vdf_rect        - og_hot_base)
+    .hword  (.L2cold_track_box       - og_gates2_base), (og_hot_track_box       - og_hot_base)
+    .hword  (.L2cold_clk_guard       - og_gates2_base), (og_hot_clk_guard       - og_hot_base)
+    .hword  (.L2cold_clk_ctl         - og_gates2_base), (og_hot_clk_ctl         - og_hot_base)
+
+.macro OG_GATE2_ENT name, idx
+    .global \name
+    .thumb_func
+\name:
+    mov.w   ip, #(\idx * 4)
+    b       og_ready_dispatch2
+.endm
+
+OG_GATE2_ENT og_gate_lv_mode,         0
+OG_GATE2_ENT og_gate_rec24_mode,      1
+OG_GATE2_ENT og_gate_rec30_mode,      2
+OG_GATE2_ENT og_gate_rec60_mode,      3
+OG_GATE2_ENT og_gate_time_get,        4
+OG_GATE2_ENT og_gate_aspect_55a4,     5
+OG_GATE2_ENT og_gate_aspect_a38a,     6
+OG_GATE2_ENT og_gate_aspect_a38b,     7
+OG_GATE2_ENT og_gate_is_same_mode,    8
+OG_GATE2_ENT og_gate_is_sensor_compat, 9
+OG_GATE2_ENT og_gate_commit_24p,      10
+OG_GATE2_ENT og_gate_vdf_rect,        11
+OG_GATE2_ENT og_gate_track_box,       12
+OG_GATE2_ENT og_gate_clk_guard,       13
+OG_GATE2_ENT og_gate_clk_ctl,         14
+
+.L2cold_lv_mode:
+    mov     r0, r8
+    bl      cp_fn_44b8d8
+    b.w     cp_ret_4302a2
+
+.L2cold_rec24_mode:
+    push    {r4, r5, r6, r7, lr}
+    add     r7, sp, #0xc
+    b.w     cp_ret_430a34
+
+.L2cold_rec30_mode:
+    push    {r4, r5, r6, r7, lr}
+    add     r7, sp, #0xc
+    b.w     cp_ret_430b68
+
+.L2cold_rec60_mode:
+    push    {r4, r5, r6, r7, lr}
+    add     r7, sp, #0xc
+    b.w     cp_ret_a1c7d4
+
+.L2cold_time_get:
+    mov     r3, r0
+    movw    r0, #0x9890
+    b.w     cp_ret_89b040
+
+.L2cold_aspect_55a4:
+    ldr     r0, [r6, #0x7c]
+    cmp     r0, #7
+    b.w     cp_ret_4458f6
+
+.L2cold_aspect_a38a:
+    ldr.w   r3, [sl, #0x7c]
+    b.w     cp_ret_445dea
+
+.L2cold_aspect_a38b:
+    ldr.w   r0, [sl, #0x7c]
+    b.w     cp_ret_445e76
+
+.L2cold_is_same_mode:
+    ldr     r2, [r1]
+    ldr     r3, [r0]
+    b.w     cp_ret_a1e49e
+
+.L2cold_is_sensor_compat:
+    push    {r4, r6, r7, lr}
+    add     r7, sp, #8
+    b.w     cp_ret_a1e522
+
+.L2cold_commit_24p:
+    push    {r4, r5, r6, r7, lr}
+    add     r7, sp, #0xc
+    b.w     cp_ret_9ffce2
+
+.L2cold_vdf_rect:
+    push    {r7, lr}
+    mov     r7, sp
+    b.w     cp_ret_1e4da4
+
+.L2cold_track_box:
+    push    {r4, r5, r6, r7, lr}
+    add     r7, sp, #0xc
+    b.w     cp_ret_5b08b6
+
+.L2cold_clk_guard:
+    b.w     cp_fn_a1b8d8
+
+.L2cold_clk_ctl:
+    b.w     cp_fn_42f000

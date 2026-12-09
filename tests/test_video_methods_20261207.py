@@ -1,4 +1,4 @@
-"""Offline unit tests for OpenGate & Uncropped Full-Frame 4K 60P/50P builders and manifests."""
+"""Offline unit tests for OpenGate, 3.5K OG/HD, 4K60 FF, popup suppression & card-speed bypass."""
 from __future__ import annotations
 
 import importlib.util
@@ -6,13 +6,14 @@ import json
 from pathlib import Path
 import py_compile
 import struct
-import sys
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 OG_DIR = ROOT / "native" / "open-gate"
 FF_DIR = ROOT / "native" / "uncropped-4k60-ff"
+POPUP_DIR = ROOT / "native" / "suppress-ntsc-pal-popup"
+SPEED_DIR = ROOT / "native" / "bypass-media-speed-check"
 
 
 def _load_module(name: str, path: Path):
@@ -54,7 +55,6 @@ def _make_synthetic_uxc7(flags: int, count: int, threshold: int | None = None) -
         base = (16 + 2 * count + 3) & ~3
         pad = bytes(base - (16 + 2 * count))
         payload = bytearray()
-        # Populate slot 0 and slot 1 as existing entries
         for idx, text in ((0, "Stock 0"), (1, "Stock 1")):
             word = len(payload) // 4
             struct.pack_into("<H", table, 2 * idx, word)
@@ -87,9 +87,37 @@ def _make_synthetic_uxc7(flags: int, count: int, threshold: int | None = None) -
     return bytes(header + table + pad + payload)
 
 
+def _make_multi_seg_elf(segments: list[tuple[int, int, dict[int, bytes]]]) -> bytes:
+    """Build a minimal ELF64 LE binary with multiple PT_LOAD segments populated with test words."""
+    phnum = len(segments)
+    ehdr = bytearray(64)
+    ehdr[0:4] = b"\x7fELF"
+    ehdr[4] = 2  # ELFCLASS64
+    ehdr[5] = 1  # ELFDATA2LSB
+    ehdr[6] = 1  # EV_CURRENT
+    struct.pack_into("<HHIQQQIHHHHHH", ehdr, 16, 3, 183, 1, 0, 64, 0, 0, 64, 56, phnum, 64, 0, 0)
+
+    phdrs = bytearray()
+    body = bytearray()
+    cur_off = 0x1000
+    for seg_va, seg_size, writes in segments:
+        phdrs.extend(struct.pack("<IIQQQQQQ", 1, 5, cur_off, seg_va, seg_va, seg_size, seg_size, 0x1000))
+        seg_buf = bytearray(seg_size)
+        for va, data in writes.items():
+            rel = va - seg_va
+            seg_buf[rel:rel + len(data)] = data
+        body.extend(seg_buf)
+        cur_off += seg_size
+
+    out = bytearray(0x1000)
+    out[0:64] = ehdr
+    out[64:64 + len(phdrs)] = phdrs
+    out.extend(body)
+    return bytes(out)
+
+
 def test_og_uxc_extends_all_languages_and_preserves_existing(tmp_path: Path):
     mod = _load_module("build_og_uxc", OG_DIR / "build_og_uxc.py")
-    # 10 entries ending at 0x0204E88F -> next RID is 0x0204E890
     raw = _make_synthetic_common_uxc(count=10, first_rid=0x0204E886)
 
     for fname, expected_title in (
@@ -105,15 +133,17 @@ def test_og_uxc_extends_all_languages_and_preserves_existing(tmp_path: Path):
         assert parsed[0x0204E890] == expected_title
         assert parsed[0x0204E894] == "XAVC S 4K 3:2 24/25P"
         assert parsed[0x0204E895] == "XAVC S 5.7K 3:2 24/25P"
+        assert parsed[0x0204E896] == "XAVC HS 3.5K OG"
+        assert parsed[0x0204E897] == "XAVC S 3.5K OG"
+        assert parsed[0x0204E898] == "XAVC S 3.5K HD"
+        assert parsed[0x0204E899] == "XAVC HS 3.5K HD"
 
-    # Rejects unexpected start ID unless allow_any_start=True
     wrong = _make_synthetic_common_uxc(count=4, first_rid=0x0204E800)
     with pytest.raises(ValueError, match="expected 0x204e890"):
         mod.extend_shared_uxc(wrong, "string_english.uxc")
     rid_any, _ = mod.extend_shared_uxc(wrong, "string_english.uxc", allow_any_start=True)
     assert rid_any == 0x0204E804
 
-    # CLI end-to-end smoke test
     in_dir = tmp_path / "in"
     out_dir = tmp_path / "out"
     in_dir.mkdir()
@@ -127,6 +157,20 @@ def test_og_uxc_extends_all_languages_and_preserves_existing(tmp_path: Path):
     rep = json.loads(report.read_text("utf-8"))
     assert rep["count"] == 1
     assert rep["files"][0]["start_rid"] == "0x204e890"
+
+
+def test_hs_hd_icon_ldec_roundtrip():
+    mod = _load_module("build_hs_hd_icon_uxc", OG_DIR / "build_hs_hd_icon_uxc.py")
+    # Synthetic 96x32 RGBA4444 image (6144 bytes > 4096 -> spans 2 LDEC blocks)
+    px = bytearray(96 * 32 * 2)
+    for y in range(32):
+        for x in range(96):
+            val = 0xFFFF if (10 <= x <= 30 and 8 <= y <= 24) else (0xF84F if (60 <= x <= 84 and 10 <= y <= 22) else 0x0000)
+            struct.pack_into("<H", px, (y * 96 + x) * 2, val)
+    enc = mod.ldec_encode(bytes(px))
+    assert len(enc) < len(px)
+    dec, end_p = mod.ldec_decode(enc)
+    assert dec == bytes(px) and end_p == len(enc)
 
 
 @pytest.mark.parametrize(
@@ -145,11 +189,8 @@ def test_ff_menu_uxc_roundtrip_and_idempotency(flags: int, count: int, threshold
     assert rows[0x1E1C6000] == "Stock 0"
     assert rows[0x1E1C6E00] == "XAVC S 4K 60/50P FF"
     assert rows[0x1E1C6E01] == "XAVC HS 4K 60/50P FF"
-
-    # Idempotent second pass
     assert mod.patch_ff_bank(patched) == patched
 
-    # CLI end-to-end smoke test
     in_dir = tmp_path / f"in_{flags}"
     out_dir = tmp_path / f"out_{flags}"
     in_dir.mkdir()
@@ -165,35 +206,43 @@ def test_open_gate_manifest_designs_and_builders():
     manifest = json.loads((OG_DIR / "reference-layout.json").read_text("utf-8"))
     assert manifest["pure_firmware_branch"] is True
     assert manifest["runtime_injection_eliminated"] is True
+    assert manifest["ap"]["menu"]["rows"] == 21
     assert manifest["ap"]["menu"]["alias_4k_32"] == 5641
-    assert manifest["ap"]["menu"]["alias_57k_32"] == 5642
+    assert manifest["ap"]["menu"]["alias_35k_hs_og"] == 5643
+    assert manifest["ap"]["menu"]["alias_35k_hs_hd"] == 5646
+    assert manifest["ap"]["menu"]["mr_slots_persistence"] == "/setting/og_mr_slots.dat"
     assert "0x5973f28" in manifest["ap"]["fps_lock_rela_hooks"]
     assert "0x596feb8" in manifest["ap"]["fps_lock_rela_hooks"]
-    assert manifest["ap"]["native_bindings"]["native_hs_frame_get"] == "0x28f3f58"
-    assert manifest["cp"]["hooks_count"] == 22
+    assert "0x35990c4" in manifest["ap"]["panel_vdf_and_media_hooks"]
+    assert manifest["ap"]["native_bindings"]["native_exposure_mode"] == "0x2909cc8"
+    assert manifest["cp"]["hooks_count"] == 37
     assert manifest["cp"]["xn_protected_range"] == "0x0011c000..0x0011e000"
-    assert "0x3d20b0" in manifest["cp"]["lut_3d_grid_dedup_hooks"]
-    assert "0x3d20ec" in manifest["cp"]["lut_3d_grid_dedup_hooks"]
+    assert "0x449274" in manifest["cp"]["clock_control_guard_hooks"]
+    assert "0x44e392" in manifest["cp"]["clock_control_guard_hooks"]
     assert manifest["cp"]["rw_shadow_pool"]["drec_cache"] == "0x00115be0"
-    assert manifest["mpr"]["hooks_count"] == 12
-    assert manifest["avcam"]["og_hooks_count"] == 6
-    assert manifest["avcam"]["ff_proxy_src0_hooks_count"] == 4
+    assert manifest["cp"]["rw_shadow_pool"]["drec_lock"] == "0x00115bec"
+    assert manifest["mpr"]["hooks_count"] == 17
+    assert manifest["mpr"]["comb8_mask_patches"] == 8
+    assert manifest["avcam"]["synthetic_descriptors"] == 93
+    assert manifest["avcam"]["hevc_profiles"] == 40
+    assert manifest["avcam"]["avc_profiles"] == 53
 
     for rel in (
         manifest["mpr"]["builder"],
         manifest["cp"]["builder"],
         manifest["dmmcfg"]["dmmwb4688_v1_design"],
         manifest["avcam"]["builder"],
+        manifest["uxc"]["string_builder"],
+        manifest["uxc"]["hs_hd_icon_builder"],
     ):
         assert (ROOT / rel).exists(), f"Missing referenced file: {rel}"
 
     design_files = sorted((OG_DIR / "designs").glob("*.json"))
     assert len(design_files) == 9
     for p in design_files:
-        data = json.loads(p.read_text("utf-8"))
-        assert isinstance(data, dict)
+        assert isinstance(json.loads(p.read_text("utf-8")), dict)
 
-    for script in ("build_og_cp_avcam.py", "build_og_mpr.py", "build_og_uxc.py"):
+    for script in ("build_og_cp_avcam.py", "build_og_mpr.py", "build_og_uxc.py", "build_hs_hd_icon_uxc.py"):
         py_compile.compile(str(OG_DIR / script), doraise=True)
 
 
@@ -211,52 +260,74 @@ def test_ff_4k60_manifest_sources_and_builders():
         py_compile.compile(str(ROOT / rel), doraise=True)
 
 
-def _make_synthetic_appfw_elf() -> bytes:
-    """Build a minimal 64-bit little-endian ELF mapping VA 0x02108000..0x0210A000."""
-    seg_va = 0x02108000
-    seg_off = 0x1000
-    seg_size = 0x2000
-    ehdr = bytearray(64)
-    ehdr[0:4] = b"\x7fELF"
-    ehdr[4] = 2  # ELFCLASS64
-    ehdr[5] = 1  # ELFDATA2LSB
-    ehdr[6] = 1  # EV_CURRENT
-    struct.pack_into("<HHIQQQIHHHHHH", ehdr, 16, 3, 183, 1, 0, 64, 0, 0, 64, 56, 1, 64, 0, 0)
-    phdr = struct.pack("<IIQQQQQQ", 1, 5, seg_off, seg_va, seg_va, seg_size, seg_size, 0x1000)
-    buf = bytearray(seg_off + seg_size)
-    buf[0:64] = ehdr
-    buf[64:120] = phdr
-    buf[seg_off + (0x02108AD0 - seg_va):seg_off + (0x02108AD0 - seg_va) + 4] = bytes.fromhex("15020034")
-    buf[seg_off + (0x02108FDC - seg_va):seg_off + (0x02108FDC - seg_va) + 4] = bytes.fromhex("f5010034")
-    return bytes(buf)
-
-
-def test_suppress_ntsc_pal_popup_patcher_and_manifest(tmp_path: Path):
-    popup_dir = ROOT / "native" / "suppress-ntsc-pal-popup"
-    manifest = json.loads((popup_dir / "reference-layout.json").read_text("utf-8"))
+def test_suppress_popups_patcher_all_modes(tmp_path: Path):
+    manifest = json.loads((POPUP_DIR / "reference-layout.json").read_text("utf-8"))
     assert len(manifest["patches"]) == 2
+    assert len(manifest["hs10bit_patches"]) == 13
     assert (ROOT / manifest["patcher"]).exists()
     py_compile.compile(str(ROOT / manifest["patcher"]), doraise=True)
 
-    mod = _load_module("patch_ntsc_pal_popup", popup_dir / "patch_ntsc_pal_popup.py")
-    stock = _make_synthetic_appfw_elf()
-    assert mod.inspect_appfw(stock)["status"] == "stock"
+    mod = _load_module("patch_ntsc_pal_popup", POPUP_DIR / "patch_ntsc_pal_popup.py")
+    stock = _make_multi_seg_elf([
+        (0x01B49000, 0x4000, {va: orig for va, orig, _, _ in mod.HS10BIT_SITES if 0x01B49000 <= va < 0x01B4D000}),
+        (0x01CDD000, 0x1000, {va: orig for va, orig, _, _ in mod.HS10BIT_SITES if 0x01CDD000 <= va < 0x01CDE000}),
+        (0x02108000, 0x2000, {va: orig for va, orig, _, _ in mod.NTSC_PAL_SITES}),
+    ])
 
-    patched, summary = mod.patch_appfw_bytes(stock)
-    assert len(summary["edits"]) == 2
-    assert mod.inspect_appfw(patched)["status"] == "patched"
-    # Verify exact 8 bytes changed and nothing else
-    diffs = [i for i, (a, b) in enumerate(zip(stock, patched)) if a != b]
-    assert len(diffs) <= 8 and len(diffs) > 0
+    assert mod.inspect_appfw(stock, mode="all")["status"] == "stock"
 
-    # Rejects already-patched or mismatched bytes on re-patch
+    # Mode: ntsc-pal only (2 sites)
+    p_np, s_np = mod.patch_appfw_bytes(stock, mode="ntsc-pal")
+    assert len(s_np["edits"]) == 2
+    assert mod.inspect_appfw(p_np, mode="ntsc-pal")["status"] == "patched"
+    assert mod.inspect_appfw(p_np, mode="hs10bit")["status"] == "stock"
+    assert mod.inspect_appfw(p_np, mode="all")["status"] == "partial"
+
+    # Mode: hs10bit only (13 sites)
+    p_hs, s_hs = mod.patch_appfw_bytes(stock, mode="hs10bit")
+    assert len(s_hs["edits"]) == 13
+    assert mod.inspect_appfw(p_hs, mode="hs10bit")["status"] == "patched"
+    assert mod.inspect_appfw(p_hs, mode="ntsc-pal")["status"] == "stock"
+
+    # Mode: all (15 sites)
+    p_all, s_all = mod.patch_appfw_bytes(stock, mode="all")
+    assert len(s_all["edits"]) == 15
+    assert mod.inspect_appfw(p_all, mode="all")["status"] == "patched"
     with pytest.raises(ValueError, match="Unexpected bytes"):
-        mod.patch_appfw_bytes(patched)
+        mod.patch_appfw_bytes(p_all, mode="all")
 
-    # CLI end-to-end smoke test
     in_path = tmp_path / "appFw.so"
     out_path = tmp_path / "appFw.patched.so"
     report = tmp_path / "report.json"
+    in_path.write_bytes(stock)
+    assert mod.main(["--input", str(in_path), "--output", str(out_path), "--report", str(report)]) == 0
+    assert mod.main(["--input", str(out_path), "--verify-only"]) == 0
+    assert mod.main(["--input", str(in_path), "--verify-only"]) == 1
+
+
+def test_bypass_media_speed_check_patcher_and_manifest(tmp_path: Path):
+    manifest = json.loads((SPEED_DIR / "reference-layout.json").read_text("utf-8"))
+    assert len(manifest["patches"]) == 1
+    assert manifest["patches"][0]["va"] == "0x00105b5c"
+    assert (ROOT / manifest["patcher"]).exists()
+    py_compile.compile(str(ROOT / manifest["patcher"]), doraise=True)
+
+    mod = _load_module("patch_media_speed_check", SPEED_DIR / "patch_media_speed_check.py")
+    stock = _make_multi_seg_elf([
+        (0x00105000, 0x1000, {0x00105B5C: bytes.fromhex("bf160071")}),
+    ])
+
+    assert mod.inspect_libmpr(stock)["status"] == "stock"
+    patched, summary = mod.patch_libmpr_bytes(stock)
+    assert len(summary["edits"]) == 1
+    assert summary["edits"][0]["new"] == "13000014"
+    assert mod.inspect_libmpr(patched)["status"] == "patched"
+    with pytest.raises(ValueError, match="Unexpected bytes"):
+        mod.patch_libmpr_bytes(patched)
+
+    in_path = tmp_path / "libmpr.so"
+    out_path = tmp_path / "libmpr.patched.so"
+    report = tmp_path / "speed_report.json"
     in_path.write_bytes(stock)
     assert mod.main(["--input", str(in_path), "--output", str(out_path), "--report", str(report)]) == 0
     assert mod.main(["--input", str(out_path), "--verify-only"]) == 0

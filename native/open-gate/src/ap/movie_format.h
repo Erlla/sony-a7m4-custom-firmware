@@ -1,4 +1,4 @@
-/* GPL-3.0. Unified Format policy (NTSC 24p + PAL 25p) and serialized reconfiguration state. */
+/* GPL-3.0. Unified Format policy (4K/5.7K OG + 0x5002 3.5K OG/HD) and serialized state machine. */
 #ifndef OG_MOVIE_FORMAT_H
 #define OG_MOVIE_FORMAT_H
 #include <stdint.h>
@@ -56,6 +56,16 @@ typedef struct {
     void *trace_user;
     void (*trace)(void *, const og_event *);
 } og_movie_switch;
+
+static inline int og_mode_is_legacy_og(og_mode m) { return m == OG_4K_32 || m == OG_57K_32; }
+static inline int og_mode_is_35k_og(og_mode m) { return m == OG_35K_HS_OG || m == OG_35K_S_OG; }
+static inline int og_mode_is_og32(og_mode m) { return m >= OG_4K_32 && m <= OG_35K_S_OG; }
+static inline int og_mode_is_35k_hd(og_mode m) { return m == OG_35K_S_HD || m == OG_35K_HS_HD; }
+static inline int og_mode_is_35k(og_mode m) { return m >= OG_35K_HS_OG && m <= OG_35K_HS_HD; }
+static inline int og_fps_matches_tv(uint32_t fps, int ntsc)
+{
+    return ntsc ? (fps == 0u || fps == 2u || fps == 4u) : (fps == 1u || fps == 3u);
+}
 
 void og_movie_set_trace(og_movie_switch *, void (*)(void *, const og_event *), void *);
 const og_movie_profile *og_movie_profile_for(og_mode mode);

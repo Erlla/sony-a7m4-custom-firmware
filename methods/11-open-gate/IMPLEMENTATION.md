@@ -1,8 +1,8 @@
-# OpenGate 四核纯固件分支修改位置与实现
+# OpenGate 与 3.5K 超采四核纯固件分支修改位置与实现
 
-[功能总览与视频流流程图](README.md) · [English](README.en.md) · [原生源码](../../native/open-gate/README.md)
+[OpenGate 功能总览与流程图](README.md) · [English](README.en.md) · [3.5K 超采 1080P](../15-oversampled-35k-1080p/README.md) · [原生源码](../../native/open-gate/README.md)
 
-本页记录 ILCE-7M4（A7 IV，基于官方 6.02 衍生融合布局）**OpenGate 纯固件分支**跨 AP、MPR、CP、DmmCfg、AVCAM 与 34 语言库的具体修改点。所有地址均为对应 ELF/平面镜像的运行时 VA（AP 经 `PT_LOAD` 换算文件偏移，CP 为 `VA - 0x108000`）。
+本页记录 ILCE-7M4（A7 IV，基于官方 6.02 衍生主线融合布局，对齐 `7.29`）**OpenGate（4K / 5.7K / 3.5K OG）与 3.5K 超采 1080P（3.5K S/HS HD）纯固件分支**跨 AP、MPR、CP、DmmCfg、AVCAM、34 通用语言库与 2 图像图标库的具体修改点。所有地址均为对应 ELF/平面镜像的运行时 VA（AP 经 `PT_LOAD` 换算文件偏移，CP 为 `VA - 0x108000`）。
 
 ---
 
@@ -10,98 +10,94 @@
 
 | 成员 | 分区与路径 | 修改内容 | 公开核心源码与工具 |
 |---|---|---|---|
-| `appFw.so` | `nflasha15:/lib/appFw.so` | MID 34 菜单扩展（17 行，新增别名 `5641/5642`）、`og_fw_sync` 跨核同步、STR 唤醒重同步、无黑屏 VDF 刷新、5.7K 回放拦截、`PRM 0x5A7` 代理互斥、无锁防误录门控、红框提示 | [`src/ap/og_fw_sync.h`](../../native/open-gate/src/ap/og_fw_sync.h) / [`src/ap/og_fw_sync.c`](../../native/open-gate/src/ap/og_fw_sync.c) 等 24 个独立源文件 + [`reference-layout.json`](../../native/open-gate/reference-layout.json) |
-| `libmpr.so` | `nflasha15:/lib/libmpr.so` | `PHDR[15]`（`0x642000`）12 处 PC 相对纯分支钩子 + `0x650200` 状态字，接管 `0x4F01/0x4F02` 控制口，零改动原厂 `.rodata g_videoParamComb` | [`og_mpr_branch.S`](../../native/open-gate/og_mpr_branch.S) + [`build_og_mpr.py`](../../native/open-gate/build_og_mpr.py) |
-| `cpapp-b.bin` | `nflasha8:/cpapp-b.bin` | 22 路永驻 `.rodata` 冷启动门控（`0x00BA33E0..0x00BA35F0`，含 2 路 LUT 3D-Grid SRAM 去重防 4K 60P 白线）+ CRC 校验 RX 热代码（`0x0010A000..0x0010D000`）+ RW 影子池（`0x00114200..0x00116200`，含 `CP_DRIVE_RECORD` 一次性物化缓存），零 `.data`/复位栈/`XN=1` 页改动 | [`og_cp_gates.S`](../../native/open-gate/og_cp_gates.S) / [`og_cp_branch.c`](../../native/open-gate/og_cp_branch.c) + [`designs/`](../../native/open-gate/README.md) + [`build_og_cp_avcam.py`](../../native/open-gate/build_og_cp_avcam.py) |
-| `DmmCfg.bin` | `nflasha8:/DmmCfg.bin` | 同步 row 241 的 5.7K 输出内存池字段（`0x43F / 0x5F2`，共 10 字节改动） | [`dmmwb4688_v1.json`](../../native/open-gate/designs/dmmwb4688_v1.json) + [`build_og_cp_avcam.py`](../../native/open-gate/build_og_cp_avcam.py) |
-| `av-cam.bin` | `nflasha3:/av-cam.bin` | `0xFFFFFFC001CE8000..0xFFFFFFC001CF4000` 纯零 RX 空洞部署 100% 无状态 `(width, height)` 分发器（6 处 OpenGate 钩子 + 58 组描述符与档位；同时包含 4 处 FF 真代理钩子） | [`og_av_branch.S`](../../native/open-gate/og_av_branch.S) + [`ogfile2560_hs_s_v2.json`](../../native/open-gate/designs/ogfile2560_hs_s_v2.json) / [`ogfile57r300m1_v4.json`](../../native/open-gate/designs/ogfile57r300m1_v4.json) + [`build_og_cp_avcam.py`](../../native/open-gate/build_og_cp_avcam.py) |
-| 34 个通用语言库 | `nflasha15:/share/app/string_*.uxc` | 追加 `0x0204E890..0x0204E895`（含 `XAVC S 4K 3:2 24/25P` 与 `XAVC S 5.7K 3:2 24/25P`） | [`build_og_uxc.py`](../../native/open-gate/build_og_uxc.py) |
+| `appFw.so` | `nflasha15:/lib/appFw.so` | `MID 34` 菜单扩展（21 行，新增 `5641..5646`）、独立 `MR1/2/3` 持久化（`/setting/og_mr_slots.dat`）、首帧前预同步一步直达、真 `VDF SET_YUV_MUTE (0x014d)` 防黄闪、上层 5 入口 + `cmd 0x43/44/45` 无锁防误录、`exposure_mode` 真 S&Q 防护、`system_mode==4` 拔线/回放菜单修复、`XAVC HS HD` 相册回放与角标、代理互斥与全模式红框 | [`src/ap/`](../../native/open-gate/README.md) 全部 24 个独立源文件 + [`reference-layout.json`](../../native/open-gate/reference-layout.json) |
+| `libmpr.so` | `nflasha15:/lib/libmpr.so` | `PHDR[15]`（`0x642000`）17 处 PC 相对纯分支钩子（`H0..H16`）+ `0x650200` 状态字、`M1..M8` `comb=8`（HEVC FHD 4:2:2 10-bit）位掩码、默认内置 `M9` 卡速限制解除（可选关闭），零改动原厂 `.rodata g_videoParamComb` | [`og_mpr_branch.S`](../../native/open-gate/og_mpr_branch.S) + [`build_og_mpr.py`](../../native/open-gate/build_og_mpr.py) |
+| `cpapp-b.bin` | `nflasha8:/cpapp-b.bin` | Bank-1（`0x00BA33E0..0x00BA35F0`）与 Bank-2（`0x00BA6594..0x00BA66E8`）永驻 `.rodata` 冷启动门控（共 37 路钩子）+ CRC 校验 RX 热代码（`0x0010A000..0x0010D000`）+ RW 影子池（`0x00114200..0x00116200`）；涵盖 `3.5K OG 3456×2304`、`H=375/V=4004` 24p、`27/32` 追焦框、EVF 3:2、STP `slot[15]`、双点 ClockControl 保护与 3D-Grid 去重；零 `.data`/复位栈/`XN=1` 页改动 | [`og_cp_gates.S`](../../native/open-gate/og_cp_gates.S) / [`og_cp_branch.c`](../../native/open-gate/og_cp_branch.c) + [`designs/`](../../native/open-gate/README.md) + [`build_og_cp_avcam.py`](../../native/open-gate/build_og_cp_avcam.py) |
+| `DmmCfg.bin` | `nflasha8:/DmmCfg.bin` | 同步 row 241 的 5.7K 输出内存池字段（`0x43F / 0x5F2`）与 `dmmwb4688_v1` | [`dmmwb4688_v1.json`](../../native/open-gate/designs/dmmwb4688_v1.json) + [`build_og_cp_avcam.py`](../../native/open-gate/build_og_cp_avcam.py) |
+| `av-cam.bin` | `nflasha3:/av-cam.bin` | `0xFFFFFFC001CE8000..0xFFFFFFC001CF4000` 纯零 RX 空洞部署 100% 无状态分发器（93 组描述符、40 HEVC / 53 AVC 档位、4 处 FF 真代理钩子）+ 2 处 DFS 4K 编码时钟门限（`0x1633C8`/`0x171EF4`: `0xF00 → 0xD80`） | [`og_av_branch.S`](../../native/open-gate/og_av_branch.S) + [`build_og_cp_avcam.py`](../../native/open-gate/build_og_cp_avcam.py) |
+| 34 通用语言库 + 2 图标库 | `nflasha15:/share/app/string_*.uxc` & `image_01_{23,32}_IPSX.uxc` | 追加 `0x0204E890..0x0204E899` 全部 10 条菜单文案；经 `/dev/ldec` RGBA4444 原地合成 `0x020024DC` 为 `XAVC HS HD` 专属回放图标 | [`build_og_uxc.py`](../../native/open-gate/build_og_uxc.py) + [`build_hs_hd_icon_uxc.py`](../../native/open-gate/build_hs_hd_icon_uxc.py) |
 
 ---
 
 ## 二、AP（`appFw.so`）修改位置
 
-- **段布局**：在新增 `PT_LOAD[26..27]` 部署 OpenGate RX（`0x093A0000`）与 RW（`0x093D0000`），零重定位。
-- **MID 34 菜单扩展**：将原厂 13 行扩展为 17 行：`[0x1606 S-FF, 0x1607 HS-FF, 13 原厂项, 5641 4K 3:2 24/25P, 5642 5.7K 3:2 24/25P]`；统一选项缓存覆盖 `0..5642`。
-- **PAL 25p & NTSC 24p 自动配置**：
-  - NTSC 下使用 `0x530 = 4 (24p)`，CP 驱动模式 `0x08C0`；
-  - PAL 下自动配置 `0x530 = 3 (25p)`、`0x53B = 14 (140M 4:2:2 10bit)`，校验 `CP_SYSFR_25P = 5`（`CP_FMT_SEND mode = 0x0503`），CP 驱动模式 `0x0880`。
-- **跨核同步协议（`og_fw_sync.c`）**：
-  - **AP → MPR**：经 `rp_record_api_slot`（`0x09310008`，支持 `dlsym` 回退）调用 `codex_mpr_3504_record_v1_1416(0x4F01, mode, family, seq)`；查询用 `0x4F02`。
-  - **AP → CP**：经 `previous_cp_movie_format`（`0x035ED6E0`）发送 20 B `'OGCP'` `CMD 0x4000` 同步 RPC（包头严格遵循原厂 `req[0]=5, req[1]=0, req[2..3]=0x4000, req[4..7]=0x8000xxxx`，载荷 `req[8..10]=FE 4F 47`, `req[11]=op (1=SET_MODE, 2=GET_STATE)`, `req[12]=mode`, `req[13]=family`, `req[16..19]='OGCP'`）。若 CP 返回失败，立即原子回滚 MPR 至前一模式。
-  - **持久化**：以原子临时文件 + `fsync` 写入 `/setting/open_gate.dat`（16 B：`magic='OGT1', schema=1, mode, ~mode`）。
-- **零黑屏预览刷新与红框**：
-  - 通过 `VdfInputCmdSetYuvLayout (0x200D/0x014B)` 无黑屏刷新 LCD/EVF 预览比例；
-  - 链式挂钩 LCD `0x0218E5D8` 与 EVF `0x0219A1A8`（`update_rec_frame`），在 OpenGate 激活时临时置 `PRM[0x643] = 0 (ON)` 显示原厂红色录制边框，不修改 NVRAM。
-- **代理录制双向互斥（`PRM 0x5A7`）**：
-  - 读取权威代理参数 `native_proxy_get`（`0x028F5218 → *0x07FEC8B0`，`0 = ON, 1 = OFF, 2 = INVALID`）：代理为 `0` 时禁用 OG 菜单项并在起录门控拦录；
-  - OG 激活时经 `.rela.dyn` 挂钩真实「代理录制」菜单叶 `0x059788D8`（原 `0x01C7B55C`）与「开」选项 `0x0510E588`（原 `0x01C7B604`）实现置灰。
-- **100% 无锁起录门控**：
-  - 挂钩 `0x024F1824`（`cmd 0x43`）、`0x024F17F8`（`cmd 0x44`）、`0x024F17CC`（`cmd 0x45`），**严禁调用 `native_prop_pending (0x024E394C)`**（原属性分发循环 `0x02531148` 已持有非递归互斥锁 `0x089BCB10`，重入会导致起录瞬间主线程自死锁）。
-- **固定帧率锁定、`OG → FF` 重试与 HS 4K 裁切精准判定**：
-  - 经 `.rela.dyn` 挂钩 `0x52F`（`0x5973F28 → port_hs_fps_leaf_disabled`）与 `0x530`（`0x596FEB8 → port_s4k_fps_leaf_disabled`）叶节点，并在 4 处 `0x1C9F0C4` 可见性谓词及禁用谓词中做纵深保护（`pic_pred()` 强制 `adrp+add`，杜绝静态指针表破坏 ASLR），在 NTSC/PAL 双制式下锁定 4K/5.7K OG（24p/25p）与 S/HS 4K FF（60p/50p）的「记录帧速率」菜单；
-  - `movie_adapter.c` 新增无锁阶段 `AD_WAIT_FF_COMMIT`，在 `OG → FF` 遇 R358 瞬态忙（`error 2/6/-1`）时每 2 tick 自动重试，消除 `-30` 回弹；
-  - 绑定 `native_hs_frame_get (0x28F3F58)`（`PRM 0x52F`），确保处于原厂 `XAVC HS 4K` 时读取自身帧率 PRM 判定强制裁切状态。
-- **5.7K 回放保护**：在 `mpr::PbStart` 解析真实 MP4 `tkhd` 宽/高，对 `width > 4096` 直接拦截返回，避免硬解卡死。
+- **段布局**：在 `PT_LOAD[26..27]` 部署 RX（`0x093A0000`）与 RW（`0x093D0000`），零重定位、静态 ASLR 零指针表。
+- **21 行 `MID 34` 菜单扩展**：`[0x1606 S-FF, 0x1607 HS-FF, 13 原厂项, 5641 4K OG, 5642 5.7K OG, 5643 3.5K HS OG, 5644 3.5K S OG, 5645 3.5K S HD, 5646 3.5K HS HD]`；统一选项缓存覆盖 `0..5646`。
+- **独立 `MR1 / MR2 / MR3` 持久化与一步直达切换（`7.18 ~ 7.20`）**：
+  - `og_fw_sync.c` 新增 28 字节 `'OMR1'` 校验表 `/setting/og_mr_slots.dat`（`.tmp → fsync → rename → 目录 fsync`），独立记录 `slot[0..3]`（`M` 与 `MR1/2/3`），首次升级自动从旧 `/setting/open_gate.dat` 迁移 `slot[0]`；
+  - 挂钩 `0x35A19B4 → port_og_set_setting_save`（`CMD 0x4058`）、`0x35A19F4 → port_35k_set_setting_load`（`CMD 0x4057`）、`0x35A1A74 → port_og_mr_batch_pre`（SD 卡 MR 批量前撤回）与 `0x34818D4 → port_og_mr_cp_pre`（机内 MR1/2/3 发送 `CP_FMT_SEND` 前预同步）；
+  - `cp_format_trace.c` 在首包 `CP_FMT_SEND` 前调用 `og_movie_adapter_before_cp_format()` 实现冷启/STR 唤醒/切回视频一步直达零跳动；`maybe_auto_reconcile_idle()` 设 500 ms 载体失配防抖并支持 FF 槽位待机主动拉起；
+  - `3.5K HD` 手动切换使用全画幅 `ALIAS_XAVC_S_I_HD (140)` 停靠并同步对齐 `PRM 0x533`（`0x28F3FF8`/`0x1CCB4AC`），消除开机/切换缩放与 30p 瞬闪。
+- **真硬件黑屏遮罩防黄闪（`7.26`）**：
+  - 挂钩原厂唯一 `SET_YUV_MUTE` 调用点 `0x035990C4 → port_vdf_set_yuv_mute`（链向 `0x035BFBA8`，`VDF cmd 0x014d`）：切离 Legacy OG（`4K/5.7K OG`）时于 `og_fw_apply` 与 `CMD 0x4000` 之前无锁发送纯黑静音，过渡期拦截原厂提前 `mute=0`，待 `MR_LOAD` + `MPR 0x1030` 稳帧 `24` 拍（原厂/FF `30` 拍，硬超时 `110` 拍防常黑）后恢复实时画面。
+- **无锁起录门控、代理互斥、固定帧率锁与红框**：
+  - 挂钩 5 处上层起录入口（`0x271A6A8`/`0x271A734`/`0x271A81C`/`0x271A914 → port_rec_start_entry`、`0x272EB4C → port_rec_start_entry_alt`）及 3 处底层入口（`cmd 0x43/44/45`），严禁调用 `native_prop_pending (0x24E394C)`；`event_bridge.c` 仅在 `MPR_CB 0x1007 payload[2]==0` 时置 `writer_busy=1`，错误回报立即清零；
+  - 代理互斥挂钩真实 `PRM 0x5A7`（`0x59788D8` / `0x510E588`），OG 模式（`1..4`）与代理严格双向互斥，`3.5K HD`（`5..6`）开放代理录制（`port_mpr_set_movie_param_1/2` 仅改写主流 `+0x178/+0x17c`，保持代理流 `+0x1a6/+0x1a8/+0x1ac` 原样）；
+  - 固定帧率锁挂钩 `.rela.dyn` `0x5973F28`（`0x52F`）与 `0x596FEB8`（`0x530`）及 4 处 `0x1C9F0C4` 可见性谓词（强制 `adrp+add`），锁定 4K/5.7K OG（24/25p）与 S/HS 4K FF（60/50p），并在 `3.5K HD` 下隐藏/禁用 100/120p；
+  - 全部 6 个自定义模式（`1..6`）经 `0x218E5D8`/`0x219A1A8` 启用原厂红色录制边框。
+- **权威 S&Q 防护与 `7.29` USB 拔线/回放进菜单修复（`7.27 ~ 7.29`）**：
+  - 绑定权威无锁参数 `native_exposure_mode (0x02909CC8)`：`og_sq_mode_active()` 仅判定 S&Q（`10..14, 16`）与 Timelapse（`24..29`），全路径置灰并拦截全部 8 项自定义格式（`5638, 5639, 5641..5646`）；
+  - `og_movie_dial_active()`（`!og_sq_mode_active() && system_mode != 1 && exposure_mode ∈ {5..9, 15}`）修复 `system_mode == 4`（USB 存储器拔线 / 回放直进菜单）误置灰问题，并补齐非取景态延迟提交 `AD_DEFERRED_COMPLETE`；
+  - `port_set_media_transfer_rate (0x026F992C)` 与 `port_eval_movie_media_rate (0x0264CB54)` 提供卡速解除纵深防护。
+- **`XAVC HS 3.5K HD` 相册回放与专属角标（`7.07 ~ 7.10`）**：
+  - `0x34BFBA8 → port_convert_codec_type_str` 映射 4 条 `HEVC_1920_1080_*` 字符串；`0x360556C`/`0x3605618`/`0x360CC88` 对 1080p HEVC 返回 `5` 确保流畅回放；3 处 UI 视图调用点（`0x3612B34`/`0x3613D74`/`0x3614FB4 → og_hevc_hd_ui_fmt_54dc`）返回 `6` 命中定制 `XAVC HS HD` 图标（`0x020024DC`）。
 
 ---
 
 ## 三、MPR（`libmpr.so`）修改位置
 
-全部代码位于 `PHDR[15]` 尾段 `0x642000`（100% PC 相对寻址，零重定位），状态字 `og_mpr_state`（64 B）位于 `PHDR[16]` `.bss` 尾 `0x650200`，使用 `LDAR/STLR` 保证线程安全：
+全部代码位于 `PHDR[15]` 尾段 `0x642000`（零重定位），状态字 `og_mpr_state`（64 B）位于 `PHDR[16]` `.bss` 尾 `0x650200`：
 
-| 钩子 | `libmpr.so` VA | 作用 |
-|---|---|---|
-| `H0` | `0x512CD0` | 链式接管 `codex_mpr_3504_record_v1_1416`：处理 `0x4F01`（`SET_MODE`）/ `0x4F02`（`GET_STATE`），其余 op 尾跳 `r326_api_gate`（`0x641338`） |
-| `H1` / `H2` | `0x0D2B74` / `0x0D2E54` | `SetEncOpenParam` / `SetEncOpenParam2`：对 `VideoParamComb ∈ {0, 2, 5, 7}` 覆盖编码宽高为 `3840×2560` 或 `5760×3840` |
-| `H3` | `0x0D6874` | `SetMediaProfileClipInfoParam`：写入 `3840×2560` / `5760×3840` 剪辑元信息 |
-| `H4` | `0x11F4E0` | `L3-elst`：保留原 `csel` 后在 5.7K 模式下置 `w0 = 0`（M=1 0 帧 Edit List） |
-| `H5` / `H6` | `0x222B90` / `0x222BDC` | `L4-mp4size`（AVC / HEVC）：写入 3:2 MP4 容器宽高（AVC 分支保护 `comb == 9` XAVC S-I All-I 不受影响） |
-| `H7` | `0x224174` | `L4-stsd` 宽度校验：5.7K 模式下放行 `0x1680`（5760），同时保留原厂 `0x1E00`（7680） |
-| `H8` / `H9` / `H10` | `0x225728` / `0x225B64` / `0x225BA8` | `L4-prof`（AVC / HEVC chroma 2 & 1）：将 5760 宽映射至合法 profile 档位计算 |
-| `H11` | `0x225D88` | `L4-prof-pas`：5.7K 模式下放行 `0x1680` 并写入 `1:1` 像素纵横比（PAR） |
+- **17 处单指令 `B` 钩子（`H0..H16`）**：
+  - `H0`（`0x512CD0`）：接管 `0x4F01/0x4F02`（支持 `mode 0..6`）；
+  - `H1..H6`（`0x0D2B74`/`0x0D2E54`/`0x0D6874`/`0x11F4E0`/`0x222B90`/`0x222BDC`）：写入 4K/5.7K/`3456×2304` 宽高与 5.7K `elst=0`；
+  - `H7..H11`（`0x224158`/`0x225728`/`0x225B64`/`0x225BA8`/`0x225D6C`）：放行 `3456` 与 `5760` 宽度、HEVC 4:2:2（含 `1920` 与 `3456`）及 1:1 PAR；
+  - `H12`（`0x10CD68`）：相册回放白名单，无条件将 `3456` 与 `3504` 映射至 4K 帧率表 `0x10CE5C`；
+  - `H13`（`0x0D22B4`）：`GetVideoResolution` 为 `comb == 8` 返回 `2 (FHD)`；
+  - `H14..H16`（`0x11985C`/`0x250544`/`0x2466E8`）：`comb == 8` MPF PQL 映射（`0x2C`/`0x2E`）与 `HEVC_1920_1080_*` 合成枚举/NRT XML 字符串。
+- **9 处原地指令补丁（`M1..M9`）**：
+  - `M1..M8`（`0x0D213C` 等 8 处）：补齐 `VideoParamComb == 8`（bit 8 = `0x0100`）位掩码与 NRT HEVC High Tier，彻底消除 `XAVC HS 3.5K HD` 4:2:2 10-bit 录制看门狗重启；
+  - `M9`（`0x105B5C`）：`RateCheck::GetMediaTransferRateInh` 单指令解除卡速限制（详见[方法 14](../14-bypass-media-speed-check/README.md)，可通过 `--no-bypass-media-speed-check` 关闭）。
 
 ---
 
 ## 四、CP（`cpapp-b.bin`）与 `DmmCfg.bin` 修改位置
 
-- **冷启动安全设计（关键）**：
-  - **零修改 CP `.data` 与 `XN=1` 页**：紧凑 `u16` 派发表（22 项）与 22 个冷启门控入口全部放入永驻 `.rodata` 空洞 `0x00BA33E0..0x00BA35F0`（`AP=7, XN=0`），`0x00F32000..0x01046000`（`.data`）与 `0x0011C000..0x0011E000`（启动阶段重映射为 `RW, XN=1` 的 LUT 缓冲页）保持 0 字节改动。每次进入先检双就绪标志 `*(u32*)0x00117F10 == 1 && *(u32*)0x01565EF0 == 1`，未就绪直接走原厂冷回退，不触碰 `0x0010A000`。
-  - **零修改 ARM 复位栈页**（`0x00108000..0x0010A000`，复位 `sp = 0x00109F20`）：热代码、传感器表与 3 路紧凑 SGC 字节差分表全部置于 `0x0010A000..0x0010D000`（`og_s4_tbl` 改为按需物化至 RW `0x00115980` 腾出 384 B），由 `r320_boot_check`（`0x110FAC`）校验 `0x0010A000` 起 `0x6000` 字节 CRC32。
-  - **RW 影子池**（位于冷启动清零区 `0x00114200..0x00116200`，与 R356 RW `0x00116A30..0x00116FE0` 零重叠）：`0x00114200` / `0x00114DC0` 存放 2×3000 B L/R SGC 影子缓冲；`0x00115980` 存放 `og_s4` 物化影表；`0x00115BE0` 存放 `CP_DRIVE_RECORD` 一次性物化缓存（消除任务与 48Hz VD 中断并发覆写/撕裂并保留 `[r6+0x10C]` 动态字段）；`0x00115F00` 存放 `og_cp_state`；`0x00115F20` 存放 2 槽 LUT 3D-Grid SRAM 去重缓存；`0x00115F40` / `0x001160A0` 存放 NTSC/PAL 两份 348 B 影子 `CP_DRIVE_RECORD`。
-- **隔离门控**：
-  - `og_cp_base_mode()`：若 R356 FF 标志 `*(u32*)0x00116AE0 != 0` 强制返回 `OFF`；
-  - `og_cp_movie_mode()`：额外要求 CP 拍摄模式 `*(u32*)(0x011CF8B8 + 0x11A4) == 3 (Movie)`，确保静态照片与 S&Q 100% 隔离。
-- **22 路挂钩功能分组**（详见 [`og_cp_gates.S`](../../native/open-gate/og_cp_gates.S) 与 [`og_cp_branch.c`](../../native/open-gate/og_cp_branch.c)）：
-  - `CMD 0x4000` 主/预入口（`0x3042EC` / `0x30C418`）：拦截 `'OGCP'` 哨兵包并原路回复 12 B 状态字；
-  - 4 路 SGC 选择器（`880L/R`, `8C0L/R`）：按需从 ROM 复制并应用紧凑差分流生成 4K/5.7K SGC；
-  - `S0`（`0xFB401C` idx 9/10 → `5`）与 `S4`（`0xC3DC4C` → RW 影区 `0x00115980`）传感器表；
-  - `CP_DRIVE_RECORD` 读取（`0x89B002`/`0x89B01A`，经 `0x00115BE0` 一次性物化缓存零覆写返回）与构建（`0x348EA4`，清空缓存并在栈上 `q_copy` 替换 `s2/s5/s7/s9/s10` 指针、设垂直比字节 `[6..7] = 0x1B, 0x20`）；
-  - `VDF Fit` + 3 路 AF/追焦 LCD 矩形表（`og_cp_select_lcdfill`）；
-  - 尺寸类 3 扩展：`split=3`（`0x430DA2`，仅限 5.7K 且 `size_class ∈ {2, 3}` 不影响 HD 停流）、`memid=0x43F`（`0x431888`）、输出宽高 `0x0A000F00` / `0x0F001680`（`0x4456B4`）；
-  - ISP 405 点 3D-Grid SRAM 上传去重（`0x3D20B0` → `og_gate_lut_pre`、`0x3D20EC` → `og_gate_lut_dedup`）：修复 4K 60P 开启带 3D 网格的自定义创意外观时下半屏 2–3 px 水平白线。
+- **严格零修改红线**：ARM 冷复位栈（`0x00108000..0x0010A000`）、CP `.data`（`0x00F32000..0x01046000`）、LUT `XN=1` 页（`0x0011C000..0x0011E000`）均为 **0 字节改动**；`og_s4`（`0x00115980`）与 3 组 `og_lcdfill`（`0x00115D60`）均动态物化至冷启动清零 RW 池。
+- **RW 影子池布局（`0x00114200..0x00116200`）**：
+  - `0x00114200` / `0x00114DC0`：2×3000 B L/R SGC 影子缓冲；
+  - `0x00115980`：`og_s4` 物化影表；
+  - `0x00115BE0` / `0x00115BEC` / `0x00115BF0`：3 槽一次性 `drec` 缓存 + IRQ-save 自旋锁（`mrs cpsr + cpsid i + ldrex/strex + dmb ish`）+ `pending_24p`；
+  - `0x00115C00`：`0x5002 24P` 专用 348 B `CP_DRIVE_RECORD` 影区；
+  - `0x00115D60`：3×120 B `og_lcdfill` 物化影表；
+  - `0x00115F00` / `0x00115F20` / `0x00115F40` / `0x001160A0`：`og_cp_state`、2 槽 3D-Grid 去重缓存、Legacy NTSC/PAL 影区。
+- **永驻 `.rodata` 冷启动门控 Bank-1（`0x00BA33E0..0x00BA35F0`）+ Bank-2（`0x00BA6594..0x00BA66E8`）**：
+  - Bank-1（22 路）：`CMD 0x4000` 主/预入口、4 路 SGC、S0/S4、3 路 `drec`、`0x1E4B78` VDF fit 入口、3 路 AF/LCD 矩形表、`split`/`memid`/`outwh`、以及 `0x3D20B0`/`0x3D20EC` 3D-Grid 去重；
+  - Bank-2（15 路）：`0x43029C`/`0x430A30`/`0x430B64`/`0xA1C7D0`（`0x5002` 选模，含 `og_hot_rec60_mode` 恢复 R356 `0x4303BE` `r6`）、`0x89B03A`（`og_5002_24p_b0_time` `H=375, V=4004`）、`0x4458F2`/`0x445DE6`/`0x445E72`（3.5K OG 三点无侵入 3:2 覆写）、`0xA1E49A`/`0xA1E51E`/`0x9FFCDE`（24p 跨节拍停启与原子提交）、`0x1E4DA0`（EVF/HDMI 3:2）、`0x5B08B2`（追焦框 `27/32`）、`0x449274` + `0x44E392`（双点 ClockControl 高频保护，读取 `0x0143F694` 与活跃槽 `0x011D0D28`）；
+  - R356 热槽协同（`0x10EB28`/`0x10FEAC`/`0x10FEBC` 与 `0xA305B0`/`0x44B8E0`/`0xBA5BA8`）：识别 3.5K 全部 6 条 Movie `0x5002` 管线与 `CP_NEW_BANK (0x011D09E8)`，在 `3.5K Movie && FF==0` 下绕过 R356 `3840×2160` 改写；
+  - `og_cp_ensure_stp_slot15()`：动态向 `0x0100C454` 全部 7 张 STP 子表空闲槽 `[15]` 注册 `3456×2304`（2-stripe）、`3840×2560`（2-stripe）与 `5760×3840`（4-stripe）。
 
 ---
 
 ## 五、AVCAM（`av-cam.bin`）修改位置
 
-在纯零 RX 空洞 `0xFFFFFFC001CE8000..0xFFFFFFC001CF4000` 部署 100% 无状态分发器（[`og_av_branch.S`](../../native/open-gate/og_av_branch.S) Hooks 1–5），零 AP→AV IPC：
+在纯零 RX 空洞 `0xFFFFFFC001CE8000..0xFFFFFFC001CF4000` 部署 100% 无状态分发器（[`og_av_branch.S`](../../native/open-gate/og_av_branch.S)）：
 
-| 钩子 | `av-cam.bin` 偏移 | 作用 |
+| 位置 | `av-cam.bin` 偏移 | 作用 |
 |---|---|---|
-| `Hook 1`（`A3-clip`） | `0x190190` | 命中 `3840×2560` 或 `5760×3840` 时返回 `w0 = 16` |
-| `Hook 2a / 2b`（`A0-unit`） | `0x2137AC` / `0x213800` | 独立匹配 `w26 == 3` 下的 `3840×2560`（`og_av_a0_4k_tbl = {0x486,0x474,0x477,0x47A}`）与 `5760×3840`（`og_av_a0_57k_tbl = {0x477,0x486,0x474,0x47A}`），同时覆盖 `w23 == 0` 与实机单流 `w23 != 0` 跳过 `0x2137AC` 的路径，避免篡改 `w26` 引发死机重启 |
-| `Hook 3 / 4`（`A1-desc`） | `0x21B9CC` / `0xCD5CC4` | 原厂查表未命中时扫描 58 项合成描述符（索引 `0x2B5..0x2EE`，键偏移 `+0x100000` / `+0x200000`），保留 R236 `0x2B1..0x2B4` |
-| `Hook 5`（`A2-profile`） | `0x21BB64` | 匹配 `key >= 0x100000` 的 34 组 AVC 与 24 组 HEVC 编码参数配置 |
+| `A3-clip` | `0x190190` | 放行 `3840×2560`、`5760×3840` 与 `3456×2304`（返回 4K 类 `16`） |
+| `A0-unit` | `0x2137AC` / `0x213800` | 独立匹配 `4K OG`、`5.7K OG` 与 `3.5K OG`（兼容单流 `w23 != 0` 路径） |
+| `A1-desc` / `A2-profile` | `0x21B9CC` / `0xCD5CC4` / `0x21BB64` | 扫描 **93 项合成描述符**（58 Legacy OG + 35 组 `3456×2304` 全帧率 AVC/HEVC）与 **40 HEVC / 53 AVC** 档位 |
+| `FF Proxy SRC0` | `0x1DE350` / `0x1C66A0` / `0x1C69CC` / `0x1C75FC` | 4K 60P/50P FF 720p/1080p 真代理缩放与独立 `0x487` 缓冲池 |
+| DFS 4K 时钟门限 | `0x1633C8` / `0x171EF4` | `cmp w9, #0xF00 (3840)` → `#0xD80 (3456)`，确保 `3456×2304@60p/50p` 走 4K 硬件编码器频率 |
 
 ---
 
-## 六、AI 辅助复现步骤与基线清单
+## 六、AI 辅助复现步骤
 
-本仓库不含任何索尼原厂二进制；开发者或 AI 助手可使用自己合法解包的 ILCE-7M4 官方 `6.02` 固件（或已叠加无裁切 4K 60P/50P 基线的镜像），配合 `Python 3.11+`、`pyelftools` 与 `Zig 0.14+` 按下列顺序复现：
+使用本地合法解包的 ILCE-7M4 官方 `6.02` 衍生基线文件，配合 `Python 3.11+`、`pyelftools` 与 `Zig 0.14+` 按下列顺序构建：
 
-1. **核对基线镜像与空洞**：依据 [`reference-layout.json`](../../native/open-gate/reference-layout.json) 确认本机提取的 `DmmCfg.bin`（`42976 B`）、`av-cam.bin`（RX 空洞 `0xCE8000..0xCF4000` 全零）、`cpapp-b.bin`（永驻 `.rodata` 空洞 `0x00BA33E0..0x00BA35F0` 与 RX 空洞 `0x0010A000..0x0010D000`）和 `libmpr.so`（`PHDR[15]` `0x642000` / `PHDR[16]` `0x650200`）。
-2. **一键构建 `DmmCfg.bin`、`av-cam.bin`、`cpapp-b.bin`**：
+1. **构建 `DmmCfg.bin`、`av-cam.bin`、`cpapp-b.bin`**：
    ```powershell
    python native/open-gate/build_og_cp_avcam.py `
      --input-dmm local/base/DmmCfg.bin `
@@ -110,22 +106,22 @@
      --out-dir   output/open-gate `
      --zig       zig
    ```
-   该脚本自动读取 `native/open-gate/designs/` 中的 9 份 JSON 表差分，编译 `og_cp_gates.S` / `og_cp_branch.c` / `og_av_branch.S`，更新 CP 3 处 CRC32，并强校验 CP `.data` 与复位栈零改动。
-3. **一键构建 `libmpr.so`**：
+2. **构建 `libmpr.so`**（含 17 钩子 + `M1..M8` `comb=8` + 默认 `M9` 卡速解除）：
    ```powershell
    python native/open-gate/build_og_mpr.py `
      --input-mpr  local/base/libmpr.so `
      --output-mpr output/open-gate/libmpr.so `
      --zig        zig
    ```
-4. **扩展 34 个通用语言库 `string_*.uxc`**：
+3. **扩展 34 个通用语言库 `string_*.uxc`（`0x0204E890..0x0204E899`）并合成 `XAVC HS HD` 图标**：
    ```powershell
    python native/open-gate/build_og_uxc.py `
      --input-dir  local/base/uxc-common `
      --output-dir output/open-gate/uxc-common
+
+   python native/open-gate/build_hs_hd_icon_uxc.py `
+     --input-dir  local/base/uxc-images `
+     --output-dir output/open-gate/uxc-images
    ```
-   （若输入尚未先叠加 [方法 08 自定义 LUT](../08-custom-lut/README.md) 的语言条目 `0x0204E85E..0x0204E88F`，可按需传 `--allow-any-start` 并在 AP 侧同步对应字符串 ID。）
-5. **编译与链接 AP 侧 `appFw.so`**：
-   - 将 [`native/open-gate/src/ap/`](../../native/open-gate/README.md) 中全部 24 个无依赖 C/H/S 源文件以 `aarch64-freestanding` 编译，按 [`reference-layout.json`](../../native/open-gate/reference-layout.json) 中列出的 `rx_segment`（`0x093A0000`）、`rw_segment`（`0x093D0000`）、`native_bindings`、8 处 `event_hooks`、2 处 `playback_guard_hooks`、3 处 `rec_start_guard_hooks`、2 处 `red_rec_frame_hooks`、2 处 `proxy_exclusion_rela_hooks` 及 `MID 34` 菜单表接入本地 `appFw.so`。
-6. **打包与离线审计**：
-   - 放回对应分区（`nflasha3:/av-cam.bin`、`nflasha8:/cpapp-b.bin` & `DmmCfg.bin`、`nflasha15:/lib/{appFw.so,libmpr.so}` 与 `/share/app/string_*.uxc`），结合 [自定义更新签名](../01-custom-signing/README.md) 与 [SD 更新救砖](../00-sd-recovery/README.md) 完成打包与全量帧校验后再实机测试。
+4. **编译链接 AP 侧 `appFw.so`**：使用 [`native/open-gate/src/ap/`](../../native/open-gate/README.md) 全部 24 个无依赖源文件，按 [`reference-layout.json`](../../native/open-gate/reference-layout.json) 中列出的 `rx_segment` / `rw_segment`、全部钩子、`.rela.dyn` 挂接与 21 行 `MID 34` 菜单表接入本地 `appFw.so`；按需叠加[方法 13 弹窗去除](../13-suppress-ntsc-pal-popup/README.md)。
+5. **打包与校验**：将上述产物放回对应分区后，按 [自定义更新签名](../01-custom-signing/README.md) 完成打包与 12 项深度校验后再实机测试。

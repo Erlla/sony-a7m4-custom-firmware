@@ -17,6 +17,8 @@
 
 #define OG_RECORD_MAGIC  0x3154474fu /* 'OGT1' little-endian */
 #define OG_RECORD_SCHEMA 1u
+#define OG_MR_MAGIC      0x31524d4fu /* 'OMR1' little-endian */
+#define OG_MR_SCHEMA     1u
 #define OG_EVENT_FW_SYNC 49u
 
 typedef struct {
@@ -25,6 +27,13 @@ typedef struct {
     uint32_t mode;
     uint32_t check;
 } og_record_file;
+
+typedef struct {
+    uint32_t magic;
+    uint32_t schema;
+    og_mr_entry slot[OG_MR_SLOTS];
+    uint32_t check;
+} og_mr_file;
 
 typedef int32_t (*og_mpr_api_fn)(uint32_t op, uintptr_t a1, uintptr_t a2, uintptr_t a3);
 
@@ -35,11 +44,40 @@ extern uintptr_t previous_cp_movie_format(uintptr_t destination, const void *inp
 
 static const char record_path[] = OG_SETTING_DIR "/open_gate.dat";
 static const char temporary_path[] = OG_SETTING_DIR "/open_gate.tmp";
+static const char mr_slots_path[] = OG_SETTING_DIR "/og_mr_slots.dat";
+static const char mr_slots_tmp_path[] = OG_SETTING_DIR "/og_mr_slots.tmp";
 static const char directory_path[] = OG_SETTING_DIR;
 
 static og_mpr_api_fn cached_mpr_api;
 static uint32_t og_mpr_seq;
 static uint32_t og_cp_seq;
+static uint32_t og_mr_io_lock;
+
+static uint32_t og_mr_checksum(const og_mr_entry slots[OG_MR_SLOTS])
+{
+    uint32_t h = OG_MR_MAGIC ^ 0x9e3779b9u;
+    for (unsigned i = 0u; i < OG_MR_SLOTS; i++) {
+        uint32_t w = (uint32_t)slots[i].og_mode |
+                     ((uint32_t)slots[i].ff_mode << 8) |
+                     ((uint32_t)slots[i].valid << 16) |
+                     ((uint32_t)slots[i].rsv << 24);
+        h = (h * 33u) ^ (w + (i << 24));
+    }
+    return ~h;
+}
+
+static void og_mr_sanitize(og_mr_table *t)
+{
+    for (unsigned i = 0u; i < OG_MR_SLOTS; i++) {
+        if (t->slot[i].og_mode >= OG_MODE_COUNT || t->slot[i].ff_mode > OG_MR_FF_HS4K ||
+            (t->slot[i].og_mode != (uint8_t)OG_OFF && t->slot[i].ff_mode != OG_MR_FF_NONE)) {
+            t->slot[i].og_mode = (uint8_t)OG_OFF;
+            t->slot[i].ff_mode = OG_MR_FF_NONE;
+            t->slot[i].valid = 0u;
+        }
+        t->slot[i].rsv = 0u;
+    }
+}
 
 og_mode og_record_load(void)
 {
@@ -72,6 +110,70 @@ og_status og_record_save(og_mode mode)
     synced = og_fsync(fd);
     closed = og_close(fd);
     return (synced || closed) ? OG_NOT_SAVED : OG_OK;
+}
+
+void og_mr_table_load(og_mr_table *out)
+{
+    if (!out) return;
+    for (unsigned i = 0u; i < OG_MR_SLOTS; i++) {
+        out->slot[i].og_mode = (uint8_t)OG_OFF;
+        out->slot[i].ff_mode = OG_MR_FF_NONE;
+        out->slot[i].valid = 0u;
+        out->slot[i].rsv = 0u;
+    }
+    og_mr_file f;
+    uint8_t extra;
+    long fd = og_openat(mr_slots_path, OG_O_RDONLY | OG_O_CLOEXEC, 0);
+    if (fd >= 0) {
+        long n = og_read(fd, &f, sizeof f);
+        long more = og_read(fd, &extra, 1);
+        long closed = og_close(fd);
+        if (n == (long)sizeof f && more == 0 && closed == 0 &&
+            f.magic == OG_MR_MAGIC && f.schema == OG_MR_SCHEMA &&
+            f.check == og_mr_checksum(f.slot)) {
+            for (unsigned i = 0u; i < OG_MR_SLOTS; i++)
+                out->slot[i] = f.slot[i];
+            og_mr_sanitize(out);
+            return;
+        }
+    }
+    /* First-boot migration from legacy single-slot /setting/open_gate.dat into slot[0] (Normal Movie M).
+     * Leave valid=0 so an existing 7.17 4K60 FF uc4k60.intent is preserved until first explicit save/sync. */
+    out->slot[0].og_mode = (uint8_t)og_record_load();
+    og_mr_sanitize(out);
+}
+
+og_status og_mr_table_save(const og_mr_table *table)
+{
+    if (!table) return OG_NOT_SAVED;
+    og_mr_table clean = *table;
+    og_mr_sanitize(&clean);
+    og_mr_file f;
+    f.magic = OG_MR_MAGIC;
+    f.schema = OG_MR_SCHEMA;
+    for (unsigned i = 0u; i < OG_MR_SLOTS; i++)
+        f.slot[i] = clean.slot[i];
+    f.check = og_mr_checksum(f.slot);
+
+    while (__atomic_exchange_n(&og_mr_io_lock, 1u, __ATOMIC_ACQUIRE)) {}
+    og_status res = OG_NOT_SAVED;
+    long fd = og_openat(mr_slots_tmp_path, OG_O_WRONLY | OG_O_CREAT | OG_O_TRUNC | OG_O_CLOEXEC, 0600);
+    if (fd >= 0) {
+        long n = og_write(fd, &f, sizeof f);
+        long synced = og_fsync(fd);
+        long closed = og_close(fd);
+        if (n == (long)sizeof f && !synced && !closed && !og_rename(mr_slots_tmp_path, mr_slots_path)) {
+            long dfd = og_openat(directory_path, OG_O_RDONLY | OG_O_CLOEXEC, 0);
+            if (dfd >= 0) {
+                synced = og_fsync(dfd);
+                closed = og_close(dfd);
+                if (!synced && !closed)
+                    res = OG_OK;
+            }
+        }
+    }
+    __atomic_store_n(&og_mr_io_lock, 0u, __ATOMIC_RELEASE);
+    return res;
 }
 
 static og_mpr_api_fn resolve_mpr_api(void)

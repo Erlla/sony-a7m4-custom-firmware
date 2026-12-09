@@ -93,4 +93,5 @@ All 7 profiles across NTSC 60P and PAL 50P are supported:
 **Validation status**:
 - `R358 (6.93)` passed on-camera verification for NTSC 60P & PAL 50P H.264/HEVC recording, direct `S-FF ↔ HS-FF` switching, Active EIS FOV parity, zero crop-flash on Playback exit/MR switch, and clean LCD edges.
 - `7.00` passed on-camera confirmation for real 720p/1080p Proxy recording in both PAL 50P and NTSC 60P full-frame modes.
-- `7.02` closed the post-OpenGate `HS-FF → S-FF` `NR_BEFORE_MISMATCH` revert race via dual-ASLR offline verification; final on-camera confirmation for the unified `7.02–7.03` build remains pending.
+- `7.18–7.28` (unified main) passed on-camera verification for independent Movie `MR1/2/3` slot save & active recall, NTSC/PAL 60p/50p FPS lock, authoritative `exposure_mode` S&Q/Timelapse guarding (greying out `5638`/`5639` in S&Q/Timelapse), and compatibility with [Method 14: Media Speed-Check Bypass](../14-bypass-media-speed-check/README.en.md) and [Method 15: 3.5K Oversampled 1080P](../15-oversampled-35k-1080p/README.en.md).
+- `7.29` (fixing post-USB/playback menu graying under `system_mode == 4`) passed dual-ASLR offline verification and awaits final on-camera re-test.

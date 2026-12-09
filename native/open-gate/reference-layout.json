@@ -1,7 +1,7 @@
 {
-  "schema": 1,
-  "feature": "open-gate-pure-firmware-branch",
-  "target": "Sony ILCE-7M4 (A7 IV) 6.02-derived unified layout",
+  "schema": 2,
+  "feature": "open-gate-and-35k-pure-firmware-branch",
+  "target": "Sony ILCE-7M4 (A7 IV) 6.02-derived unified layout (aligned to main 7.29)",
   "pure_firmware_branch": true,
   "runtime_injection_eliminated": true,
   "ap": {
@@ -9,12 +9,23 @@
     "rw_segment": {"va": "0x093d0000", "file_offset": "0x05fb0000", "max_bytes": "0x40000"},
     "menu": {
       "mid": 34,
-      "rows": 17,
+      "rows": 21,
+      "alias_ff_s4k": 5638,
+      "alias_ff_hs4k": 5639,
       "alias_4k_32": 5641,
       "alias_57k_32": 5642,
+      "alias_35k_hs_og": 5643,
+      "alias_35k_s_og": 5644,
+      "alias_35k_s_hd": 5645,
+      "alias_35k_hs_hd": 5646,
       "uxc_title_base": "0x0204e890",
       "uxc_4k_label_id": "0x0204e894",
-      "uxc_57k_label_id": "0x0204e895"
+      "uxc_57k_label_id": "0x0204e895",
+      "uxc_35k_hs_og_label_id": "0x0204e896",
+      "uxc_35k_s_og_label_id": "0x0204e897",
+      "uxc_35k_s_hd_label_id": "0x0204e898",
+      "uxc_35k_hs_hd_label_id": "0x0204e899",
+      "mr_slots_persistence": "/setting/og_mr_slots.dat"
     },
     "event_hooks": {
       "0x3609c70": {"entry": "port_mpr_init", "chain_target": "0x1714f10"},
@@ -32,15 +43,41 @@
     },
     "playback_guard_hooks": {
       "0x3610be0": {"entry": "port_mpr_pb_start", "chain_target": "0x1716ad0"},
-      "0x362480c": {"entry": "port_mpr_pb_start", "chain_target": "0x1716ad0"}
+      "0x362480c": {"entry": "port_mpr_pb_start", "chain_target": "0x1716ad0"},
+      "0x34bfba8": {"entry": "port_convert_codec_type_str", "chain_target": "0x2e8d094"},
+      "0x360556c": {"entry": "og_hevc_hd_fmt_556c", "purpose": "HEVC 1080p playback classification -> 5"},
+      "0x3605618": {"entry": "og_hevc_hd_fmt_5618", "purpose": "HEVC 1080p playback classification -> 5"},
+      "0x360cc88": {"entry": "og_hevc_hd_fmt_cc88", "purpose": "sidb_GetMoviePlayInfo -> 5"},
+      "0x3612b34": {"entry": "og_hevc_hd_ui_fmt_54dc", "purpose": "Album UI XAVC HS HD icon -> 6 (0x020024dc)"},
+      "0x3613d74": {"entry": "og_hevc_hd_ui_fmt_54dc", "purpose": "Album UI XAVC HS HD icon -> 6 (0x020024dc)"},
+      "0x3614fb4": {"entry": "og_hevc_hd_ui_fmt_54dc", "purpose": "Album UI XAVC HS HD icon -> 6 (0x020024dc)"}
     },
-    "panel_vdf_hooks": {
-      "0x35c02f8": {"entry": "port_vdf_set_yuv_layout_ipc", "chain_target": "0x35b8ab4"}
+    "panel_vdf_and_media_hooks": {
+      "0x35c02f8": {"entry": "port_vdf_set_yuv_layout_ipc", "chain_target": "0x35b8ab4"},
+      "0x35990c4": {"entry": "port_vdf_set_yuv_mute", "chain_target": "0x35bfba8", "vdf_cmd": "0x014d"},
+      "0x26f992c": {"entry": "port_set_media_transfer_rate", "chain_target": "0x26f8f78"},
+      "0x264cb54": {"entry": "port_eval_movie_media_rate", "chain_target": "0x35a734c"}
+    },
+    "mr_and_35k_crop_hooks": {
+      "0x930b96c": {"entry": "port_35k_send_size", "purpose": "3.5K OG 60/50p full-frame size override"},
+      "0x930b990": {"entry": "port_35k_send_size", "purpose": "3.5K OG 60/50p full-frame size override"},
+      "0x930b9b4": {"entry": "port_35k_send_size", "purpose": "3.5K OG 60/50p full-frame size override"},
+      "0x350e09c": {"entry": "port_35k_crop_send", "purpose": "3.5K OG 60/50p APSC=OFF"},
+      "0x35ee7c8": {"entry": "port_35k_batch_apsc_encode", "purpose": "Batch APSC encode"},
+      "0x35a19f4": {"entry": "port_35k_set_setting_load", "purpose": "MR1/2/3 slot load (CMD 0x4057)"},
+      "0x35a19b4": {"entry": "port_og_set_setting_save", "chain_target": "0x35f3ee4", "purpose": "MR1/2/3 slot save (CMD 0x4058)"},
+      "0x35a1a74": {"entry": "port_og_mr_batch_pre", "chain_target": "0x35f3cac", "purpose": "SD MR batch pre-retire"},
+      "0x34818d4": {"entry": "port_og_mr_cp_pre", "chain_target": "0x34689b8", "purpose": "Body MR1/2/3 pre-sync + VDF mute"}
     },
     "rec_start_guard_hooks": {
       "0x24f1824": "port_rec_start_guard_43",
       "0x24f17f8": "port_rec_start_guard_44",
-      "0x24f17cc": "port_rec_start_guard_45"
+      "0x24f17cc": "port_rec_start_guard_45",
+      "0x271a6a8": "port_rec_start_entry",
+      "0x271a734": "port_rec_start_entry",
+      "0x271a81c": "port_rec_start_entry",
+      "0x271a914": "port_rec_start_entry",
+      "0x272eb4c": "port_rec_start_entry_alt"
     },
     "red_rec_frame_hooks": {
       "0x218e5d8": "port_update_rec_frame_lcd",
@@ -78,9 +115,13 @@
       "native_option_predicate": "0x1c9f054",
       "native_option_vis_predicate": "0x1c9f0c4",
       "native_file_format_leaf": "0x594df48",
+      "native_mr_slot_get": "0x28ea800",
+      "native_mr_sub_get": "0x28ea878",
       "native_format_get": "0x28f3ee0",
       "native_frame_get": "0x28f3f80",
       "native_hs_frame_get": "0x28f3f58",
+      "native_shd_frame_get": "0x28f3fa8",
+      "native_sihd_frame_get": "0x28f3ff8",
       "native_quality_get": "0x28f4160",
       "native_s4k25_quality_get": "0x28f4138",
       "native_ntsc_get": "0x290a420",
@@ -89,8 +130,11 @@
       "native_apsc_get": "0x28f5290",
       "native_apsc_disabled_get": "0x28fc254",
       "native_panel_sel_get": "0x290f850",
+      "native_exposure_mode": "0x2909cc8",
       "native_format_commit": "0x1cd2f18",
       "native_s4k_frame_set": "0x1ccb638",
+      "native_shd_frame_set": "0x1ccb5b4",
+      "native_sihd_frame_set": "0x1ccb4ac",
       "native_s4k24_quality_set": "0x1ccc31c",
       "native_s4k25_quality_set": "0x1ccc3a0",
       "native_model_lock": "0x1836e44",
@@ -102,6 +146,13 @@
       "previous_proxy_opt_on_disabled": "0x1c7b604",
       "previous_hs_fps_leaf_disabled": "0x1c8332c",
       "previous_s4k_fps_leaf_disabled": "0x1c83134",
+      "stock_set_media_transfer_rate_impl": "0x26f8f78",
+      "stock_eval_movie_media_rate": "0x35a734c",
+      "previous_set_setting_save": "0x35f3ee4",
+      "previous_mr_batch_send": "0x35f3cac",
+      "previous_mr_cp_format": "0x34689b8",
+      "previous_rec_start_entry": "0x2719eb0",
+      "previous_rec_start_entry_alt": "0x272e738",
       "previous_fn_grid_req": "0x21adb9c",
       "native_sidb_select": "0x1716bf0",
       "rp_record_api_slot": "0x9310008"
@@ -113,7 +164,9 @@
     "rw_segment_va": "0x650000",
     "og_mpr_state_va": "0x650200",
     "control_ops": {"set_mode": "0x4f01", "get_state": "0x4f02"},
-    "hooks_count": 12,
+    "hooks_count": 17,
+    "comb8_mask_patches": 8,
+    "media_rate_bypass_va": "0x00105b5c",
     "builder": "native/open-gate/build_og_mpr.py"
   },
   "cp": {
@@ -122,6 +175,7 @@
     "rx_cave": "0x0010a000..0x0010d000",
     "r320_boot_check_range": "0x0010a000..0x00110000",
     "permanent_rodata_gates": "0x00ba33e0..0x00ba35f0",
+    "permanent_rodata_gates2": "0x00ba6594..0x00ba66e8",
     "stock_data_protected_range": "0x00f32000..0x01046000",
     "xn_protected_range": "0x0011c000..0x0011e000",
     "rw_shadow_pool": {
@@ -129,6 +183,10 @@
       "sgc_r": "0x00114dc0",
       "s4_shadow": "0x00115980",
       "drec_cache": "0x00115be0",
+      "drec_lock": "0x00115bec",
+      "pending_24p": "0x00115bf0",
+      "drive_rec_5002_24p": "0x00115c00",
+      "lcdfill_shadow": "0x00115d60",
       "og_state": "0x00115f00",
       "lut_3d_grid_cache": "0x00115f20",
       "drive_rec_ntsc": "0x00115f40",
@@ -138,12 +196,21 @@
       "0x3d20b0": {"original": "09f3d1fa", "gate": "og_gate_lut_pre", "stock_target": "0x6db656"},
       "0x3d20ec": {"original": "09f3fdfa", "gate": "og_gate_lut_dedup", "stock_target": "0x6db6ea"}
     },
+    "clock_control_guard_hooks": {
+      "0x449274": {"original": "d2f130f3", "gate": "og_gate_clk_guard", "stock_target": "0xa1b8d8"},
+      "0x44e392": {"original": "e0f735fe", "gate": "og_gate_clk_ctl", "stock_target": "0x42f000"}
+    },
+    "stp_dynamic_slot15": {
+      "table_base": "0x0100c454",
+      "subtables": 7,
+      "modes": ["3456x2304 (2-stripe)", "3840x2560 (2-stripe)", "5760x3840 (4-stripe)"]
+    },
     "crc_patches": [
       {"va": "0xba5a14", "range": "0x120000..0x128000"},
       {"va": "0x11afdc", "range": "0x110020..0x111000"},
       {"va": "0xba5a10", "range": "0x118000..0x11e000"}
     ],
-    "hooks_count": 22,
+    "hooks_count": 37,
     "builder": "native/open-gate/build_og_cp_avcam.py"
   },
   "dmmcfg": {
@@ -159,9 +226,14 @@
     "rx_cave_file_offset": "0xce8000..0xcf4000",
     "og_hooks_count": 6,
     "ff_proxy_src0_hooks_count": 4,
-    "synthetic_descriptors": 58,
-    "hevc_profiles": 24,
-    "avc_profiles": 34,
+    "dfs_4k_threshold_patches": ["0x1633c8", "0x171ef4"],
+    "synthetic_descriptors": 93,
+    "hevc_profiles": 40,
+    "avc_profiles": 53,
     "builder": "native/open-gate/build_og_cp_avcam.py"
+  },
+  "uxc": {
+    "string_builder": "native/open-gate/build_og_uxc.py",
+    "hs_hd_icon_builder": "native/open-gate/build_hs_hd_icon_uxc.py"
   }
 }

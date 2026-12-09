@@ -1,4 +1,4 @@
-/* GPL-3.0. Unified OpenGate format policy supporting BOTH NTSC 24p AND PAL 25p. */
+/* GPL-3.0. Unified OpenGate (4K/5.7K 24/25p) + 0x5002 3.5K OG/HD (60/50/30/25/24p) format policy. */
 #include "movie_format.h"
 
 void og_movie_set_trace(og_movie_switch *state, void (*callback)(void *, const og_event *), void *user)
@@ -19,15 +19,19 @@ static void trace(og_movie_switch *state, unsigned event, uint64_t request,
     state->trace(state->trace_user, &value);
 }
 
-static const og_movie_profile profiles[] = {
-    { OG_4K_32, "XAVC S 4K 3:2 24/25P", 3840, 2560, 24000, 1001, 100000000 },
-    { OG_57K_32, "XAVC S 5.7K 3:2 24/25P", 5760, 3840, 24000, 1001, 300000000 }
+static const og_movie_profile profiles[OG_MODE_COUNT - 1u] = {
+    { OG_4K_32,     "XAVC S 4K 3:2 24/25P",   3840, 2560, 24000, 1001, 100000000 },
+    { OG_57K_32,    "XAVC S 5.7K 3:2 24/25P", 5760, 3840, 24000, 1001, 300000000 },
+    { OG_35K_HS_OG, "XAVC HS 3.5K OG",        3456, 2304, 60000, 1001, 200000000 },
+    { OG_35K_S_OG,  "XAVC S 3.5K OG",         3456, 2304, 60000, 1001, 200000000 },
+    { OG_35K_S_HD,  "XAVC S 3.5K HD",         1920, 1080, 60000, 1001,  50000000 },
+    { OG_35K_HS_HD, "XAVC HS 3.5K HD",        1920, 1080, 60000, 1001,  50000000 },
 };
 
 const og_movie_profile *og_movie_profile_for(og_mode mode)
 {
-    if (mode != OG_4K_32 && mode != OG_57K_32) return 0;
-    return &profiles[(unsigned)mode - 1];
+    if (mode < OG_4K_32 || mode >= OG_MODE_COUNT) return 0;
+    return &profiles[(unsigned)mode - 1u];
 }
 
 static int same_config(const og_movie_config *a, const og_movie_config *b)
@@ -39,12 +43,32 @@ static int same_config(const og_movie_config *a, const og_movie_config *b)
 
 static int matches_tv_carrier(const og_native_values *native, const og_movie_config *config, int ntsc)
 {
-    if (config->format != native->xavc_s_4k) return 0;
-    if (ntsc)
-        return config->frame_rate == native->frame_rate_24p &&
-               config->quality == native->quality_422_10_100m;
-    return config->frame_rate == native->frame_rate_25p &&
-           config->quality == native->quality_25p_422_10_140m;
+    if (og_mode_is_legacy_og(config->mode)) {
+        if (config->format != native->xavc_s_4k) return 0;
+        if (ntsc)
+            return config->frame_rate == native->frame_rate_24p &&
+                   config->quality == native->quality_422_10_100m;
+        return config->frame_rate == native->frame_rate_25p &&
+               config->quality == native->quality_25p_422_10_140m;
+    }
+    if (og_mode_is_35k_og(config->mode))
+        return config->format == native->xavc_s_4k && og_fps_matches_tv(config->frame_rate, ntsc);
+    if (og_mode_is_35k_hd(config->mode))
+        return config->format == 8u && og_fps_matches_tv(config->frame_rate, ntsc);
+    return 0;
+}
+
+static int readout_ok_for(og_mode mode, og_readout readout, int allow_forced)
+{
+    if (readout == OG_READOUT_FULL) return 1;
+    if ((allow_forced || og_mode_is_35k(mode)) && readout == OG_READOUT_FORCED_CROP) return 1;
+    return 0;
+}
+
+static int proxy_ok_for(og_mode mode, int proxy)
+{
+    if (og_mode_is_35k_hd(mode)) return 1;
+    return !proxy;
 }
 
 static int valid_target(const og_native_values *native, const og_movie_config *config)
@@ -62,7 +86,8 @@ static int ready_for(const og_native_values *native, const og_movie_config *conf
     if (!observed->ready || !observed->movie || observed->recording || observed->writer_busy ||
         !same_config(config, &observed->config)) return 0;
     return config->mode == OG_OFF ||
-           (!observed->proxy && observed->readout == OG_READOUT_FULL &&
+           (proxy_ok_for(config->mode, observed->proxy) &&
+            readout_ok_for(config->mode, observed->readout, 0) &&
             matches_tv_carrier(native, config, observed->ntsc));
 }
 
@@ -92,9 +117,17 @@ og_switch_result og_movie_target_for(const og_native_values *native, og_mode mod
         return OG_SWITCH_OK;
     }
     const og_movie_profile *profile = og_movie_profile_for(mode);
-    uint32_t fps = ntsc ? native->frame_rate_24p : native->frame_rate_25p;
-    uint32_t qual = ntsc ? native->quality_422_10_100m : native->quality_25p_422_10_140m;
-    *out = (og_movie_config){ mode, native->xavc_s_4k, fps, qual, profile->width, profile->height };
+    if (og_mode_is_legacy_og(mode)) {
+        uint32_t fps = ntsc ? native->frame_rate_24p : native->frame_rate_25p;
+        uint32_t qual = ntsc ? native->quality_422_10_100m : native->quality_25p_422_10_140m;
+        *out = (og_movie_config){ mode, native->xavc_s_4k, fps, qual, profile->width, profile->height };
+        return OG_SWITCH_OK;
+    }
+    uint32_t fmt = og_mode_is_35k_hd(mode) ? 8u : native->xavc_s_4k;
+    uint32_t fps = (ordinary && og_fps_matches_tv(ordinary->frame_rate, ntsc))
+                       ? ordinary->frame_rate
+                       : (ntsc ? 0u : 1u);
+    *out = (og_movie_config){ mode, fmt, fps, 0u, profile->width, profile->height };
     return OG_SWITCH_OK;
 }
 
@@ -139,8 +172,9 @@ og_switch_result og_movie_request(og_movie_switch *state, const og_movie_config 
     if (observed->context_id != state->context_id || !ready_for(&state->native, &state->active, observed))
         return OG_SWITCH_NOT_READY;
     if (target->mode != OG_OFF &&
-        (!matches_tv_carrier(&state->native, target, observed->ntsc) || observed->proxy ||
-         (observed->readout != OG_READOUT_FULL && observed->readout != OG_READOUT_FORCED_CROP)))
+        (!matches_tv_carrier(&state->native, target, observed->ntsc) ||
+         !proxy_ok_for(target->mode, observed->proxy) ||
+         !readout_ok_for(target->mode, observed->readout, 1)))
         return OG_SWITCH_UNSUPPORTED;
     if (same_config(&state->active, target)) {
         if (state->save_pending) {
@@ -192,7 +226,8 @@ og_switch_result og_movie_safe_point(og_movie_switch *state, uint64_t request_id
         return OG_SWITCH_NOT_READY;
     if (state->target.mode != OG_OFF &&
         (!matches_tv_carrier(&state->native, &state->target, observed->ntsc) ||
-         observed->proxy || observed->readout != OG_READOUT_FULL))
+         !proxy_ok_for(state->target.mode, observed->proxy) ||
+         !readout_ok_for(state->target.mode, observed->readout, 0)))
         return OG_SWITCH_UNSUPPORTED;
     if (state->cancelled && !state->recovering) return OG_SWITCH_CANCELLED;
     trace(state, OG_EVENT_SAFE_POINT, request_id, OG_SWITCH_OK, state->phase, 0);
@@ -260,8 +295,9 @@ og_switch_result og_movie_cancel(og_movie_switch *state, uint64_t request_id)
 int og_movie_frame_rate_allowed(const og_movie_switch *state, uint32_t frame_rate)
 {
     if (!state || state->phase != OG_SWITCH_IDLE) return 0;
-    return state->active.mode == OG_OFF ||
-           frame_rate == state->native.frame_rate_24p ||
+    if (state->active.mode == OG_OFF) return 1;
+    if (og_mode_is_35k(state->active.mode)) return frame_rate <= 4u;
+    return frame_rate == state->native.frame_rate_24p ||
            frame_rate == state->native.frame_rate_25p;
 }
 

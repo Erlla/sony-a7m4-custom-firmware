@@ -1,8 +1,10 @@
-"""Build pure firmware-branch OpenGate libmpr.so from locally supplied base libmpr.so.
+"""Build pure firmware-branch OpenGate + 3.5K OG/HD libmpr.so from locally supplied base libmpr.so.
 
 Compiles og_mpr_branch.S into PHDR[15] (va=0x642000), places zero-init og_mpr_state in
-PHDR[16] .bss tail (va=0x650200..0x650240), and installs 12 PC-relative single-instruction
-B hooks (H0..H11) while leaving all stock .rodata g_videoParamComb untouched.
+PHDR[16] .bss tail (va=0x650200..0x650240), installs 17 single-instruction B hooks (H0..H16),
+enables VideoParamComb==8 (HEVC FHD 4:2:2 10-bit LongGOP) across M1..M8 bitmasks, and
+optionally applies M9_MediaRateInhBypass (enabled by default; disable with --no-bypass-media-speed-check)
+while leaving all stock .rodata g_videoParamComb untouched.
 """
 from __future__ import annotations
 
@@ -38,28 +40,64 @@ BINDINGS = {
     "mp4size_avc_ret": 0x222B74,
     "mp4size_hevc_ret": 0x222BE4,
     "stsd_valid": 0x2241C8,
-    "stsd_cmp_ret": 0x224134,
+    "stsd_cmp_ret": 0x22415C,
     "prof_avc_ret": 0x22572C,
     "prof_hevc2_ret": 0x225B68,
     "prof_hevc1_ret": 0x225BAC,
     "prof_pas_valid": 0x225D94,
-    "prof_pas_cmp_ret": 0x225D50,
+    "prof_pas_cmp_ret": 0x225D70,
+    "pb_2048_cont": 0x10CD6C,
+    "pb_4k_fps_switch": 0x10CE5C,
+    "pb_unknown_ret0": 0x10CD14,
+    "comb8_res_ret": 0xD22B8,
+    "mpf_hevc_tbl": 0x2D6670,
+    "mpf_pql_loop": 0x119868,
+    "vct_enum_ret": 0x250520,
+    "vct_enum_stock": 0x250548,
+    "vct_str_ctor": 0x245568,
+    "vct_str_ret": 0x2467CC,
+    "vct_str_stock": 0x2466EC,
 }
 
 HOOKS = [
-    ("H0_api_gate",     0x512CD0, "og_mpr_api_gate",          bytes.fromhex("9ab90414")),
-    ("H1_enc_open_1",   0x0D2B74, "og_mpr_hook_enc_open_1",   bytes.fromhex("600b4079")),
-    ("H2_enc_open_2",   0x0D2E54, "og_mpr_hook_enc_open_2",   bytes.fromhex("600b4079")),
-    ("H3_clip_info",    0x0D6874, "og_mpr_hook_clip_info",    bytes.fromhex("010c4079")),
-    ("H4_elst",         0x11F4E0, "og_mpr_hook_elst",         bytes.fromhex("2090801a")),
-    ("H5_mp4size_avc",  0x222B90, "og_mpr_hook_mp4size_avc",  bytes.fromhex("060e8152")),
-    ("H6_mp4size_hevc", 0x222BDC, "og_mpr_hook_mp4size_hevc", bytes.fromhex("060e8152")),
-    ("H7_stsd_width",   0x224174, "og_mpr_hook_stsd_width",   bytes.fromhex("01c08352")),
-    ("H8_prof_avc",     0x225728, "og_mpr_hook_prof_avc",     bytes.fromhex("23544079")),
-    ("H9_prof_hevc2",   0x225B64, "og_mpr_hook_prof_hevc2",   bytes.fromhex("20544079")),
-    ("H10_prof_hevc1",  0x225BA8, "og_mpr_hook_prof_hevc1",   bytes.fromhex("20544079")),
-    ("H11_prof_pas",    0x225D88, "og_mpr_hook_prof_pas",     bytes.fromhex("00c08352")),
+    ("H0_api_gate",      0x512CD0, "og_mpr_api_gate",          bytes.fromhex("9ab90414")),
+    ("H1_enc_open_1",    0x0D2B74, "og_mpr_hook_enc_open_1",   bytes.fromhex("600b4079")),
+    ("H2_enc_open_2",    0x0D2E54, "og_mpr_hook_enc_open_2",   bytes.fromhex("600b4079")),
+    ("H3_clip_info",     0x0D6874, "og_mpr_hook_clip_info",    bytes.fromhex("010c4079")),
+    ("H4_elst",          0x11F4E0, "og_mpr_hook_elst",         bytes.fromhex("2090801a")),
+    ("H5_mp4size_avc",   0x222B90, "og_mpr_hook_mp4size_avc",  bytes.fromhex("060e8152")),
+    ("H6_mp4size_hevc",  0x222BDC, "og_mpr_hook_mp4size_hevc", bytes.fromhex("060e8152")),
+    ("H7_stsd_width",    0x224158, "og_mpr_hook_stsd_width",   bytes.fromhex("1f003c71")),
+    ("H8_prof_avc",      0x225728, "og_mpr_hook_prof_avc",     bytes.fromhex("23544079")),
+    ("H9_prof_hevc2",    0x225B64, "og_mpr_hook_prof_hevc2",   bytes.fromhex("20544079")),
+    ("H10_prof_hevc1",   0x225BA8, "og_mpr_hook_prof_hevc1",   bytes.fromhex("20544079")),
+    ("H11_prof_pas",     0x225D6C, "og_mpr_hook_prof_pas",     bytes.fromhex("3f003c71")),
+    ("H12_pb_3504",      0x10CD68, "og_mpr_hook_pb_3504",      bytes.fromhex("61fdff54")),
+    ("H13_comb8_res",    0x0D22B4, "og_mpr_hook_comb8_res",    bytes.fromhex("13487338")),
+    ("H14_mpf_pql_hevc", 0x11985C, "og_mpr_hook_mpf_pql_hevc", bytes.fromhex("e00d00b0")),
+    ("H15_vct_enum",     0x250544, "og_mpr_hook_vct_enum",     bytes.fromhex("607a4079")),
+    ("H16_vct_str",      0x2466E8, "og_mpr_hook_vct_str",      bytes.fromhex("017d00a9")),
 ]
+
+# Enable VideoParamComb==8 (HEVC FHD 4:2:2 10-bit LongGOP, bit 8 = 0x0100) in all 8 bitmask getters
+COMB8_MASK_PATCHES = [
+    ("M1_GetVideoCodec",    0x0D213C, bytes.fromhex("021e84d2"), bytes.fromhex("023e84d2"), "HEVC mask 0x20f0 -> 0x21f0 (+comb 8)"),
+    ("M2_GetGopStructure",  0x0D21EC, bytes.fromhex("e21f85d2"), bytes.fromhex("e23f85d2"), "LongGOP mask 0x28ff -> 0x29ff (+comb 8)"),
+    ("M3_GetVideoAspect",   0x0D2360, bytes.fromhex("e0df85d2"), bytes.fromhex("e0ff85d2"), "16:9 mask 0x2eff -> 0x2fff (+comb 8)"),
+    ("M4_GetColorFormat",   0x0D2424, bytes.fromhex("80d186d2"), bytes.fromhex("80f186d2"), "4:2:2 mask 0x368c -> 0x378c (+comb 8)"),
+    ("M5_GetVideoBitDepth", 0x0D24E8, bytes.fromhex("80df86d2"), bytes.fromhex("80ff86d2"), "10-bit mask 0x36fc -> 0x37fc (+comb 8)"),
+    ("M6_GetChromaFormat",  0x0D27EC, bytes.fromhex("81d186d2"), bytes.fromhex("81f186d2"), "4:2:2 mask 0x368c -> 0x378c (+comb 8)"),
+    ("M7_GetVideoBitLen",   0x0D28B8, bytes.fromhex("80df86d2"), bytes.fromhex("80ff86d2"), "10-bit mask 0x36fc -> 0x37fc (+comb 8)"),
+    ("M8_NrtHevcHighTier",  0x117FC8, bytes.fromhex("021684d2"), bytes.fromhex("023684d2"), "NRT HEVC High Tier mask 0x20b0 -> 0x21b0 (+comb 8 4:2:2 HT)"),
+]
+
+MEDIA_RATE_BYPASS_PATCH = (
+    "M9_MediaRateInhBypass",
+    0x105B5C,
+    bytes.fromhex("bf160071"),
+    bytes.fromhex("13000014"),
+    "RateCheck::GetMediaTransferRateInh: cmp w21,#5 -> b #0x105ba8 (all formats card speed OK)",
+)
 
 
 def sha(data: bytes) -> str:
@@ -79,7 +117,7 @@ def v2o(elf: ELFFile, va: int, size: int = 4) -> int:
     raise KeyError(f"VA {va:#x} not in any PT_LOAD file range")
 
 
-def build_mpr(input_mpr: Path, output_mpr: Path, zig: str) -> dict:
+def build_mpr(input_mpr: Path, output_mpr: Path, zig: str, *, bypass_media_speed_check: bool = True) -> dict:
     raw = input_mpr.read_bytes()
     elf = ELFFile(io.BytesIO(raw))
 
@@ -148,6 +186,19 @@ def build_mpr(input_mpr: Path, output_mpr: Path, zig: str) -> dict:
         out[at:at + 4] = ins
         hook_rows.append({"name": name, "va": hex(pc), "target": sym, "target_va": hex(sy[sym]), "bytes": ins.hex()})
 
+    inline_patches = list(COMB8_MASK_PATCHES)
+    if bypass_media_speed_check:
+        inline_patches.append(MEDIA_RATE_BYPASS_PATCH)
+    mask_rows = []
+    for name, pc, expected, replacement, reason in inline_patches:
+        at = v2o(elf, pc)
+        actual = raw[at:at + 4]
+        assert actual == expected, (name, hex(pc), actual.hex(), expected.hex())
+        out[at:at + 4] = replacement
+        mask_rows.append({"name": name, "va": hex(pc), "original": expected.hex(), "new": replacement.hex(), "reason": reason})
+
+    assert out[0x2D32B8:0x2D3408] == raw[0x2D32B8:0x2D3408], ".rodata g_videoParamComb modified"
+
     output_mpr.parent.mkdir(parents=True, exist_ok=True)
     output_mpr.write_bytes(out)
     return {
@@ -155,20 +206,36 @@ def build_mpr(input_mpr: Path, output_mpr: Path, zig: str) -> dict:
         "output_sha256": sha(bytes(out)),
         "code_bytes": len(code),
         "hooks": hook_rows,
+        "inline_patches": mask_rows,
     }
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Build pure firmware-branch OpenGate libmpr.so.")
+    parser = argparse.ArgumentParser(description="Build pure firmware-branch OpenGate + 3.5K OG/HD libmpr.so.")
     parser.add_argument("--input-mpr", required=True, type=Path, help="Input base libmpr.so (with R357 PHDR[15]/[16])")
     parser.add_argument("--output-mpr", required=True, type=Path, help="Output libmpr.so")
     parser.add_argument("--zig", default=shutil.which("zig") or "zig", help="Path to zig executable")
+    parser.add_argument(
+        "--no-bypass-media-speed-check",
+        action="store_true",
+        help="Skip M9_MediaRateInhBypass (keep stock SD/CFexpress card speed checks)",
+    )
     parser.add_argument("--report", type=Path, help="Optional JSON report path")
     args = parser.parse_args(argv)
-    report = build_mpr(args.input_mpr, args.output_mpr, args.zig)
+    report = build_mpr(
+        args.input_mpr,
+        args.output_mpr,
+        args.zig,
+        bypass_media_speed_check=not args.no_bypass_media_speed_check,
+    )
     if args.report:
-        args.report.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", "utf-8")
-    print(json.dumps({"output_sha256": report["output_sha256"], "code_bytes": report["code_bytes"]}, indent=2))
+        args.report.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps({
+        "output_sha256": report["output_sha256"],
+        "code_bytes": report["code_bytes"],
+        "hooks": len(report["hooks"]),
+        "inline_patches": len(report["inline_patches"]),
+    }, indent=2))
     return 0
 
 

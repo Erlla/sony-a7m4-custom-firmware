@@ -36,8 +36,16 @@ og_av_a3_clip_hook:
 .La3_chk57:
     mov     w10, #5760
     cmp     w11, w10
-    b.ne    .La3_miss
+    b.ne    .La3_chk35
     cmp     w12, #3840
+    b.eq    .La3_hit
+    b       .La3_miss
+.La3_chk35:
+    mov     w10, #3456
+    cmp     w11, w10
+    b.ne    .La3_miss
+    mov     w10, #2304
+    cmp     w12, w10
     b.ne    .La3_miss
 .La3_hit:
     mov     w0, #16
@@ -69,10 +77,19 @@ og_av_a0_load_w22:
 .La0_w22_chk57:
     mov     w10, #5760
     cmp     w8, w10
-    b.ne    .La0_w22_stock
+    b.ne    .La0_w22_chk35
     cmp     w9, #3840
     b.ne    .La0_w22_stock
     mov     w22, #0x477
+    b       av_a0_ret_after_w22
+.La0_w22_chk35:
+    mov     w10, #3456
+    cmp     w8, w10
+    b.ne    .La0_w22_stock
+    mov     w10, #2304
+    cmp     w9, w10
+    b.ne    .La0_w22_stock
+    mov     w22, #0x486
     b       av_a0_ret_after_w22
 .La0_w22_stock:
     mov     w8, w26
@@ -106,11 +123,21 @@ og_av_a0_load_x23:
 .La0_x23_chk57:
     mov     w10, #5760
     cmp     w8, w10
-    b.ne    .La0_x23_stock
+    b.ne    .La0_x23_chk35
     cmp     w9, #3840
     b.ne    .La0_x23_stock
     adrp    x23, og_av_a0_57k_tbl
     add     x23, x23, :lo12:og_av_a0_57k_tbl
+    b       av_a0_ret_after_x23
+.La0_x23_chk35:
+    mov     w10, #3456
+    cmp     w8, w10
+    b.ne    .La0_x23_stock
+    mov     w10, #2304
+    cmp     w9, w10
+    b.ne    .La0_x23_stock
+    adrp    x23, og_av_a0_4k_tbl
+    add     x23, x23, :lo12:og_av_a0_4k_tbl
     b       av_a0_ret_after_x23
 .La0_x23_stock:
     adrp    x23, av_a0_stock_tbl
@@ -198,7 +225,7 @@ og_av_a1_desc_miss:
     b       av_a1_desc_epilogue
 .La1_next:
     add     x0, x0, #1
-    cmp     x0, #58
+    cmp     x0, #93
     b.lo    .La1_loop
     mov     w0, #-1
     b       av_a1_desc_epilogue
@@ -206,13 +233,13 @@ og_av_a1_desc_miss:
 /* =========================================================================
  * Hook 4: A1-desc getter tail (0xcd5cc4, inside R236 getter 0xcd5ca4)
  * R236 already handled 0x2b1..0x2b4 before reaching 0xcd5cc4.
- *   - 0x2b5 <= w0 < 0x2b5 + 58: return &og_av_descs[w0 - 0x2b5]
+ *   - 0x2b5 <= w0 < 0x2b5 + 93: return &og_av_descs[w0 - 0x2b5]
  *   - All else: stock 0xffffffc00138393c + (u64)w0 * 0x90
  * ========================================================================= */
     .global og_av_a1_desc_get
 og_av_a1_desc_get:
     sub     w8, w0, #0x2b5
-    cmp     w8, #58
+    cmp     w8, #93
     b.hs    .La1_get_stock
     mov     w9, #0x90
     adrp    x10, og_av_descs
@@ -247,7 +274,7 @@ og_av_a2_profile_hook:
 .La2_avc:
     adrp    x11, og_av_avc_profiles
     add     x11, x11, :lo12:og_av_avc_profiles
-    mov     w12, #34
+    mov     w12, #53
 .La2_avc_loop:
     ldr     w15, [x11, #0x20]
     cmp     w15, w19
@@ -264,7 +291,7 @@ og_av_a2_profile_hook:
 .La2_hevc:
     adrp    x11, og_av_hevc_profiles
     add     x11, x11, :lo12:og_av_hevc_profiles
-    mov     w12, #24
+    mov     w12, #40
 .La2_hevc_loop:
     ldr     w15, [x11, #0x20]
     cmp     w15, w19

@@ -1,4 +1,4 @@
-"""Extend 34 common string_*.uxc language banks with OpenGate 3:2 menu strings (0x0204E890..0x0204E895).
+"""Extend 34 common string_*.uxc language banks with OpenGate & 3.5K OG/HD menu strings (0x0204E890..0x0204E899).
 
 Works on locally supplied common UXC banks (that already contain the 50 LUT UI language entries
 ending at 0x0204E88F, i.e. 2192 entries). Preserves all existing records byte-identically.
@@ -18,6 +18,10 @@ TRANSLATIONS = [
     ("5.7K 3:2", "5.7K 3:2", "5.7K 3:2"),
     ("XAVC S 4K 3:2 24/25P", "XAVC S 4K 3:2 24/25P", "XAVC S 4K 3:2 24/25P"),
     ("XAVC S 5.7K 3:2 24/25P", "XAVC S 5.7K 3:2 24/25P", "XAVC S 5.7K 3:2 24/25P"),
+    ("XAVC HS 3.5K OG", "XAVC HS 3.5K OG", "XAVC HS 3.5K OG"),
+    ("XAVC S 3.5K OG", "XAVC S 3.5K OG", "XAVC S 3.5K OG"),
+    ("XAVC S 3.5K HD", "XAVC S 3.5K HD", "XAVC S 3.5K HD"),
+    ("XAVC HS 3.5K HD", "XAVC HS 3.5K HD", "XAVC HS 3.5K HD"),
 ]
 EXPECTED_START_RID = 0x0204E890
 
@@ -82,13 +86,24 @@ def extend_shared_uxc(raw: bytes, filename: str, *, allow_any_start: bool = Fals
     after = parse_uxc(result)
     if any(after.get(k) != v for k, v in before.items()):
         raise ValueError(f"{filename}: existing UXC strings altered")
-    if after[rid + 4] != "XAVC S 4K 3:2 24/25P" or after[rid + 5] != "XAVC S 5.7K 3:2 24/25P":
-        raise ValueError(f"{filename}: appended OpenGate strings mismatch")
+    expected_tail = {
+        4: "XAVC S 4K 3:2 24/25P",
+        5: "XAVC S 5.7K 3:2 24/25P",
+        6: "XAVC HS 3.5K OG",
+        7: "XAVC S 3.5K OG",
+        8: "XAVC S 3.5K HD",
+        9: "XAVC HS 3.5K HD",
+    }
+    for off, label in expected_tail.items():
+        if after.get(rid + off) != label:
+            raise ValueError(f"{filename}: appended OpenGate/3.5K string mismatch at +{off}")
     return rid, result
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Append OpenGate 3:2 strings (0x0204E890..0x0204E895) to 34 common UXC banks.")
+    parser = argparse.ArgumentParser(
+        description="Append OpenGate & 3.5K OG/HD strings (0x0204E890..0x0204E899) to 34 common UXC banks."
+    )
     parser.add_argument("--input-dir", required=True, type=Path, help="Directory with common string_<lang>.uxc banks")
     parser.add_argument("--output-dir", required=True, type=Path, help="Output directory")
     parser.add_argument("--allow-any-start", action="store_true", help="Allow starting ID other than 0x0204E890")
@@ -112,7 +127,7 @@ def main(argv: list[str] | None = None) -> int:
         })
     if args.report:
         args.report.write_text(json.dumps({"count": len(rows), "files": rows}, ensure_ascii=False, indent=2) + "\n", "utf-8")
-    print(f"Extended {len(rows)} common UXC bank(s) with OpenGate labels into {args.output_dir}")
+    print(f"Extended {len(rows)} common UXC bank(s) with OpenGate + 3.5K labels into {args.output_dir}")
     return 0
 
 

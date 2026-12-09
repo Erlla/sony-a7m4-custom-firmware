@@ -1,30 +1,36 @@
-# Method 11: OpenGate (3:2 Full-Sensor Video: 4K / 5.7K, NTSC 24p & PAL 25p)
+# Method 11: OpenGate (3:2 Full-Sensor Video: 4K / 5.7K / 3.5K 60P, NTSC & PAL)
 
 [中文](README.md) · [Implementation & Four-Core Architecture](IMPLEMENTATION.md) · [Native Source](../../native/open-gate/README.md) · [Modification methods](../../README.en.md#2-modification-methods)
 
-Adds two native **3:2 OpenGate** recording modes directly to the Sony ILCE-7M4 (A7 IV) Movie File Format menu (`MID 34`), using the full 3:2 sensor height without runtime memory injection and coexisting cleanly with stock 16:9 modes and [Uncropped Full-Frame 4K 60P/50P](../12-uncropped-4k60-ff/README.en.md):
+Adds **four native 3:2 OpenGate** recording modes directly to the Sony ILCE-7M4 (A7 IV) Movie File Format menu (`MID 34`), using the full 3:2 sensor height with a pure four-core firmware-branch architecture, independent Movie `MR1 / MR2 / MR3` slot recall, and seamless direct switching alongside stock 16:9 modes, [Uncropped Full-Frame 4K 60P/50P](../12-uncropped-4k60-ff/README.en.md), and [3.5K Oversampled Full-Frame 1080P](../15-oversampled-35k-1080p/README.en.md):
 
-| Menu Entry | Output Resolution (3:2) | TV System / Frame Rate | Codec Pipeline | In-Camera Playback |
-|---|---|---|---|---|
-| `XAVC S 4K 3:2 24/25P` | `3840 × 2560` | NTSC `24p` / PAL `25p` | XAVC S (H.264, e.g. 100M/140M 4:2:2 10-bit) | Supported |
-| `XAVC S 5.7K 3:2 24/25P` | `5760 × 3840` | NTSC `24p` / PAL `25p` | XAVC S / HEVC-ready (`M=1`, `elst=0`) | Guarded in-camera to prevent HW decoder deadlock; play/edit on PC |
+| Menu Entry | Output Resolution (3:2) | Sensor Readout | TV System / Frame Rate | Codec Pipeline | In-Camera Playback |
+|---|---|---|---|---|---|
+| `XAVC S 4K 3:2 24/25P` | `3840 × 2560` | Full-frame `0x08C0` / `0x0880` | NTSC `24p` / PAL `25p` (locked) | XAVC S (H.264, e.g. 100M/140M 4:2:2 10-bit) | Supported |
+| `XAVC S 5.7K 3:2 24/25P` | `5760 × 3840` | Full-frame `0x08C0` / `0x0880` | NTSC `24p` / PAL `25p` (locked) | XAVC S / HEVC-ready (`M=1`, `elst=0`) | Guarded in-camera to prevent HW decoder deadlock; play/edit on PC |
+| `XAVC HS 3.5K OG` | `3456 × 2304` | Full-frame 2×2 binned `0x5002` (`3504×2336`) | NTSC `60/30/24p` & PAL `50/25p` | XAVC HS (H.265 10-bit, 4:2:0 / 4:2:2) | **Supported** |
+| `XAVC S 3.5K OG` | `3456 × 2304` | Full-frame 2×2 binned `0x5002` (`3504×2336`) | NTSC `60/30/24p` & PAL `50/25p` | XAVC S (H.264 8-bit 4:2:0 / 10-bit 4:2:2) | **Supported** |
+
+> `3.5K OG` outputs exact `3456 × 2304` (3:2, 128-px aligned on both axes to satisfy BIONZ XR `tcalc_isp` `yccomp=2` `unit=32` and 2-stripe TDL/STP alignment; clean `1.014×` downscale from `3504×2336` with zero cropping, letterboxing, or vertical stretch).
+
+---
 
 ## Video Pipeline & Cross-Core Control Flow
-
-OpenGate uses a **four-core pure firmware-branch architecture** across `appFw.so`, `libmpr.so`, `cpapp-b.bin` (+ `DmmCfg.bin`), and `av-cam.bin`, with zero `/dev/mem` or runtime code patching and zero mutations to stock ROM/RAM tables:
 
 ```mermaid
 flowchart TD
     subgraph CTRL["Control Plane: Four-Core Pure Firmware-Branch Sync"]
-        U["User selects MID 34 entry
-4K 3:2 (5641) / 5.7K 3:2 (5642)"] --> AP_MENU["AP appFw.so
-Proxy mutual-exclusion check (PRM 0x5A7)
-Lock-free REC guard (cmd 0x43/44/45)
-Persist /setting/open_gate.dat"]
+        U["User selects MID 34 entry (21 rows)
+4K OG (5641) / 5.7K OG (5642)
+3.5K HS OG (5643) / 3.5K S OG (5644)"] --> AP_MENU["AP appFw.so
+Independent MR1/2/3 persistence /setting/og_mr_slots.dat
+Proxy exclusion (PRM 0x5A7) + real S&Q/Timelapse guard (exposure_mode)
+Upper 5-site + cmd 0x43/44/45 lock-free REC guard
+VDF SET_YUV_MUTE (0x014d) blackout on Legacy OG exit"]
         AP_MENU -->|"In-process call 0x4F01/0x4F02 (~20 ns)"| MPR_CTRL["libmpr.so
 og_mpr_state (0x650200)
-mode = OFF / 4K_32 / 57K_32"]
-        AP_MENU -->|"Sync IPC CMD 0x4000 'OGCP' (<1 ms)
+mode = 0..6 (incl. 3.5K OG/HD)"]
+        AP_MENU -->|"Pre-first-frame sync & CMD 0x4000 'OGCP' (<1 ms)
 Atomic MPR rollback if CP fails"| CP_CTRL["CPAPP-B.BIN
 og_cp_state (0x00115F00)
 Auto-reconcile via GET_STATE after STR resume"]
@@ -32,47 +38,73 @@ Auto-reconcile via GET_STATE after STR resume"]
 
     subgraph DATA["Data Plane: End-to-End 3:2 Video Stream"]
         SEN["1. Full-Frame 3:2 Sensor Readout
-Based on PAL 0x0880 / NTSC 0x08C0
-Shadow CP_DRIVE_RECORD + S0/S2/S4/S5/S7/S9/S10 tables"]
-        --> CP_SGC["2. CP / ISP Geometry & SGC Processing
-og_cp_select_sgc materializes 3000B L/R SGC deltas
-into RW shadow pool (0x114200 / 0x114DC0)
-Zero CP .data or reset-stack mutation"]
-        CP_SGC --> CP_OUT["3. CP Size-Class 3 Output & Split Control
-4K OG: 3840x2560
-5.7K OG: split=3 (0x430DA2) + DmmCfg row241 (0x43F/0x5F2) -> 5760x3840"]
+4K/5.7K OG: PAL 0x0880 / NTSC 0x08C0 (S0..S10 shadows)
+3.5K OG: Full-frame 0x5002 (3504x2336) + 24p H=375/V=4004
+IRQ-save spinlock 3-slot materialize-once drec cache (0x115BE0)"]
+        --> CP_SGC["2. CP / ISP Geometry, Clock & SGC Processing
+4K/5.7K: ROM delta-materialized SGC (0x114200/0x114DC0)
+3.5K OG: Movie 0x5002 SGC (0x1113B4) + 3-point 3:2 aspect override
+0x449274 + 0x44E392 dual-point ClockControl guard"]
+        CP_SGC --> CP_OUT["3. CP Size-Class 3 Output, Stripes & STP slot[15]
+4K OG: 3840x2560 (2-stripe STP)
+5.7K OG: split=3 + DmmCfg (0x43F/0x5F2) -> 5760x3840 (4-stripe STP)
+3.5K OG: 3456x2304 (2-stripe TZ Calc + STP)"]
 
-        CP_OUT -->|"Live-View Branch"| DISP_AF["4a. Preview & AF Overlay Alignment
-og_cp_select_lcdfill maps 3:2 AF rectangles
-AP issues zero-blink VdfInputCmdSetYuvLayout (0x200D/0x014B)
-Red REC border via PRM[0x643]=0"]
-        DISP_AF --> LCD["LCD / EVF 3:2 Zero-Blink Live View"]
+        CP_OUT -->|"Live-View Branch"| DISP_AF["4a. Preview Geometry & Tracking Box Fix
+0x1E4B78 + 0x1E4DA0 map LCD/EVF/HDMI to 3:2
+0x5B08B2 scales tracking box height by 27/32 centered
+Dynamic og_lcdfill (0x115D60) + red border PRM[0x643]=0"]
+        DISP_AF --> LCD["LCD / EVF / HDMI 3:2 Live View"]
 
-        CP_OUT -->|"Encode Branch (DMM 4K:0x486 / 5.7K:0x43F,0x477)"| AV_DISP["4b. AVCAM (av-cam.bin) Stateless (W, H) Dispatch
-A3-clip accepts 3840x2560 & 5760x3840
-A0-unit static tables (0x486 / 0x477, w23!=0 safe)
-58 A1-desc + A2-profile (34 AVC / 24 HEVC)"]
+        CP_OUT -->|"Encode Branch"| AV_DISP["4b. AVCAM (av-cam.bin) Stateless (W, H) Dispatch
+A3-clip & A0-unit (w23!=0 safe)
+93 synthetic descriptors + 40 HEVC / 53 AVC profiles
+DFS 4K clock width threshold lowered to 3456 (0xD80)"]
         AV_DISP --> IMOLA["5. Imola Hardware Video Encoder
-Compresses 3840x2560 or 5760x3840 bitstream"]
-        IMOLA --> MPR_MUX["6. libmpr.so Pure-Branch Muxer
-SetEncOpenParam / ClipInfo set 3:2 dimensions
-MP4 stsd/size accept 5760 width
-5.7K forces elst=0 (M=1) and 1:1 PAR"]
+Compresses 3840x2560 / 5760x3840 / 3456x2304"]
+        IMOLA --> MPR_MUX["6. libmpr.so Pure-Branch Muxer (17 hooks)
+SetEncOpenParam / ClipInfo / MP4 stsd accept 3456 & 5760
+5.7K forces elst=0 (M=1) and 1:1 PAR
+H12 playback maps 3456/3504 -> 4K fps table"]
         MPR_MUX --> SD["7. Standard 3:2 MP4 Written to SD Card"]
     end
 
     subgraph PB["Playback Safety Guard"]
         SD -->|"Album playback reads tkhd"| PB_GUARD["mpr::PbStart width guard
-Blocks width > 4096 safely
-to avoid 5.7K HW decoder deadlock"]
+3.5K OG & 4K OG play back natively
+Blocks width > 4096 (5.7K) safely"]
     end
 
     CP_CTRL -.->|"Gated: Movie mode & FF==0"| CP_SGC
     MPR_CTRL -.->|"Mode gate"| MPR_MUX
 ```
 
-## Key Properties & Validation Limits
+---
 
-- **Zero runtime memory injection**: Cold-boot gates reside in permanent `.rodata` padding (`0x00BA33E0..0x00BA35F0`), hot CP code resides in CRC-verified RX (`0x0010A000..0x0010D000`), and neither the ARM cold-reset stack (`0x00108000..0x0010A000`) nor CP `.data` (`0x00F32000..0x01046000`) is modified.
-- **Bidirectional Proxy ↔ OpenGate exclusion**: Uses authoritative `PRM 0x5A7` (`0 = ON`, `1 = OFF`). Proxy ON greys out OpenGate menu items and blocks recording; active OpenGate greys out Proxy Recording.
-- **Validation boundaries**: Full offline Unicorn AArch64/Thumb-2 verification (`verify_og_mpr`, `verify_og_av`, `verify_og_cp`, dual-ASLR `verify_unified_ap`) and 739,727-frame delivery audits pass. Earlier builds (6.97–7.00) underwent iterative on-camera testing and failure capture; the latest unified revision (7.01–7.03, including the `PRM 0x5A7` polarity fix) has completed offline verification and awaits final on-camera acceptance.
+## Key Capabilities & Fixes (Aligned to Main `7.29`)
+
+- **Cold-boot safety**: Permanent-RX `.rodata` gates in Bank-1 (`0x00BA33E0..0x00BA35F0`) and Bank-2 (`0x00BA6594..0x00BA66E8`), CRC-verified RX code (`0x0010A000..0x0010D000`), and **0 bytes modified** in ARM reset stack (`0x00108000..0x0010A000`), CP `.data` (`0x00F32000..0x01046000`), or LUT `XN=1` RW pages (`0x0011C000..0x0011E000`).
+- **3.5K OG (`3456×2304` 24–60p) hardware closure (`7.11–7.17`)**: Dedicated `H=375, V=4004 < 4096` NTSC 24p timing eliminates the `-0.85 EV` fast-shutter dark band; IRQ-save 3-slot `drec` shadow cache eliminates concurrent tearing; `0xA1E49A`/`0xA1E51E`/`0x9FFCDE` + R356 `0x4303BE` `r6` restore deliver clean `24p ↔ 30/60p` restarts; dynamic STP `slot[15]` registration eliminates `-14` `STP_ERROR` across `3.5K OG` (2-stripe), `4K OG` (2-stripe), and `5.7K OG` (4-stripe).
+- **EVF/HDMI 3:2 geometry & `27/32` tracking box (`7.16`)**: Unifies LCD, EVF, and HDMI under 3:2 projection (`0x1E4B78` + `0x1E4DA0`) and scales touch/subject tracking frames vertically by `27/32` centered (`0x5B08B2`).
+- **Independent Movie `MR1 / MR2 / MR3` recall, zero-bounce switching & yellow-flash elimination (`7.18–7.26`)**: Atomic 28-byte `'OMR1'` `/setting/og_mr_slots.dat`; pre-first-frame boot/STR/MR sync; upper 5-site REC entry gate + `MPR_CB 0x1007` error cleanup; dual-layer Legacy OG exit protection via AP `VDF SET_YUV_MUTE (0x035990C4 / cmd 0x014d)` + CP dual-point `0x449274`/`0x44E392` ClockControl guard.
+- **Real S&Q / Timelapse guard & post-USB/playback menu fix (`7.27–7.29`)**: Authoritative `exposure_mode (0x02909CC8)` disables all custom formats in S&Q/Timelapse and cleanly retires active modes without overwriting saved slots; `7.29` fixes menu graying when entering MENU directly after USB MSC unplug or playback (`system_mode == 4`) with `AD_DEFERRED_COMPLETE` (offline dual-ASLR verified, awaiting on-camera re-test).
+
+---
+
+## On-Camera True Frame-Rate & Zero Frame-Drop Test (2026-12-09)
+
+All four OpenGate modes were tested on an ILCE-7M4 (`1/500 s` shutter) filming a **180 Hz four-track UFO motion test** (180 Hz / 90 Hz / 45 Hz / 22.5 Hz) with full container PTS audit, per-frame sub-pixel displacement tracking, and cumulative timing residual analysis:
+
+| Mode | Resolution / Codec | Nominal FPS / Frames | 180 Hz Track Advance (Display Steps/Frame) | Measured FPS (180 Hz Clock) | Cumulative Residual (RMS) | Dup / Drop | Verdict |
+|---|---|---|---|---|---|---|---|
+| **`XAVC S 4K 3:2 24/25P`** | `3840×2560` / H.264 10-bit 4:2:2 | `23.976p` / `156` | Strict **7 (77×) / 8 (78×)** alternation | **`23.99 fps`** (`23.990`) | `-4.20 ~ +5.07 ms` (`2.70 ms`) | **0 / 0** | True `23.976p`, 0 drops |
+| **`XAVC S 5.7K 3:2 24/25P`** | `5760×3840` / H.264 10-bit 4:2:2 | `23.976p` / `180` | Strict **7 (87×) / 8 (92×)** alternation | **`23.96 fps`** (`23.955`) | `-6.30 ~ +5.72 ms` (`2.68 ms`) | **0 / 0** | True `23.976p`, 0 drops |
+| **`XAVC S 3.5K OG`** | `3456×2304` / H.264 10-bit 4:2:2 | `59.94p` / `420` | **419/419 exact 3 steps** (`37.95 ± 0.09 px`) | **`59.95 fps`** (90 Hz `59.952`) | `-0.74 ~ +0.56 ms` (`0.27 ms`) | **0 / 0** | True `59.94p`, 0 drops |
+| **`XAVC HS 3.5K OG`** | `3456×2304` / HEVC 10-bit 4:2:2 | `59.94p` / `420` | **419/419 exact 3 steps** (`37.95 ± 0.06 px`) | **`60.05 fps`** (22.5 Hz `60.048`) | `-0.75 ~ +0.72 ms` (`0.35 ms`) | **0 / 0** | True `59.94p`, 0 drops |
+
+- **Beat-frequency confirmation**: Both 24p modes exhibited half-step phase flips every **66–67 frames** (matching `0.5 / (180/23.976 - 7.5) = 66.6` frames), and both 60p modes showed exact 3-step advances across all 838 intervals with `0.000000 s` A/V duration skew.
+
+## Validation Scope
+
+- On-camera verified (`7.13–7.28`): `3.5K OG` H.264/H.265 24/30/60p (`1/125 s` zero dark band; 22/22 cross-format switches + 53 consecutive rec/stop cycles with 0 `STP_ERROR` / 0 `FACE TIMEOUT`), `5.7K OG` 25 s 600-frame capture with 0 `STP_ERROR`, `MR1/2/3` recall without yellow flash, real S&Q guard, and all 4 UFO frame-rate captures above.
+- Offline dual-ASLR verified (`7.29`, pending final on-camera re-test): post-USB/playback menu graying fix (`system_mode == 4`) and `AD_DEFERRED_COMPLETE`.

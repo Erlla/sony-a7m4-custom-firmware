@@ -93,9 +93,11 @@ Fastboot 路线需要 **Multi 接口刷机线与 RP2040-Zero 启动桥**，普�
 | 自定义 LUT（自定义创意外观） | 从 SD 卡单独导入转换后的 JSON LUT；16 个槽位可随时替换，支持触摸编号栏选择预览、8 项微调与 1 项强度、全 34 语言更名与 Fn 菜单接入，开机初次使用约 1 秒载入。 | [使用方法](methods/08-custom-lut/README.md) |
 | Shell / SSH | 网络 Telnet、USB Shell、SSH / SFTP（含 8 文件 RAM 有界日志升级）与 Multi UART root 终端的开启及集成方法。 | [使用方法](methods/09-shell-access/README.md) |
 | 白平衡优化 | 氛围优先 −1、标准 0、白色优先 97，沿用原有 AWB 优先设置。 | [使用方法](methods/10-awb-priority/README.md) |
-| OpenGate（3:2 片门全开视频） | 原厂视频菜单直切 4K（3840×2560）与 5.7K（5760×3840）3:2 片门全开录制（NTSC 24p / PAL 25p）；四核纯固件分支、零黑屏预览刷新、5.7K 回放防卡死、与代理录制双向互斥。 | [使用方法](methods/11-open-gate/README.md) |
-| 无裁切全画幅 4K 60P / 50P | 启用全画幅 `0x5002`（3504×2336）高速读出与双核 `SRC1` 实时缩放，新增 `XAVC S`（H.264）与 `XAVC HS`（H.265）全画幅 4K 60P/50P，支持 Active EIS 视野对齐与 720p/1080p 真代理录制。 | [使用方法](methods/12-uncropped-4k60-ff/README.md) |
-| 去除开机 NTSC/PAL 提示弹窗 | 在 `appFw.so` 中用 2 处 4 字节无条件跳转屏蔽开机「运行于 NTSC / 运行于 PAL」确认提示，保留其他开机警告且与全部功能正交兼容。 | [使用方法](methods/13-suppress-ntsc-pal-popup/README.md) |
+| OpenGate（3:2 片门全开视频） | 原厂视频菜单直切 4K（3840×2560，24/25p）、5.7K（5760×3840，24/25p）与 **3.5K（3456×2304，24–60p H.264/H.265）** 3:2 片门全开；四核纯固件分支、EVF/HDMI 3:2 与追焦框比例修复、独立 `MR1/2/3` 存储一步直达、真 VDF 防黄闪与 5.7K 回放保护。 | [使用方法](methods/11-open-gate/README.md) |
+| 无裁切全画幅 4K 60P / 50P | 启用全画幅 `0x5002`（3504×2336）高速读出与双核 `SRC1` 实时缩放，新增 `XAVC S`（H.264）与 `XAVC HS`（H.265）全画幅 4K 60P/50P，支持 Active EIS 视野对齐、720p/1080p 真代理录制与独立 `MR1/2/3` 存储。 | [使用方法](methods/12-uncropped-4k60-ff/README.md) |
+| 去除常用提示弹窗 | 在 `appFw.so` 中原地修补屏蔽开机「运行于 NTSC / 运行于 PAL」提示（2 处）与选择 H.265（`XAVC HS 4:2:2 10bit`）播放环境提示（13 处），可按需分别或合并启用。 | [使用方法](methods/13-suppress-ntsc-pal-popup/README.md) |
+| 解除视频 SD 卡速限制 | 在 `libmpr.so`（`RateCheck::GetMediaTransferRateInh`）中以单条 4 字节指令解除全格式（原厂/自定义/S&Q）SD 与 CFexpress 卡速等级拦截，保留无卡、写保护、卡满与未格式化安全检测。 | [使用方法](methods/14-bypass-media-speed-check/README.md) |
+| 3.5K 超采全画幅 1080P | 复用全画幅 `0x5002`（3504×1972 → 1920×1080）超采管线，新增 `XAVC S 3.5K HD`（H.264）与 `XAVC HS 3.5K HD`（H.265 10-bit 4:2:2 `comb=8`）24–60P，支持代理录制、原生回放与专属 `XAVC HS HD` 相册角标。 | [使用方法](methods/15-oversampled-35k-1080p/README.md) |
 
 ### 文档导航
 

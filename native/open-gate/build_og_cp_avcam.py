@@ -1,4 +1,4 @@
-"""Build pure firmware-branch OpenGate DmmCfg.bin, av-cam.bin and cpapp-b.bin.
+"""Build pure firmware-branch OpenGate + 3.5K OG/HD DmmCfg.bin, av-cam.bin and cpapp-b.bin.
 
 All inputs are supplied explicitly via CLI from your own local firmware backup;
 no Sony firmware binaries are bundled in this repository.
@@ -26,11 +26,15 @@ AV_CAVE_LO = 0xCE8000
 AV_CAVE_HI = 0xCF4000
 
 CP_BASE = 0x00108000
-CP_RX_LO = 0x0010A000    # Strictly above ARM cold-reset stack 0x108000..0x10a000 (sp=0x109f20)
+CP_RX_LO = 0x0010A000      # Strictly above ARM cold-reset stack 0x108000..0x10a000 (sp=0x109f20)
 CP_RX_HI = 0x0010D000
-CP_GATE_LO = 0x00BA33E0  # Permanent .rodata AP=7 XN=0 dead zero padding
+CP_GATE_LO = 0x00BA33E0    # Permanent .rodata AP=7 XN=0 dead zero padding (bank 1)
 CP_GATE_HI = 0x00BA35F0
-CP_DATA_LO = 0x00F32000  # Stock CP .data RW range — MUST remain 0 bytes modified
+CP_GATE2_LO = 0x00BA6594   # Permanent .rodata AP=7 XN=0 dead zero padding (bank 2, 340 B)
+CP_GATE2_HI = 0x00BA66E8
+CP_LUT_RW_LO = 0x0011C000  # LUT runtime RW/XN=1 region — MUST remain 0 bytes modified
+CP_LUT_RW_HI = 0x0011E000
+CP_DATA_LO = 0x00F32000    # Stock CP .data RW range — MUST remain 0 bytes modified
 CP_DATA_HI = 0x01046000
 
 
@@ -136,12 +140,37 @@ def build_avcam(input_av: Path, output_av: Path, zig: str, *, include_ff_proxy_h
     av4k, r4k_a1, r4k_avc, r4k_hevc = apply_design(d4k)
     av57, r57_a1, r57_avc, r57_hevc = apply_design(d57)
 
+    # Synthesize 58 legacy OG descriptors (4K + 5.7K) + 35 3.5K OG (3456x2304) descriptors (19 AVC + 16 HEVC)
     descs, hevc_profs, avc_profs = bytearray(), bytearray(), bytearray()
     for img, rows, key_off in ((av4k, r4k_a1, 0x100000), (av57, r57_a1, 0x200000)):
         for row in rows:
             rec = bytearray(img[0x38393C + row * 0x90:0x38393C + (row + 1) * 0x90])
             struct.pack_into("<I", rec, 0x28, struct.unpack_from("<I", rec, 0x28)[0] + key_off)
             descs.extend(rec)
+
+    avc_key_to_row = {struct.unpack_from("<I", raw, 0x39BCCC + r * 0x100 + 0x20)[0]: r for r in range(374)}
+    hevc_key_to_row = {struct.unpack_from("<I", raw, 0x3B32CC + r * 0x100 + 0x20)[0]: r for r in range(374)}
+    r35_avc_pairs, r35_hevc_pairs = [], []
+    for r in range(0x2B1):
+        rec = raw[0x38393C + r * 0x90:0x38393C + (r + 1) * 0x90]
+        w, h = struct.unpack_from("<HH", rec, 0x7E)
+        codec, u04, u08, u0c, u10, u14, u18 = struct.unpack_from("<7I", rec, 0x00)
+        k = struct.unpack_from("<I", rec, 0x28)[0]
+        if (w, h) != (3840, 2160) or u04 != 0 or u0c != 0 or u08 not in (0, 1, 2, 3, 5):
+            continue
+        if codec == 4 and u10 in (21, 23, 24, 26, 33) and k in avc_key_to_row:
+            r35_avc_pairs.append((r, avc_key_to_row[k]))
+        elif codec == 14 and u18 == 1 and u10 in (21, 23, 24, 26, 34) and k in hevc_key_to_row:
+            r35_hevc_pairs.append((r, hevc_key_to_row[k]))
+    assert len(r35_avc_pairs) == 19 and len(r35_hevc_pairs) == 16, (len(r35_avc_pairs), len(r35_hevc_pairs))
+
+    for a1_row, _ in r35_avc_pairs + r35_hevc_pairs:
+        rec = bytearray(raw[0x38393C + a1_row * 0x90:0x38393C + (a1_row + 1) * 0x90])
+        orig_key = struct.unpack_from("<I", rec, 0x28)[0]
+        struct.pack_into("<I", rec, 0x28, orig_key + 0x300000)
+        struct.pack_into("<HH", rec, 0x7E, 3456, 2304)
+        descs.extend(rec)
+
     for img, h_rows, a_rows, key_off in ((av4k, r4k_hevc, r4k_avc, 0x100000), (av57, r57_hevc, r57_avc, 0x200000)):
         for row in h_rows:
             rec = bytearray(img[0x3B32CC + row * 0x100:0x3B32CC + (row + 1) * 0x100])
@@ -151,6 +180,25 @@ def build_avcam(input_av: Path, output_av: Path, zig: str, *, include_ff_proxy_h
             rec = bytearray(img[0x39BCCC + row * 0x100:0x39BCCC + (row + 1) * 0x100])
             struct.pack_into("<I", rec, 0x20, struct.unpack_from("<I", rec, 0x20)[0] + key_off)
             avc_profs.extend(rec)
+
+    for _, h_row in r35_hevc_pairs:
+        rec = bytearray(raw[0x3B32CC + h_row * 0x100:0x3B32CC + (h_row + 1) * 0x100])
+        orig_key = struct.unpack_from("<I", rec, 0x20)[0]
+        struct.pack_into("<HH", rec, 0x04, 3456, 2304)
+        struct.pack_into("<I", rec, 0x20, orig_key + 0x300000)
+        struct.pack_into("<II", rec, 0x34, 3456, 2304)
+        struct.pack_into("<I", rec, 0x4C, 5184)  # exact 1.5 * 3456
+        struct.pack_into("<HH", rec, 0x8A, 3456, 2304)
+        hevc_profs.extend(rec)
+    for _, a_row in r35_avc_pairs:
+        rec = bytearray(raw[0x39BCCC + a_row * 0x100:0x39BCCC + (a_row + 1) * 0x100])
+        orig_key = struct.unpack_from("<I", rec, 0x20)[0]
+        struct.pack_into("<HH", rec, 0x04, 3456, 2304)
+        struct.pack_into("<I", rec, 0x20, orig_key + 0x300000)
+        struct.pack_into("<II", rec, 0x34, 3456, 2304)
+        struct.pack_into("<I", rec, 0x4C, 5184)
+        struct.pack_into("<HH", rec, 0x8E, 3456, 2304)
+        avc_profs.extend(rec)
 
     a0_4k = bytearray(raw[0x38389C:0x38389C + 0x80])
     a0_4k[0x30:0x40] = struct.pack("<4I", 0x486, 0x474, 0x477, 0x47A)
@@ -235,15 +283,28 @@ def build_avcam(input_av: Path, output_av: Path, zig: str, *, include_ff_proxy_h
         assert av_out[off:off + 4] == expect, (hex(off), av_out[off:off + 4].hex(), expect_hex)
         av_out[off:off + 4] = arm64_branch(AV_BASE + off, syms[target_sym], link=False)
 
+    # Encoder DFS clock 4K width threshold: cmp w9, #0xf00 (3840) -> #0xd80 (3456) for 3.5K OG 60/50p
+    for off in (0x1633C8, 0x171EF4):
+        assert av_out[off:off + 4] == bytes.fromhex("3f013c71"), (hex(off), av_out[off:off + 4].hex())
+        av_out[off:off + 4] = bytes.fromhex("3f013671")
+
     output_av.parent.mkdir(parents=True, exist_ok=True)
     output_av.write_bytes(av_out)
-    return {"input_sha256": sha_bytes(raw), "output_sha256": sha_bytes(bytes(av_out)), "section_bytes": len(sec_data)}
+    return {
+        "input_sha256": sha_bytes(raw),
+        "output_sha256": sha_bytes(bytes(av_out)),
+        "section_bytes": len(sec_data),
+        "descriptors_count": 93,
+        "hevc_profiles_count": 40,
+        "avc_profiles_count": 53,
+    }
 
 
 def build_cp(input_cp: Path, output_cp: Path, zig: str) -> dict:
     raw = input_cp.read_bytes()
     assert not any(raw[CP_RX_LO - CP_BASE:CP_RX_HI - CP_BASE]), "CP RX cave 0x10a000..0x10d000 not zero"
     assert not any(raw[CP_GATE_LO - CP_BASE:CP_GATE_HI - CP_BASE]), "CP gate cave 0xba33e0..0xba35f0 not zero"
+    assert not any(raw[CP_GATE2_LO - CP_BASE:CP_GATE2_HI - CP_BASE]), "CP gate2 cave 0xba6594..0xba66e8 not zero"
     assert not any(raw[0x114200 - CP_BASE:0x116300 - CP_BASE]), "CP RW cave 0x114200..0x116300 not zero"
 
     def patch_map(design: dict):
@@ -299,19 +360,39 @@ def build_cp(input_cp: Path, output_cp: Path, zig: str) -> dict:
     og_s7 = build_rom_table(0xD96394, 30 * 14, [0xD9641A, 0xD9641E, 0xD96428, 0xD9642C])
     og_s9 = build_rom_table(0xD96538, 30 * 18, [0xD965E2, 0xD965EA, 0xD965F4, 0xD965FC])
 
+    # S4 (0xc3dc4c, 384 B) & lcdfill (3x120 B) are materialized dynamically into boot-zeroed RW
+    assert m_4k_pal[0xC3DC86] == (bytes.fromhex("6e01"), bytes.fromhex("0000"))
+    assert m_4k_ntsc[0xC3DC92] == (bytes.fromhex("6e01"), bytes.fromhex("0000"))
     lcd_map = {int(s["ram_address"], 16): (bytes.fromhex(s["old"]), bytes.fromhex(s["new"])) for s in d_lcdfill["sites"]}
-    og_lcd = []
     for base_addr in (0xD7B560, 0xD7B5D8, 0xD7B650):
-        buf = bytearray(raw[base_addr - CP_BASE:base_addr - CP_BASE + 120])
-        for rel in (0x40, 0x44):
+        buf = raw[base_addr - CP_BASE:base_addr - CP_BASE + 120]
+        for rel, exp_new in ((0x40, b"\x00\x00\x00\x00"), (0x44, b"\x80\x02\xe0\x01")):
             old_b, new_b = lcd_map[base_addr + rel]
-            assert buf[rel:rel + 4] == old_b
-            buf[rel:rel + 4] = new_b
-        og_lcd.append(bytes(buf))
+            assert buf[rel:rel + 4] == old_b and new_b == exp_new, hex(base_addr + rel)
+        assert struct.unpack_from("<4h", buf, 0x18) == (0, 60, 640, 360)
+        assert struct.unpack_from("<4h", buf, 0x68) == (0, 60, 640, 360)
 
     offs_bytes = struct.pack("<26H", *stored["families"]["ntsc"]["offsets_in_record"])
     ntsc_new = bytes.fromhex(stored["families"]["ntsc"]["new"])
     pal_new = bytes.fromhex(stored["families"]["pal"]["new"])
+
+    # Dedicated 0x5002 NTSC 24p B0_time (H=375, V=4004 < 4096, dither=0 -> 47.952048 Hz / 2 = 23.976024 fps)
+    # and exact 52-byte CP_DRIVE_RECORD delta keeping 12-bit SHR counter below 4096 at fast shutters.
+    b0_time_5002_24p = struct.pack("<IIBBBBIIBBBB", 375, 4004, 0, 0, 0, 0, 375, 4004, 0, 0, 0, 0)
+    drec_5002_24p_offs = [
+        36, 40, 41, 44, 45, 46, 48, 52, 53, 56, 57, 58, 172, 173, 176, 177, 184,
+        185, 194, 195, 196, 197, 204, 205, 206, 228, 229, 230, 232, 233, 234, 236,
+        237, 272, 273, 276, 277, 284, 285, 294, 295, 296, 297, 304, 305, 306, 328,
+        329, 330, 332, 334, 336,
+    ]
+    drec_5002_24p_new = bytes([
+        0x77, 0xA4, 0x0F, 0x00, 0x00, 0x00, 0x77, 0xA4, 0x0F, 0x00, 0x00, 0x00,
+        0xD6, 0x24, 0x6B, 0x0A, 0x80, 0x2C, 0xD2, 0x07, 0xD2, 0x07, 0x2B, 0x76,
+        0x51, 0xDB, 0x14, 0xED, 0x2B, 0x0C, 0xED, 0x2B, 0x0C, 0xD6, 0x24, 0x6B,
+        0x0A, 0x40, 0x1F, 0xD2, 0x07, 0xD2, 0x07, 0x2B, 0x76, 0x51, 0xDB, 0x14,
+        0x2D, 0x81, 0x2D, 0x81,
+    ])
+    drec_5002_24p_offs_bytes = struct.pack("<52H", *drec_5002_24p_offs)
 
     with tempfile.TemporaryDirectory(prefix="og_cp_") as tmp:
         work = Path(tmp)
@@ -325,12 +406,12 @@ def build_cp(input_cp: Path, output_cp: Path, zig: str) -> dict:
             ("og_s10_tbl", og_s10, 4),
             ("og_s7_tbl", og_s7, 4),
             ("og_s9_tbl", og_s9, 4),
-            ("og_lcdfill_tbl0", og_lcd[0], 4),
-            ("og_lcdfill_tbl1", og_lcd[1], 4),
-            ("og_lcdfill_tbl2", og_lcd[2], 4),
+            ("og_5002_24p_b0_time", b0_time_5002_24p, 4),
             ("og_stored_offsets", offs_bytes, 2),
             ("og_stored_ntsc_new", ntsc_new, 1),
             ("og_stored_pal_new", pal_new, 1),
+            ("og_5002_24p_offsets", drec_5002_24p_offs_bytes, 2),
+            ("og_5002_24p_new", drec_5002_24p_new, 1),
         ):
             emit_asm_bytes(ro_lines, sym, blob, align=align)
         cp_ro_S = work / "og_cp_tables.S"
@@ -341,11 +422,22 @@ def build_cp(input_cp: Path, output_cp: Path, zig: str) -> dict:
             "cp_ret_89aa9e": 0x0089AA9F, "cp_ret_89ace0": 0x0089ACE1,
             "cp_ret_86fc0e": 0x0086FC0F, "cp_ret_871554": 0x00871555,
             "cp_ret_89b006": 0x0089B007, "cp_ret_89b020": 0x0089B021,
-            "cp_ret_348ea8": 0x00348EA9, "cp_ret_1e4ba4": 0x001E4BA5,
+            "cp_ret_348ea8": 0x00348EA9, "cp_ret_1e4b7c": 0x001E4B7D,
+            "cp_ret_1e4da4": 0x001E4DA5, "cp_ret_5b08b6": 0x005B08B7,
             "cp_ret_128564": 0x00128565, "cp_ret_128e34": 0x00128E35,
             "cp_ret_129956": 0x00129957, "cp_ret_430dac": 0x00430DAD,
-            "cp_ret_43188c": 0x0043188D, "cp_ret_4456b8": 0x004456B9,
+            "cp_ret_43188c": 0x0043188D, "cp_ret_4319f2": 0x004319F3,
+            "cp_ret_4456b8": 0x004456B9, "cp_fn_110180": 0x00110181,
+            "cp_fn_446d7c": 0x00446D7D, "cp_fn_113b48": 0x00113B49,
+            "cp_fn_464ce8": 0x00464CE9, "cp_fn_44b8d8": 0x0044B8D9,
+            "cp_ret_4302a2": 0x004302A3, "cp_ret_430a34": 0x00430A35,
+            "cp_ret_430b68": 0x00430B69, "cp_ret_a1c7d4": 0x00A1C7D5,
+            "cp_ret_89b040": 0x0089B041, "cp_ret_10eb34": 0x0010EB35,
             "cp_fn_6db656": 0x006DB657, "cp_fn_6db6ea": 0x006DB6EB,
+            "cp_ret_4458f6": 0x004458F7, "cp_ret_445dea": 0x00445DEB,
+            "cp_ret_445e76": 0x00445E77, "cp_ret_a1e49e": 0x00A1E49F,
+            "cp_ret_a1e522": 0x00A1E523, "cp_ret_9ffce2": 0x009FFCE3,
+            "cp_fn_a1b8d8": 0x00A1B8D9, "cp_fn_42f000": 0x0042F001,
         }
         cp_ld = work / "og_cp.ld"
         cp_ld.write_text(
@@ -354,6 +446,8 @@ def build_cp(input_cp: Path, output_cp: Path, zig: str) -> dict:
             + f'  ASSERT(. <= {CP_RX_HI:#x}, "CP RX cave overflow")\n'
             + f'  .og_cp_gates {CP_GATE_LO:#x} : {{ KEEP(*(.og_cp_gates)) }}\n'
             + f'  ASSERT(. <= {CP_GATE_HI:#x}, "CP gates cave overflow")\n'
+            + f'  .og_cp_gates2 {CP_GATE2_LO:#x} : {{ KEEP(*(.og_cp_gates2)) }}\n'
+            + f'  ASSERT(. <= {CP_GATE2_HI:#x}, "CP gates2 cave overflow")\n'
             + "  /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.note*) *(.comment*) }\n}\n",
             encoding="ascii",
         )
@@ -365,6 +459,14 @@ def build_cp(input_cp: Path, output_cp: Path, zig: str) -> dict:
             "og_gate_vdf_fit", "og_gate_af0", "og_gate_af1", "og_gate_af2",
             "og_gate_split", "og_gate_memid", "og_gate_outwh",
             "og_gate_lut_pre", "og_gate_lut_dedup",
+            "og_gate_lv_mode", "og_gate_rec24_mode", "og_gate_rec30_mode",
+            "og_gate_rec60_mode", "og_gate_time_get",
+            "og_gate_aspect_55a4", "og_gate_aspect_a38a", "og_gate_aspect_a38b",
+            "og_gate_is_same_mode", "og_gate_is_sensor_compat", "og_gate_commit_24p",
+            "og_gate_vdf_rect", "og_gate_track_box", "og_gate_clk_guard", "og_gate_clk_ctl",
+            "og_hot_wrap_446d7c", "og_hot_wrap_464ce8",
+            "og_cp_is_ff_or_35k_movie",
+            "og_cp_r353_mode_5002", "og_cp_r349_sgc_5002", "og_cp_r348_post_4455a4",
         ]
         cp_elf = work / "og_cp.elf"
         run_cmd([
@@ -381,6 +483,7 @@ def build_cp(input_cp: Path, output_cp: Path, zig: str) -> dict:
         syms = {s.name: int(s["st_value"]) for s in elf.get_section_by_name(".symtab").iter_symbols() if s.name}
         rx_data = elf.get_section_by_name(".og_cp_rx").data()
         gate_data = elf.get_section_by_name(".og_cp_gates").data()
+        gate2_data = elf.get_section_by_name(".og_cp_gates2").data()
 
         boot_ins_S = work / "boot_ins.S"
         boot_ins_S.write_text(".syntax unified\n.thumb\n.cpu cortex-a9\nmov.w r1, #0x6000\nmov.w r2, #0x6000\n", encoding="ascii")
@@ -392,6 +495,17 @@ def build_cp(input_cp: Path, output_cp: Path, zig: str) -> dict:
     cp_out = bytearray(raw)
     cp_out[CP_RX_LO - CP_BASE:CP_RX_LO - CP_BASE + len(rx_data)] = rx_data
     cp_out[CP_GATE_LO - CP_BASE:CP_GATE_LO - CP_BASE + len(gate_data)] = gate_data
+    cp_out[CP_GATE2_LO - CP_BASE:CP_GATE2_LO - CP_BASE + len(gate2_data)] = gate2_data
+
+    # Direct RX hooks inside 0x10a000..0x110000 BEFORE computing combined_rx_crc (R356-derived CP)
+    for va, expect_hex, sym_name, link in (
+        (0x10EB28, "46f6e021", "og_cp_is_ff_or_35k_movie", False),
+        (0x10FEAC, "fef7dffe", "og_cp_r348_post_4455a4", True),
+        (0x10FEBC, "fef799fd", "og_cp_r349_sgc_5002", True),
+    ):
+        off = va - CP_BASE
+        assert cp_out[off:off + 4] == bytes.fromhex(expect_hex), (hex(va), cp_out[off:off + 4].hex())
+        cp_out[off:off + 4] = thumb_branch(va, syms[sym_name], link=link)
 
     # Extend r320_boot_check if present on R356-derived CP
     if cp_out[0x110FAE - CP_BASE:0x110FB2 - CP_BASE] == bytes.fromhex("4ff44051"):
@@ -415,13 +529,26 @@ def build_cp(input_cp: Path, output_cp: Path, zig: str) -> dict:
         (0x89B002, "03460020", "og_gate_drec_get1", 0),
         (0x89B01A, "034649f2d850", "og_gate_drec_get2", 1),
         (0x348EA4, "f0b503af", "og_gate_drec_build", 0),
-        (0x1E4BA0, "062aecd2", "og_gate_vdf_fit", 0),
+        (0x1E4B78, "02468a42", "og_gate_vdf_fit", 0),
         (0x128558, "4bf2605200eb8000c0f2d702", "og_gate_af0", 4),
         (0x128E28, "4bf2d85241ea8101c0f2d702", "og_gate_af1", 4),
         (0x12994A, "4bf2506205eb8501c0f2d702", "og_gate_af2", 4),
         (0x430DA2, "4cf6a812c0f24312127c", "og_gate_split", 3),
         (0x431888, "d0f88c10", "og_gate_memid", 0),
         (0x4456B4, "d0f88800", "og_gate_outwh", 0),
+        (0x43029C, "40461bf01bfb", "og_gate_lv_mode", 1),
+        (0x430A30, "f0b503af", "og_gate_rec24_mode", 0),
+        (0x430B64, "f0b503af", "og_gate_rec30_mode", 0),
+        (0xA1C7D0, "f0b503af", "og_gate_rec60_mode", 0),
+        (0x89B03A, "034649f69000", "og_gate_time_get", 1),
+        (0x4458F2, "f06f0728", "og_gate_aspect_55a4", 0),
+        (0x445DE6, "daf87c30", "og_gate_aspect_a38a", 0),
+        (0x445E72, "daf87c00", "og_gate_aspect_a38b", 0),
+        (0xA1E49A, "0a680368", "og_gate_is_same_mode", 0),
+        (0xA1E51E, "d0b502af", "og_gate_is_sensor_compat", 0),
+        (0x9FFCDE, "f0b503af", "og_gate_commit_24p", 0),
+        (0x1E4DA0, "80b56f46", "og_gate_vdf_rect", 0),
+        (0x5B08B2, "f0b503af", "og_gate_track_box", 0),
     ]
     for va, expect_hex, gate_sym, n_nops in hook_specs:
         off = va - CP_BASE
@@ -429,10 +556,22 @@ def build_cp(input_cp: Path, output_cp: Path, zig: str) -> dict:
         assert cp_out[off:off + len(expect)] == expect, (hex(va), cp_out[off:off + len(expect)].hex(), expect_hex)
         cp_out[off:off + len(expect)] = thumb_branch(va, syms[gate_sym], link=False) + nop2 * n_nops
 
-    # ISP 405-point 3D-grid SRAM upload dedup (fixes 4K 60P Custom LUT white line; cold-boot safe via .og_cp_gates)
+    # R356 hot-slot wrappers (cold slots untouched)
+    for va, expect_hex, sym_name in (
+        (0xA305B0, "95e81000", "og_cp_r353_mode_5002"),
+        (0x44B8E0, "81011100", "og_hot_wrap_446d7c"),
+        (0xBA5BA8, "493b1100", "og_hot_wrap_464ce8"),
+    ):
+        off = va - CP_BASE
+        assert cp_out[off:off + 4] == bytes.fromhex(expect_hex), (hex(va), cp_out[off:off + 4].hex())
+        cp_out[off:off + 4] = struct.pack("<I", syms[sym_name] | 1)
+
+    # BL hooks: ISP 405-point 3D-grid dedup + dual-point ClockControl guard (0x449274 & 0x44e392)
     for va, expect_hex, gate_sym in (
         (0x3D20B0, "09f3d1fa", "og_gate_lut_pre"),
         (0x3D20EC, "09f3fdfa", "og_gate_lut_dedup"),
+        (0x449274, "d2f130f3", "og_gate_clk_guard"),
+        (0x44E392, "e0f735fe", "og_gate_clk_ctl"),
     ):
         off = va - CP_BASE
         expect = bytes.fromhex(expect_hex)
@@ -445,15 +584,21 @@ def build_cp(input_cp: Path, output_cp: Path, zig: str) -> dict:
 
     assert cp_out[CP_DATA_LO - CP_BASE:CP_DATA_HI - CP_BASE] == raw[CP_DATA_LO - CP_BASE:CP_DATA_HI - CP_BASE]
     assert cp_out[0:CP_RX_LO - CP_BASE] == raw[0:CP_RX_LO - CP_BASE]
-    assert cp_out[0x0011C000 - CP_BASE:0x0011E000 - CP_BASE] == raw[0x0011C000 - CP_BASE:0x0011E000 - CP_BASE]
+    assert cp_out[CP_LUT_RW_LO - CP_BASE:CP_LUT_RW_HI - CP_BASE] == raw[CP_LUT_RW_LO - CP_BASE:CP_LUT_RW_HI - CP_BASE]
 
     output_cp.parent.mkdir(parents=True, exist_ok=True)
     output_cp.write_bytes(cp_out)
-    return {"input_sha256": sha_bytes(raw), "output_sha256": sha_bytes(bytes(cp_out)), "rx_bytes": len(rx_data), "gate_bytes": len(gate_data)}
+    return {
+        "input_sha256": sha_bytes(raw),
+        "output_sha256": sha_bytes(bytes(cp_out)),
+        "rx_bytes": len(rx_data),
+        "gate_bytes": len(gate_data),
+        "gate2_bytes": len(gate2_data),
+    }
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Build OpenGate DmmCfg.bin, av-cam.bin and cpapp-b.bin.")
+    parser = argparse.ArgumentParser(description="Build OpenGate + 3.5K OG/HD DmmCfg.bin, av-cam.bin and cpapp-b.bin.")
     parser.add_argument("--input-dmm", type=Path, help="Input DmmCfg.bin")
     parser.add_argument("--input-av", type=Path, help="Input av-cam.bin")
     parser.add_argument("--input-cp", type=Path, help="Input cpapp-b.bin")

@@ -1,9 +1,16 @@
-"""Suppress Sony ILCE-7M4 (A7 IV, 6.02 layout) "Running on NTSC." / "Running on PAL." boot popups.
+"""Suppress Sony ILCE-7M4 (A7 IV, 6.02 layout) NTSC/PAL boot and XAVC HS 4:2:2 10bit popups in appFw.so.
 
-Patches the two conditional branches in rep_boot_controller::init (appFw.so) to unconditional
-AArch64 branches past both NTSC/PAL caution blocks while preserving mutex unlocks and other cautions:
-  - 0x02108AD0: 15 02 00 34 (cbz w21, #0x2108b10) -> 10 00 00 14 (b #0x2108b10)
-  - 0x02108FDC: f5 01 00 34 (cbz w21, #0x2109018) -> 0f 00 00 14 (b #0x2109018)
+Groups supported via --mode {all,ntsc-pal,hs10bit}:
+  1. ntsc-pal (2 sites, 8 bytes):
+     Patches the two conditional branches in rep_boot_controller::init to unconditional AArch64
+     branches past both "Running on NTSC." (0x379) / "Running on PAL." (0x381) caution blocks:
+       - 0x02108AD0: 15020034 (cbz w21, #0x2108b10) -> 10000014 (b #0x2108b10)
+       - 0x02108FDC: f5010034 (cbz w21, #0x2109018) -> 0f000014 (b #0x2109018)
+  2. hs10bit (13 sites, 52 bytes):
+     Suppresses "Playback of movies recorded in XAVC HS 4:2:2 10bit requires an appropriate
+     environment." (caution_id = 0x45c, UXC string 0x0200A480):
+       - 2 direct caution-push skip branches (0x01B491D4 -> 0x1B49230, 0x01B4C160 -> 0x1B4C1E8)
+       - 11 menu/Fn/S&Q/Timelapse caution getters (mov w*, #0x45c -> #0x4cf NO_CAUTION_DISPLAY)
 
 Zero external dependencies (parses ELF64 little-endian PT_LOAD program headers directly).
 """
@@ -16,10 +23,42 @@ from pathlib import Path
 import struct
 
 PT_LOAD = 1
-PATCH_SITES = (
+
+NTSC_PAL_SITES = (
     (0x02108AD0, bytes.fromhex("15020034"), bytes.fromhex("10000014"), "rep_boot_controller::init NTSC/PAL caution site 1"),
     (0x02108FDC, bytes.fromhex("f5010034"), bytes.fromhex("0f000014"), "rep_boot_controller::init NTSC/PAL caution site 2"),
 )
+
+HS10BIT_SITES = (
+    (0x01B491D4, bytes.fromhex("e1020037"), bytes.fromhex("17000014"), "skip XAVC HS 4:2:2 10bit caution 0x45c push on Rec Setting select"),
+    (0x01B4C160, bytes.fromhex("41040054"), bytes.fromhex("22000014"), "skip XAVC HS 4:2:2 10bit caution 0x45c push on File Format 0xe8 select"),
+    (0x01CDD8D0, bytes.fromhex("818b8052"), bytes.fromhex("e1998052"), "caution getter 0x45c -> 0x4cf (w1)"),
+    (0x01CDDA5C, bytes.fromhex("948b8052"), bytes.fromhex("f4998052"), "caution getter 0x45c -> 0x4cf (w20)"),
+    (0x01CDDB08, bytes.fromhex("948b8052"), bytes.fromhex("f4998052"), "caution getter 0x45c -> 0x4cf (w20)"),
+    (0x01CDDB44, bytes.fromhex("808b8052"), bytes.fromhex("e0998052"), "caution getter 0x45c -> 0x4cf (w0)"),
+    (0x01CDDB90, bytes.fromhex("808b8052"), bytes.fromhex("e0998052"), "caution getter 0x45c -> 0x4cf (w0)"),
+    (0x01CDDBF0, bytes.fromhex("808b8052"), bytes.fromhex("e0998052"), "caution getter 0x45c -> 0x4cf (w0)"),
+    (0x01CDDC40, bytes.fromhex("808b8052"), bytes.fromhex("e0998052"), "caution getter 0x45c -> 0x4cf (w0)"),
+    (0x01CDDC7C, bytes.fromhex("818b8052"), bytes.fromhex("e1998052"), "caution getter 0x45c -> 0x4cf (w1)"),
+    (0x01CDDCEC, bytes.fromhex("808b8052"), bytes.fromhex("e0998052"), "caution getter 0x45c -> 0x4cf (w0)"),
+    (0x01CDDD3C, bytes.fromhex("808b8052"), bytes.fromhex("e0998052"), "caution getter 0x45c -> 0x4cf (w0)"),
+    (0x01CDDD78, bytes.fromhex("818b8052"), bytes.fromhex("e1998052"), "caution getter 0x45c -> 0x4cf (w1)"),
+)
+
+# Backwards-compatible alias for NTSC/PAL sites
+PATCH_SITES = NTSC_PAL_SITES
+
+MODE_MAP = {
+    "ntsc-pal": NTSC_PAL_SITES,
+    "hs10bit": HS10BIT_SITES,
+    "all": NTSC_PAL_SITES + HS10BIT_SITES,
+}
+
+
+def sites_for_mode(mode: str) -> tuple[tuple[int, bytes, bytes, str], ...]:
+    if mode not in MODE_MAP:
+        raise ValueError(f"Unsupported mode {mode!r}; choose from {sorted(MODE_MAP)}")
+    return MODE_MAP[mode]
 
 
 def parse_elf64_load_segments(raw: bytes) -> list[tuple[int, int, int]]:
@@ -52,11 +91,11 @@ def va_to_file_offset(loads: list[tuple[int, int, int]], va: int, size: int = 4)
     raise ValueError(f"VA {va:#x} (size {size}) is not mapped by any PT_LOAD file range")
 
 
-def inspect_appfw(raw: bytes) -> dict:
+def inspect_appfw(raw: bytes, *, mode: str = "all") -> dict:
     loads = parse_elf64_load_segments(raw)
     sites = []
     states = set()
-    for va, orig, patched, desc in PATCH_SITES:
+    for va, orig, patched, desc in sites_for_mode(mode):
         foff = va_to_file_offset(loads, va, 4)
         cur = raw[foff:foff + 4]
         if cur == orig:
@@ -75,15 +114,15 @@ def inspect_appfw(raw: bytes) -> dict:
             "state": state,
             "description": desc,
         })
-    overall = "patched" if states == {"patched"} else "stock" if states == {"stock"} else "invalid"
-    return {"status": overall, "sha256": hashlib.sha256(raw).hexdigest(), "sites": sites}
+    overall = "patched" if states == {"patched"} else "stock" if states == {"stock"} else "partial" if states == {"stock", "patched"} else "invalid"
+    return {"mode": mode, "status": overall, "sha256": hashlib.sha256(raw).hexdigest(), "sites": sites}
 
 
-def patch_appfw_bytes(raw: bytes) -> tuple[bytes, dict]:
+def patch_appfw_bytes(raw: bytes, *, mode: str = "all") -> tuple[bytes, dict]:
     loads = parse_elf64_load_segments(raw)
     out = bytearray(raw)
     edits = []
-    for va, orig, patched, desc in PATCH_SITES:
+    for va, orig, patched, desc in sites_for_mode(mode):
         foff = va_to_file_offset(loads, va, 4)
         cur = bytes(out[foff:foff + 4])
         if cur != orig:
@@ -99,10 +138,11 @@ def patch_appfw_bytes(raw: bytes) -> tuple[bytes, dict]:
             "description": desc,
         })
     result = bytes(out)
-    check = inspect_appfw(result)
+    check = inspect_appfw(result, mode=mode)
     if check["status"] != "patched":
         raise RuntimeError("Post-patch verification failed")
     return result, {
+        "mode": mode,
         "input_sha256": hashlib.sha256(raw).hexdigest(),
         "output_sha256": hashlib.sha256(result).hexdigest(),
         "bytes": len(result),
@@ -111,16 +151,24 @@ def patch_appfw_bytes(raw: bytes) -> tuple[bytes, dict]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Suppress A7M4 (6.02) Running on NTSC/PAL boot warning popups in appFw.so.")
+    parser = argparse.ArgumentParser(
+        description="Suppress A7M4 (6.02) Running on NTSC/PAL boot popups and XAVC HS 4:2:2 10bit popups in appFw.so."
+    )
     parser.add_argument("--input", required=True, type=Path, help="Input appFw.so path")
     parser.add_argument("--output", type=Path, help="Output patched appFw.so path (must differ from --input)")
+    parser.add_argument(
+        "--mode",
+        choices=("all", "ntsc-pal", "hs10bit"),
+        default="all",
+        help="Which popup group(s) to patch or verify (default: all)",
+    )
     parser.add_argument("--verify-only", action="store_true", help="Verify whether input appFw.so is already patched")
     parser.add_argument("--report", type=Path, help="Optional JSON report path")
     args = parser.parse_args(argv)
 
     raw = args.input.read_bytes()
     if args.verify_only:
-        info = inspect_appfw(raw)
+        info = inspect_appfw(raw, mode=args.mode)
         if args.report:
             args.report.write_text(json.dumps(info, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         print(json.dumps(info, ensure_ascii=False, indent=2))
@@ -133,7 +181,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.output.exists():
         parser.error(f"Refusing to overwrite existing output: {args.output}")
 
-    patched, summary = patch_appfw_bytes(raw)
+    patched, summary = patch_appfw_bytes(raw, mode=args.mode)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_bytes(patched)
     if args.report:
