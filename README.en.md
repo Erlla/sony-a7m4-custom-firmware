@@ -26,7 +26,7 @@
 > [!TIP]
 > **Filter and sound downloads**
 >
-> - **[α7 IV filter library](https://erlla.github.io/sony-a7m4-custom-firmware/)** · Browse Fujifilm, Ricoh, Kodak and Leica looks. Download each look as a camera JSON or Lightroom XMP file and check its mean and 95th-percentile ΔE00 and update date.
+> - **[α7 IV filter library (M4 Color Lab)](https://erlla.github.io/sony-a7m4-custom-firmware/)** & **[R5 / M4 filter library (#m4)](https://hearts-ace.github.io/sony-a7r5-custom-firmware/#m4)** · Download camera JSON looks for A7M4 (and Lightroom XMP profiles) and check color-error metrics and update dates.
 > - **[α7 IV sound library](https://erlla.github.io/sony-a7m4-custom-firmware/sounds.html)** · Preview and download WAV files for custom shutter and focus sounds.
 
 English · [中文](README.md)
@@ -55,7 +55,7 @@ https://github.com/Erlla/sony-a7m4-custom-firmware/blob/main/no-fastboot-install
 
 Help me operate my Sony A7M4. If I have not stated my goal, first ask whether I want to install firmware or only restore normal USB connectivity, then follow the appropriate workflow.
 
-For firmware installation, first ask whether I want to download the latest compatible custom firmware, matching LUT pack and audio pack. Wait for my selection before downloading. After downloading, tell me where the files are and how to place them on the memory card. After installation, explain how to use the features available in the firmware version actually installed.
+For firmware installation, first ask whether I want to download the latest compatible custom firmware (BODYDATA.DAT). Wait for my selection before downloading. After downloading, tell me where the firmware file is and how to place it on the memory card. LUT and sound packs are no longer bundled in Releases—provide the self-download links (LUTs: https://hearts-ace.github.io/sony-a7r5-custom-firmware/#m4 and https://erlla.github.io/sony-a7m4-custom-firmware/ ; Sounds: https://erlla.github.io/sony-a7m4-custom-firmware/sounds.html ) and their SD card folders. After installation, explain how to use the features available in the firmware version actually installed.
 
 During installation preparation, ask me to open the camera's MENU → Setup → USB → USB Connection Mode, select Mass Storage (MSC), and then connect the camera to the computer. Wait for me to confirm that the setting and connection are ready.
 
