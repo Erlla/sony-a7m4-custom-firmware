@@ -84,6 +84,39 @@ To verify that the full-frame `0x5002` + dual-core `SRC1` pipeline produces genu
 
 - **Verdict**: Total motion steps over all `3,629` inter-frame intervals are conserved exactly (`10,887 = 3,629 × 3`; rare zero-sum `(2, 4)` / `(1, 5)` pairs were confirmed via cross-track frame inspection as 180 Hz display-side VSync jitter). Both H.264 and H.265 full-frame 4K 60P deliver **100% true 59.94p independent exposures with 0 dropped frames and 0 duplicate frames**. (Tested at the higher-throughput NTSC 60P rate; PAL 50P recording and real proxy were verified on-camera separately without a dedicated 180 Hz track capture.)
 
+## On-Camera Sharpness & Image-Quality Benchmark (2026-12-10: 4KFF vs 3.5K OG vs 3.5K HD)
+
+Using the latest unified main firmware on ILCE-7M4 with an `FE 50mm F1.4 GM` locked on a tripod (`ISO 160`, `1/128 s`, Rec.709, all `59.94p 10-bit 4:2:2 H.264`), three full-frame `0x5002` formats were benchmarked side by side:
+- **`4KFF H264`** (`3840×2160` 16:9, 200.6 Mbps)
+- **`3.5K OG H264`** (`3456×2304` 3:2, 200.6 Mbps)
+- **`3.5K HD H264`** (`1920×1080` 16:9, 46.8 Mbps)
+
+Per-frame Sony RTMD metadata confirms all three clips run identically on **`0x5002` (`3504×2336` 2×2 binning, `11.551 ms` readout, `0xe405 = 7008×4672`)** with identical 1.00× full-frame horizontal FOV. Metrics below are measured on 24-frame static averages in Rec.709 linear light using unified physical scene coordinates (**LW/PW = line widths per picture width**):
+
+| Quantitative Metric | `4KFF H264`<br>(`3840×2160`) | `3.5K OG H264`<br>(`3456×2304`) | `3.5K HD H264`<br>(`1920×1080`) | Takeaway |
+|---|---:|---:|---:|---|
+| **Horizontal MTF50 (LW/PW · 16:9 LW/PH)** | **2470.3** (`1389.6`) | **2435.8** (`1370.1`) | 1869.0 (`1051.3`) | 4KFF & 3.5K OG virtually tied (+1.4%) |
+| **Vertical MTF50 (LW/PW · Nyquist MTF)** | **1875.3** (`0.241`) | **1884.8** (`0.362`) | 1467.1 (`0.320`) | Matching V-MTF50; 4KFF has lower vertical aliasing |
+| **H / V Edge Overshoot (%)** | 6.18% / **1.61%** | **5.15%** / 5.99% | 12.52% / 3.60% | 4KFF cleanest vertically; HD has strong H-sharpening |
+| **H 10%–90% Rise Width (‰PW)** | **0.403‰** | 0.413‰ | 0.557‰ | Steeper physical edge transitions on 4KFF & 3.5K OG |
+| **Fine Text / Footnote Gradient RMS** | **710.2** / **842.3** | 692.0 / 819.5 | 541.6 / 601.1 | 4KFF edges ahead by ~2.7%, far above 1080p |
+| **`>1080p` High-Freq Energy (×1e-4)** | 20.06 *(83%)* | **24.16** *(100%)* | 3.63 *(15%)* | **3.5K OG retains +20.4% more >1080p micro-detail** |
+| **Flat Temporal Noise: BG / White (×1e-3)** | 1.776 / 2.090 | 1.421 / 1.623 | **1.191** / **1.446** | 3.5K HD cleanest; 3.5K OG ~20% cleaner than 4KFF |
+| **Temporal Noise -6 dB BW H / V (LW/PW)** | **2679 / 1840** | **2705 / 1861** | 1920 / 1585 | Confirms identical `0x5002` sensor bandwidth |
+
+- **Key Takeaways**:
+  1. **`4KFF` and `3.5K OG` share the top resolution tier** with nearly identical H/V MTF50 (`2470/1875` vs `2436/1885 LW/PW`) and matching temporal noise bandwidth.
+  2. **ISP scaling trade-off**: `4KFF` (`~1.11×` upscale to standard 16:9 4K) yields slightly higher text gradient RMS (+2.6%) and lower vertical overshoot (`1.61%`) / aliasing; `3.5K OG` (near `1:1` native mapping) preserves **+20.4%** more `>1080p` fine detail, gentler horizontal overshoot (`5.15%`), and **~20% lower** flat-field temporal noise plus 3:2 framing headroom.
+  3. **`3.5K HD`** leverages true 3.3× area oversampling for the lowest temporal noise (`1.191×1e-3`, 53.9 dB SNR) and pushes horizontal MTF50 to `0.487 cy/px` (97% of 1080p Nyquist via `12.52%` edge sharpening), though constrained by the 1080p pixel ceiling.
+
+![Horizontal/Vertical MTF and ESF Overshoot Comparison](images/sharpness-mtf-esf.png)
+
+![2D Spatial PSD, >1080p Detail Energy, Temporal Noise Bandwidth and Autocorrelation](images/sharpness-psd-noise.png)
+
+![Sharpness Metrics Dashboard, Overshoot and Flat-Field Noise](images/sharpness-dashboard.png)
+
+![Nearest-Neighbor Physical-Scale Detail Crops Comparison](images/sharpness-detail-crops.png)
+
 ## Supported Bitrate Profiles & Validation Boundaries
 
 All 7 profiles across NTSC 60P and PAL 50P are supported:
