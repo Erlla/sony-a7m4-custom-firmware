@@ -84,38 +84,51 @@ To verify that the full-frame `0x5002` + dual-core `SRC1` pipeline produces genu
 
 - **Verdict**: Total motion steps over all `3,629` inter-frame intervals are conserved exactly (`10,887 = 3,629 × 3`; rare zero-sum `(2, 4)` / `(1, 5)` pairs were confirmed via cross-track frame inspection as 180 Hz display-side VSync jitter). Both H.264 and H.265 full-frame 4K 60P deliver **100% true 59.94p independent exposures with 0 dropped frames and 0 duplicate frames**. (Tested at the higher-throughput NTSC 60P rate; PAL 50P recording and real proxy were verified on-camera separately without a dedicated 180 Hz track capture.)
 
-## On-Camera Sharpness & Image-Quality Benchmark (2026-12-10: 4KFF vs 3.5K OG vs 3.5K HD)
+## On-Camera Sharpness & Image-Quality Benchmark (2026-12-11: 8-Format Custom vs Stock Shootout)
 
-Using the latest unified main firmware on ILCE-7M4 with an `FE 50mm F1.4 GM` locked on a tripod (`ISO 160`, `1/128 s`, Rec.709, all `59.94p 10-bit 4:2:2 H.264`), three full-frame `0x5002` formats were benchmarked side by side:
-- **`4KFF H264`** (`3840×2160` 16:9, 200.6 Mbps)
-- **`3.5K OG H264`** (`3456×2304` 3:2, 200.6 Mbps)
-- **`3.5K HD H264`** (`1920×1080` 16:9, 46.8 Mbps)
+Using the latest unified main firmware on ILCE-7M4 with an `FE 50mm F1.4 GM` locked on a tripod (byte-identical aperture `0x8000=d05f`, focus `0x8001=d1ad`, `ISO 250`, `1/128 s`, Rec.709, all 8 clips in **10-bit 4:2:2 H.264**, tripod drift `< 0.10 px`), 5 custom modes and 3 stock modes were benchmarked side by side:
 
-Per-frame Sony RTMD metadata confirms all three clips run identically on **`0x5002` (`3504×2336` 2×2 binning, `11.551 ms` readout, `0xe405 = 7008×4672`)** with identical 1.00× full-frame horizontal FOV. Metrics below are measured on 24-frame static averages in Rec.709 linear light using unified physical scene coordinates (**LW/PW = line widths per picture width**):
+| Format | Container / Bitrate | RTMD Readout (`0xe40e`) | Underlying Sensor Readout | Horizontal FOV |
+|---|---|---:|---|---:|
+| **`4KFF (3.5K Upscale)`** | `3840×2160` 59.94p · 200.7M | `11.551 ms` | `0x5002` Full-Frame 3.5K 2×2 Binning | 1.00× Full-Frame |
+| **`4KOG`** | `3840×2560` 23.98p · 97.6M | `31.758 ms` | Full-Frame 7K 3:2 Full Readout | 1.00× Full-Frame |
+| **`5.7KOG`** | `5760×3840` 23.98p · 298.1M | `31.758 ms` | Full-Frame 7K 3:2 Full Readout | 1.00× Full-Frame |
+| **`3.5KOG`** | `3456×2304` 23.98p · 97.1M | `12.168 ms` | Full-Frame 3.5K 3:2 2×2 Binning | 1.00× Full-Frame |
+| **`3.5K→HD`** | `1920×1080` 59.94p · 46.7M | `11.551 ms` | `0x5002` Full-Frame 3.5K → 1080p Oversampled | 1.00× Full-Frame |
+| **`Stock 4K24P (7K)`** | `3840×2160` 23.98p · 96.9M | `26.797 ms` | Stock Full-Frame 7K 16:9 Full Readout | 1.00× Full-Frame |
+| **`Stock 4K60P (Crop)`** | `3840×2160` 59.94p · 201.5M | `12.996 ms` | Stock APS-C 4.6K (`4672×2628`) Crop | **1.50× APS-C** |
+| **`Stock HD 60P`** | `1920×1080` 59.94p · 46.8M | `8.910 ms` | Stock `0x0b20` 2.3K (`2334×1314`) Skip/Bin | 1.00× Full-Frame |
 
-| Quantitative Metric | `4KFF H264`<br>(`3840×2160`) | `3.5K OG H264`<br>(`3456×2304`) | `3.5K HD H264`<br>(`1920×1080`) | Takeaway |
-|---|---:|---:|---:|---|
-| **Horizontal MTF50 (LW/PW · 16:9 LW/PH)** | **2470.3** (`1389.6`) | **2435.8** (`1370.1`) | 1869.0 (`1051.3`) | 4KFF & 3.5K OG virtually tied (+1.4%) |
-| **Vertical MTF50 (LW/PW · Nyquist MTF)** | **1875.3** (`0.241`) | **1884.8** (`0.362`) | 1467.1 (`0.320`) | Matching V-MTF50; 4KFF has lower vertical aliasing |
-| **H / V Edge Overshoot (%)** | 6.18% / **1.61%** | **5.15%** / 5.99% | 12.52% / 3.60% | 4KFF cleanest vertically; HD has strong H-sharpening |
-| **H 10%–90% Rise Width (‰PW)** | **0.403‰** | 0.413‰ | 0.557‰ | Steeper physical edge transitions on 4KFF & 3.5K OG |
-| **Fine Text / Footnote Gradient RMS** | **710.2** / **842.3** | 692.0 / 819.5 | 541.6 / 601.1 | 4KFF edges ahead by ~2.7%, far above 1080p |
-| **`>1080p` High-Freq Energy (×1e-4)** | 20.06 *(83%)* | **24.16** *(100%)* | 3.63 *(15%)* | **3.5K OG retains +20.4% more >1080p micro-detail** |
-| **Flat Temporal Noise: BG / White (×1e-3)** | 1.776 / 2.090 | 1.421 / 1.623 | **1.191** / **1.446** | 3.5K HD cleanest; 3.5K OG ~20% cleaner than 4KFF |
-| **Temporal Noise -6 dB BW H / V (LW/PW)** | **2679 / 1840** | **2705 / 1861** | 1920 / 1585 | Confirms identical `0x5002` sensor bandwidth |
+Metrics below are measured on **16-frame static averages in Rec.709 linear light** using unified physical coordinates (**LW/PW = line widths per picture width**). For **`Stock 4K60P (1.50× Crop)`**, MTF50, rise width, and temporal noise bandwidth are evaluated in its **recorded frame width (`W=3840`)** to fairly measure intrinsic 4K sharpness, while text gradient RMS and `>1080p` energy report **same-subject physical coordinates (`FF-PW`)** alongside frame-scaled reference values in parentheses:
+
+| Quantitative Metric | `4KFF`<br>(`3840×2160` 60p) | `4KOG`<br>(`3840×2560` 24p) | `5.7KOG`<br>(`5760×3840` 24p) | `3.5KOG`<br>(`3456×2304` 24p) | `3.5K→HD`<br>(`1920×1080` 60p) | `Stock 4K24P`<br>(`3840×2160` 24p) | `Stock 4K60P Crop`<br>(`3840×2160` 60p, 1.5×) | `Stock HD 60P`<br>(`1920×1080` 60p) | Takeaway |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| **H MTF50 (LW/PW · 16:9 LW/PH)** | 2552.6 (`1435.8`) | **3198.5** (`1799.2`) | **3529.0** (`1985.0`) | 2440.6 (`1372.9`) | 1754.0 (`986.6`) | **3188.5** (`1793.6`) | 2749.7 (`1546.7`) | 1554.7 (`874.5`) | 5.7KOG #1; 4KOG ≈ Stock 4K24P; 4KFF reaches 93% of cropped 4K60P; 3.5K→HD beats Stock HD by `+12.8%` |
+| **V MTF50 (LW/PW · Nyquist MTF)** | 2149.8 (`0.139`) | 2554.0 (`0.155`) | **3132.7** (`0.135`) | 2701.4\* (`0.374`) | 1484.3 (`0.293`) | 2575.3 (`0.242`) | 2605.1 (`0.227`) | 1501.5 (`0.334`) | 5.7KOG #1 & lowest aliasing; 4KFF clean (`0.139`); 3.5KOG nominal V-MTF50 boosted by vertical aliasing (`0.374`)\* |
+| **H / V Edge Overshoot (%)** | 5.46% / **1.77%** | 7.04% / 5.69% | **1.39%** / 1.28% | 4.39% / 7.45% | 8.65% / 6.63% | 7.44% / **0.61%** | **2.50%** / 2.12% | 10.56% / 5.55% | 5.7KOG & Stock 4K60P most natural; Stock 4K24P cleanest vertically; Stock HD strongest H-haloing (`10.56%`) |
+| **H 10%–90% Rise Width (‰PW)** | 0.401‰ | **0.318‰** | **0.308‰** | 0.415‰ | 0.576‰ | **0.321‰** | 0.405‰ | 0.646‰ | Steepest on 5.7KOG/4KOG/Stock 4K24P; 4KFF matches cropped 4K60P; 3.5K→HD clearly steeper than Stock HD |
+| **Fine Text / Footnote Grad RMS** | 706.9 / 857.3 | 790.6 / 966.1 | **843.6 / 1056.9** | 682.0 / 823.5 | 538.8 / 608.4 | 769.1 / 951.1 | **867.8 / 1103.9** *(frame 578.8/736.2)* | 491.0 / 555.5 | Full-frame: 5.7KOG > 4KOG > Stock 4K24P > 4KFF > 3.5KOG > 3.5K→HD > Stock HD; Crop 4K60P gains 1.5× reach |
+| **`>1080p` High-Freq Energy (×1e-4)** | 22.04 *(51%)* | **43.38** *(100%)* | **43.38** *(>4K: 4.49)* | 24.29 *(56%)* | 4.07 *(9%)* | 41.52 *(96%)* | **58.92** *(1.5× crop; frame 19.83)* | 1.83 *(4%)* | 7K oversampled modes lead FF; 3.5KOG keeps `+10.2%` more than 4KFF; 3.5K→HD has `2.22×` Stock HD |
+| **Flat Temporal Noise: BG / White (×1e-3)** | 1.891 / 2.130 | 2.603 / 2.877 | 3.259 / 3.642 | 1.809 / 2.071 | 1.542 / 1.711 | 2.586 / 2.903 | 3.744 / 4.185 ⚠️ | **1.215 / 1.393** | HD modes cleanest; 4KFF/3.5KOG ~28% cleaner than 7K 4K and **~50% cleaner** than cropped Stock 4K60P |
+| **Temporal Noise -6 dB BW H / V (LW/PW)** | 2751 / 2013 | 3191 / 2893 | **4194 / 3614** | 2890 / 1935 | 1920 / 1720 | 3262 / 3009 | 3051 / 2484 | 1758 / 1479 | Clearly separates readout tiers: 5.7K (4.2K) > 7K 4K (3.2K) ≈ 4.6K crop (3.1K) > 3.5K (2.8K) > 1080p |
+
+*\*Note: `3.5KOG`'s nominal V-MTF50 (`2701.4`) is lifted by vertical Nyquist aliasing (`0.374`) and vertical sharpening overshoot (`7.45%`); its true vertical temporal-noise bandwidth (`1935 LW/PW`) and vertical text gradient (`405.1`) remain slightly below `4KFF` (`2013 LW/PW` / `412.5`).*
 
 - **Key Takeaways**:
-  1. **`4KFF` and `3.5K OG` share the top resolution tier** with nearly identical H/V MTF50 (`2470/1875` vs `2436/1885 LW/PW`) and matching temporal noise bandwidth.
-  2. **ISP scaling trade-off**: `4KFF` (`~1.11×` upscale to standard 16:9 4K) yields slightly higher text gradient RMS (+2.6%) and lower vertical overshoot (`1.61%`) / aliasing; `3.5K OG` (near `1:1` native mapping) preserves **+20.4%** more `>1080p` fine detail, gentler horizontal overshoot (`5.15%`), and **~20% lower** flat-field temporal noise plus 3:2 framing headroom.
-  3. **`3.5K HD`** leverages true 3.3× area oversampling for the lowest temporal noise (`1.191×1e-3`, 53.9 dB SNR) and pushes horizontal MTF50 to `0.487 cy/px` (97% of 1080p Nyquist via `12.52%` edge sharpening), though constrained by the 1080p pixel ceiling.
+  1. **Overall per-frame resolution ranking (`LW/PW`)**: **`5.7KOG` > `4KOG` ≈ `Stock 4K24P` > `Stock 4K60P (Crop)` > `4KFF` ≳ `3.5KOG` >> `3.5K→HD` > `Stock HD 60P`**.
+  2. **`4KOG` matches `Stock 4K24P`**: Both derive from full-frame 7K readout with virtually identical H/V MTF50 (`3198.5` vs `3188.5`), rise width, and temporal noise; `4KOG` adds 3:2 Open Gate framing and `+2.8%–4.5%` fine-text energy while `Stock 4K24P` has the lowest vertical overshoot (`0.61%`) and 16% faster rolling-shutter readout.
+  3. **`4KFF (60p)` vs `Stock 4K60P (1.5× APS-C Crop)`**: Stock cropped 4K60P has `+7.7%` higher H-MTF50 (`2749.7` vs `2552.6`) and `+21.2%` higher V-MTF50 per frame width, at the cost of losing 55% of sensor area and suffering **nearly 2× higher temporal noise** (`3.744` vs `1.891 ×1e-3`). `4KFF` keeps 1.00× full-frame FOV, achieves **92.8%** of Stock 4K60P's horizontal sharpness with matching rise width, and cuts noise in half.
+  4. **`3.5K→HD` decisively outperforms `Stock HD 60P`**: Running on `0x5002` 3.5K oversampling (`11.551 ms`) vs stock `0x0b20` (`8.910 ms`), `3.5K→HD` leads by **`+12.8%` H-MTF50**, **`~9.6%` text/footnote gradient**, **`2.22×` `>1080p` residual energy**, and gentler horizontal edge overshoot (`8.65%` vs `10.56%`).
 
-![Horizontal/Vertical MTF and ESF Overshoot Comparison](images/sharpness-mtf-esf.png)
+![8-Format Horizontal/Vertical MTF, Small-Text 2D PSD and MTF50 Comparison](images/sharpness-mtf-psd.png)
 
-![2D Spatial PSD, >1080p Detail Energy, Temporal Noise Bandwidth and Autocorrelation](images/sharpness-psd-noise.png)
+![8-Format ESF Overshoot, Physical Rise Width, Flat Temporal Noise and -6 dB Bandwidth](images/sharpness-noise-esf.png)
 
-![Sharpness Metrics Dashboard, Overshoot and Flat-Field Noise](images/sharpness-dashboard.png)
+![Nearest-Neighbor Tiny Ingredient Text Comparison Across All 8 Formats](images/sharpness-tiny-text.png)
 
-![Nearest-Neighbor Physical-Scale Detail Crops Comparison](images/sharpness-detail-crops.png)
+![Nearest-Neighbor Ultra-Fine Footnote Text Comparison Across All 8 Formats](images/sharpness-footnote.png)
+
+![Nearest-Neighbor EAN-13 Barcode Resolution, Overshoot and Moire Comparison](images/sharpness-barcode.png)
 
 ## Supported Bitrate Profiles & Validation Boundaries
 
