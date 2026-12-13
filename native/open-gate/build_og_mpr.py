@@ -1,10 +1,11 @@
-"""Build pure firmware-branch OpenGate + 3.5K OG/HD libmpr.so from locally supplied base libmpr.so.
+"""Build pure firmware-branch OpenGate + 3.5K OG/HD + 4K60 FF libmpr.so from locally supplied base libmpr.so.
 
 Compiles og_mpr_branch.S into PHDR[15] (va=0x642000), places zero-init og_mpr_state in
-PHDR[16] .bss tail (va=0x650200..0x650240), installs 17 single-instruction B hooks (H0..H16),
-enables VideoParamComb==8 (HEVC FHD 4:2:2 10-bit LongGOP) across M1..M8 bitmasks, and
-optionally applies M9_MediaRateInhBypass (enabled by default; disable with --no-bypass-media-speed-check)
-while leaving all stock .rodata g_videoParamComb untouched.
+PHDR[16] .bss tail (va=0x650200..0x650240), installs 22 single-instruction B hooks (H0..H21:
+OpenGate/3.5K muxing & playback, H17..H20 4K FF H.264 140M/50M validation, H21 MR FIFO slot
+reclamation), enables VideoParamComb==8 (HEVC FHD 4:2:2 10-bit LongGOP) across M1..M8 bitmasks,
+and optionally applies M9_MediaRateInhBypass (enabled by default; disable with
+--no-bypass-media-speed-check) while leaving all stock .rodata g_videoParamComb untouched.
 """
 from __future__ import annotations
 
@@ -57,6 +58,22 @@ BINDINGS = {
     "vct_str_ctor": 0x245568,
     "vct_str_ret": 0x2467CC,
     "vct_str_stock": 0x2466EC,
+    "r357_match_codec_body": 0x569990,
+    "r357_match_info_body": 0x569AD4,
+    "ff_apply_hit": 0x514810,
+    "ff_apply_miss": 0x5147BC,
+    "ff_observe_hit": 0x56992C,
+    "ff_observe_miss": 0x5698D8,
+    "ff_info_4912_ok": 0x4912C4,
+    "ff_info_4912_miss": 0x491234,
+    "ff_info_6011_ok": 0x601188,
+    "ff_info_6011_miss": 0x6010E4,
+    # H21: MR native_result entries[16] FIFO reclamation bindings
+    "mr_state_base": 0x580000,
+    "mr_entries_sym": 0x580010,
+    "mr_alloc_normal": 0x5110E0,
+    "mr_alloc_zero_and_init": 0x511114,
+    "mr_alloc_drop": 0x5111A8,
 }
 
 HOOKS = [
@@ -77,6 +94,11 @@ HOOKS = [
     ("H14_mpf_pql_hevc", 0x11985C, "og_mpr_hook_mpf_pql_hevc", bytes.fromhex("e00d00b0")),
     ("H15_vct_enum",     0x250544, "og_mpr_hook_vct_enum",     bytes.fromhex("607a4079")),
     ("H16_vct_str",      0x2466E8, "og_mpr_hook_vct_str",      bytes.fromhex("017d00a9")),
+    ("H17_ff_apply",     0x514730, "og_mpr_hook_ff_apply",     bytes.fromhex("0d550114")),
+    ("H18_ff_observe",   0x56984C, "og_mpr_hook_ff_observe",   bytes.fromhex("cb000014")),
+    ("H19_ff_info_4912", 0x4912A0, "og_mpr_hook_ff_info_4912", bytes.fromhex("3b620314")),
+    ("H20_ff_info_6011", 0x601150, "og_mpr_hook_ff_info_6011", bytes.fromhex("94a2fd17")),
+    ("H21_mr_alloc",     0x5110D8, "og_mpr_hook_mr_alloc",     bytes.fromhex("1f430071")),
 ]
 
 # Enable VideoParamComb==8 (HEVC FHD 4:2:2 10-bit LongGOP, bit 8 = 0x0100) in all 8 bitmask getters

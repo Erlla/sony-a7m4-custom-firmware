@@ -415,6 +415,39 @@ r352_check_after_record:
     b    actions_after_record_ok
 .size r352_check_after_record, .-r352_check_after_record
 
+/* Main 6.03: Preserve user-chosen 4K 60/50p bitrate (0x53a / 0x537) in np_apply_actions:
+ * - r359_call_record_tramp @ 0x93011f0: sets w1 = r359_target_rec60() and tail-branches to 0x930234c
+ *   (preserving the exact frame-pointer chain expected by po_notify_prepare).
+ * - r359_check_after_rec60 @ 0x9301214: verifies post-write rec60 matches r359_target_rec60(). */
+.global r359_call_record_tramp
+.hidden r359_call_record_tramp
+.type r359_call_record_tramp, %function
+r359_call_record_tramp:
+    stp  x29, x30, [sp, #-0x30]!
+    mov  x29, sp
+    stp  x0, x2, [sp, #0x10]
+    bl   r359_target_rec60
+    mov  w1, w0
+    ldp  x0, x2, [sp, #0x10]
+    ldp  x29, x30, [sp], #0x30
+    b    native_np_call_record
+.size r359_call_record_tramp, .-r359_call_record_tramp
+
+.global r359_check_after_rec60
+.hidden r359_check_after_rec60
+.type r359_check_after_rec60, %function
+r359_check_after_rec60:
+    stp  x29, x30, [sp, #-0x20]!
+    mov  x29, sp
+    str  w8, [sp, #0x10]
+    bl   r359_target_rec60
+    ldr  w8, [sp, #0x10]
+    cmp  w8, w0
+    ldp  x29, x30, [sp], #0x20
+    b.ne actions_mismatch
+    b    actions_after_rec60_ok
+.size r359_check_after_rec60, .-r359_check_after_rec60
+
 /* 8. np_call_frame (0x930231c) & np_call_record (0x9302368):
  *    Pure leaf inline check of frontend_state_sym using ONLY x8, x9 (preserves x0, x1, x2, x30!).
  */
@@ -565,12 +598,33 @@ r357_po_step_and_value:
     b    po_notify_reject
 .Lpos_chk_rec:
     cmp  w9, #0x53a
-    b.eq .Lpos_rec_ok
+    b.eq .Lpos_rec_s4k
     cmp  w9, #0x537
     b.ne po_notify_reject
-.Lpos_rec_ok:
+.Lpos_rec_hs4k:
     mov  w12, #4
     cmp  w15, #8
+    b.eq po_notify_value_ok
+    cmp  w15, #12
+    b.eq po_notify_value_ok
+    cmp  w15, #16
+    b.eq po_notify_value_ok
+    cmp  w15, #21
+    b.eq po_notify_value_ok
+    cmp  w15, #26
+    b.eq po_notify_value_ok
+    b    po_notify_reject
+.Lpos_rec_s4k:
+    mov  w12, #4
+    cmp  w15, #8
+    b.eq po_notify_value_ok
+    cmp  w15, #13
+    b.eq po_notify_value_ok
+    cmp  w15, #14
+    b.eq po_notify_value_ok
+    cmp  w15, #23
+    b.eq po_notify_value_ok
+    cmp  w15, #25
     b.eq po_notify_value_ok
     b    po_notify_reject
 .size r357_po_step_and_value, .-r357_po_step_and_value
@@ -603,7 +657,7 @@ r357_r_po_obs_rec:
 .size r357_r_po_obs_rec, .-r357_r_po_obs_rec
 
 /* 11. movie_after @ 0x930ab08 (w0 = nu_native_file_get()):
- *     Check file == target_file, active frame_rate <= 1, active rec60 == 8.
+ *     Check file == target_file, active frame_rate <= 1, active rec60 == r359_target_rec60().
  */
 .global r357_movie_after_check
 .hidden r357_movie_after_check
@@ -617,7 +671,9 @@ r357_movie_after_check:
     cmp  w0, #1
     b.hi movie_after_fail
     bl   r357_snapshot_rec60_get
-    cmp  w0, #8
+    mov  w20, w0
+    bl   r359_target_rec60
+    cmp  w20, w0
     b.ne movie_after_fail
     b    movie_after_pass
 .size r357_movie_after_check, .-r357_movie_after_check
@@ -680,12 +736,18 @@ r357_ap_lineage_match:
     ldr  w14, [x3, #0x17c]      /* vq */
     cmp  w11, #2
     b.ne .Lapl_vpc0
-    cmp  w14, #0x16
+    cmp  w14, #0x16             /* 200M 4:2:2 10bit */
+    b.eq ap_lineage_hit
+    cmp  w14, #0x25             /* 140M 4:2:2 10bit (Main 6.08) */
+    b.eq ap_lineage_hit
+    cmp  w14, #0x0e             /*  50M 4:2:2 10bit (Main 6.08) */
     b.eq ap_lineage_hit
     b    ap_lineage_miss
 .Lapl_vpc0:
     cbnz w11, .Lapl_vpc7
-    cmp  w14, #0x0d
+    cmp  w14, #0x0d             /* 150M 4:2:0 8bit */
+    b.eq ap_lineage_hit
+    cmp  w14, #0x0e             /*  50M 4:2:0 8bit (Main 6.08) */
     b.eq ap_lineage_hit
     b    ap_lineage_miss
 .Lapl_vpc7:

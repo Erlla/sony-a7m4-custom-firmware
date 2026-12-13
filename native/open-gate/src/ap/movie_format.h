@@ -2,13 +2,11 @@
 #ifndef OG_MOVIE_FORMAT_H
 #define OG_MOVIE_FORMAT_H
 #include <stdint.h>
-#include "event_log.h"
 #include "og.h"
 
 typedef struct {
     og_mode mode;
-    char label[32];
-    uint32_t width, height, fps_num, fps_den, target_bitrate;
+    uint32_t width, height;
 } og_movie_profile;
 
 typedef struct {
@@ -53,8 +51,6 @@ typedef struct {
     og_switch_result result, failure;
     uint64_t request_id, context_id;
     int recovering, cancelled, save_pending;
-    void *trace_user;
-    void (*trace)(void *, const og_event *);
 } og_movie_switch;
 
 static inline int og_mode_is_legacy_og(og_mode m) { return m == OG_4K_32 || m == OG_57K_32; }
@@ -66,13 +62,18 @@ static inline int og_fps_matches_tv(uint32_t fps, int ntsc)
 {
     return ntsc ? (fps == 0u || fps == 2u || fps == 4u) : (fps == 1u || fps == 3u);
 }
+/* Valid XAVC S 4K 24p (0x53c: 16/18/22) and 25p (0x53b: 14/18/22) bitrates for Legacy OG. */
+static inline int og_valid_legacy_og_quality(uint32_t q, int ntsc)
+{
+    return ntsc ? (q == 16u || q == 18u || q == 22u)
+                : (q == 14u || q == 18u || q == 22u);
+}
 
-void og_movie_set_trace(og_movie_switch *, void (*)(void *, const og_event *), void *);
+extern const og_native_values og_a7m4_values;
+
 const og_movie_profile *og_movie_profile_for(og_mode mode);
 og_switch_result og_movie_switch_init(og_movie_switch *, const og_native_values *,
                                       const og_movie_ops *, const og_movie_observation *);
-og_switch_result og_movie_target(const og_native_values *, og_mode,
-                                 const og_movie_config *ordinary, og_movie_config *out);
 og_switch_result og_movie_target_for(const og_native_values *, og_mode, int ntsc,
                                      const og_movie_config *ordinary, og_movie_config *out);
 og_switch_result og_movie_request(og_movie_switch *, const og_movie_config *,
@@ -81,7 +82,4 @@ og_switch_result og_movie_safe_point(og_movie_switch *, uint64_t,
                                      const og_movie_observation *, int parameters_quiesced);
 og_switch_result og_movie_complete(og_movie_switch *, uint64_t, int native_result,
                                    const og_movie_observation *);
-og_switch_result og_movie_cancel(og_movie_switch *, uint64_t);
-int og_movie_frame_rate_allowed(const og_movie_switch *, uint32_t frame_rate);
-int og_movie_can_record(const og_movie_switch *, const og_movie_observation *);
 #endif

@@ -24,12 +24,13 @@ def _load_module(name: str, path: Path):
     return mod
 
 
-def _make_synthetic_common_uxc(count: int, first_rid: int) -> bytes:
-    """Build a valid synthetic UXC\\0 common language bank."""
+def _make_synthetic_common_uxc(count: int, first_rid: int, *, magic: bytes = b"uxc\x07") -> bytes:
+    """Build a valid synthetic common UXC bank with exact libObj.so odd/even h3 encoding."""
     stored_first = first_rid + 0x1C000000
     base = (16 + 2 * count + 3) & ~3
-    header = bytearray(b"UXC\x00" + b"\x00\x00\x00\x00" + b"\x00\x00\x00\x00")
-    header.extend(struct.pack("<I", count * 0x1001))
+    h3 = (((count + 1) // 2) << 13) | count
+    header = bytearray(magic + b"\x00\x00\x00\x00" + b"\x00\x00\x00\x00")
+    header.extend(struct.pack("<I", h3))
     offsets = bytearray(b"\xff\xff" * count)
     payload = bytearray()
     for i in range(count):
@@ -120,13 +121,29 @@ def test_og_uxc_extends_all_languages_and_preserves_existing(tmp_path: Path):
     mod = _load_module("build_og_uxc", OG_DIR / "build_og_uxc.py")
     raw = _make_synthetic_common_uxc(count=10, first_rid=0x0204E886)
 
-    for fname, expected_title in (
-        ("string_simplifiedchinese.uxc", "片门全开"),
-        ("string_traditionalchinese.uxc", "片門全開"),
-        ("string_english.uxc", "Open Gate"),
+    for fname, expected_title, expected_pp, expected_proxy in (
+        (
+            "string_simplifiedchinese.uxc",
+            "片门全开",
+            "已开启图片配置文件，自定义创意外观不会生效",
+            "代理录制开启后无法使用片门全开功能",
+        ),
+        (
+            "string_traditionalchinese.uxc",
+            "片門全開",
+            "已開啟相片設定檔，自訂風格外觀不會生效",
+            "代理錄製開啟後無法使用片門全開功能",
+        ),
+        (
+            "string_english.uxc",
+            "Open Gate",
+            "Picture Profile On: Look inactive",
+            "Cannot use Open Gate when\nProxy Recording is On.",
+        ),
     ):
         rid, patched = mod.extend_shared_uxc(raw, fname)
         assert rid == 0x0204E890
+        assert len(patched) % 4 == 0
         parsed = mod.parse_uxc(patched)
         assert parsed[0x0204E886] == "entry_0"
         assert parsed[0x0204E88F] == "entry_9"
@@ -137,6 +154,20 @@ def test_og_uxc_extends_all_languages_and_preserves_existing(tmp_path: Path):
         assert parsed[0x0204E897] == "XAVC S 3.5K OG"
         assert parsed[0x0204E898] == "XAVC S 3.5K HD"
         assert parsed[0x0204E899] == "XAVC HS 3.5K HD"
+        assert parsed[0x0204E89A] == expected_pp
+        assert parsed[0x0204E89B] == expected_proxy
+
+    # Regression check: odd entry count must produce Sony libObj.so's exact aligned data_base.
+    raw_odd = _make_synthetic_common_uxc(count=9, first_rid=0x0204E887, magic=b"UXC\x00")
+    rid_odd, patched_odd = mod.extend_shared_uxc(raw_odd, "string_english.uxc")
+    assert rid_odd == 0x0204E890
+    odd_count, odd_base, _ = mod.uxc_layout(patched_odd)
+    assert odd_count == 21
+    assert odd_base == 60
+    parsed_odd = mod.parse_uxc(patched_odd)
+    assert parsed_odd[0x0204E887] == "entry_0"
+    assert parsed_odd[0x0204E88F] == "entry_8"
+    assert parsed_odd[0x0204E89B] == "Cannot use Open Gate when\nProxy Recording is On."
 
     wrong = _make_synthetic_common_uxc(count=4, first_rid=0x0204E800)
     with pytest.raises(ValueError, match="expected 0x204e890"):
@@ -222,17 +253,25 @@ def test_open_gate_manifest_designs_and_builders():
     assert manifest["ap"]["native_bindings"]["native_exposure_mode"] == "0x2909cc8"
     assert manifest["ap"]["native_bindings"]["previous_toggle_super_35mm"] == "0x2598470"
     assert manifest["ap"]["native_bindings"]["previous_set_super_35mm"] == "0x25c9f90"
-    assert manifest["cp"]["hooks_count"] == 37
+    assert manifest["ap"]["menu"]["uxc_pp_lut_inactive_id"] == "0x0204e89a"
+    assert manifest["ap"]["menu"]["uxc_proxy_og_caution_id"] == "0x0204e89b"
+    assert manifest["ap"]["menu"]["photo_mode_selection_enabled"] is True
+    assert manifest["ap"]["slim_runtime"]["event_log_writer_removed"] is True
+    assert manifest["ap"]["slim_runtime"]["tick_hz"] == 50
+    assert (ROOT / manifest["ap"]["slim_runtime"]["tick_worker_source"]).exists()
+    assert (ROOT / manifest["ap"]["lineage_reclaim_hooks"]["source"]).exists()
+    assert (ROOT / manifest["cp"]["ddx_bad_pixel_correction"]["source"]).exists()
+    assert manifest["cp"]["hooks_count"] == 50
     assert manifest["cp"]["xn_protected_range"] == "0x0011c000..0x0011e000"
     assert "0x449274" in manifest["cp"]["clock_control_guard_hooks"]
     assert "0x44e392" in manifest["cp"]["clock_control_guard_hooks"]
-    assert manifest["cp"]["rw_shadow_pool"]["drec_cache"] == "0x00115be0"
-    assert manifest["cp"]["rw_shadow_pool"]["drec_lock"] == "0x00115bec"
-    assert manifest["mpr"]["hooks_count"] == 17
+    assert manifest["cp"]["rw_shadow_pool"]["drec_cache"] == "0x00117180"
+    assert manifest["cp"]["rw_shadow_pool"]["drec_lock"] == "0x0011718c"
+    assert manifest["mpr"]["hooks_count"] == 22
     assert manifest["mpr"]["comb8_mask_patches"] == 8
-    assert manifest["avcam"]["synthetic_descriptors"] == 93
-    assert manifest["avcam"]["hevc_profiles"] == 40
-    assert manifest["avcam"]["avc_profiles"] == 53
+    assert manifest["avcam"]["synthetic_descriptors"] == 103
+    assert manifest["avcam"]["hevc_profiles"] == 46
+    assert manifest["avcam"]["avc_profiles"] == 57
 
     for rel in (
         manifest["mpr"]["builder"],
@@ -255,7 +294,8 @@ def test_open_gate_manifest_designs_and_builders():
 
 def test_ff_4k60_manifest_sources_and_builders():
     manifest = json.loads((FF_DIR / "reference-layout.json").read_text("utf-8"))
-    assert len(manifest["mpr"]["supported_profiles"]) == 7
+    assert len(manifest["mpr"]["supported_profiles"]) == 10
+    assert manifest["cp"]["drive_mode_stby"] == "0x5002"
     assert manifest["menu_uxc"]["banks"] == 34
 
     for key in ("ap", "infra", "mpr", "cp", "avcam"):
@@ -270,7 +310,7 @@ def test_ff_4k60_manifest_sources_and_builders():
 def test_suppress_popups_patcher_all_modes(tmp_path: Path):
     manifest = json.loads((POPUP_DIR / "reference-layout.json").read_text("utf-8"))
     assert len(manifest["patches"]) == 2
-    assert len(manifest["hs10bit_patches"]) == 13
+    assert len(manifest["hs10bit_patches"]) == 31
     assert (ROOT / manifest["patcher"]).exists()
     py_compile.compile(str(ROOT / manifest["patcher"]), doraise=True)
 
@@ -279,6 +319,7 @@ def test_suppress_popups_patcher_all_modes(tmp_path: Path):
         (0x01B49000, 0x4000, {va: orig for va, orig, _, _ in mod.HS10BIT_SITES if 0x01B49000 <= va < 0x01B4D000}),
         (0x01CDD000, 0x1000, {va: orig for va, orig, _, _ in mod.HS10BIT_SITES if 0x01CDD000 <= va < 0x01CDE000}),
         (0x02108000, 0x2000, {va: orig for va, orig, _, _ in mod.NTSC_PAL_SITES}),
+        (0x04066000, 0x14000, {va: orig for va, orig, _, _ in mod.HS10BIT_SITES if 0x04066000 <= va < 0x0407A000}),
     ])
 
     assert mod.inspect_appfw(stock, mode="all")["status"] == "stock"
@@ -290,15 +331,15 @@ def test_suppress_popups_patcher_all_modes(tmp_path: Path):
     assert mod.inspect_appfw(p_np, mode="hs10bit")["status"] == "stock"
     assert mod.inspect_appfw(p_np, mode="all")["status"] == "partial"
 
-    # Mode: hs10bit only (13 sites)
+    # Mode: hs10bit only (31 sites)
     p_hs, s_hs = mod.patch_appfw_bytes(stock, mode="hs10bit")
-    assert len(s_hs["edits"]) == 13
+    assert len(s_hs["edits"]) == 31
     assert mod.inspect_appfw(p_hs, mode="hs10bit")["status"] == "patched"
     assert mod.inspect_appfw(p_hs, mode="ntsc-pal")["status"] == "stock"
 
-    # Mode: all (15 sites)
+    # Mode: all (33 sites)
     p_all, s_all = mod.patch_appfw_bytes(stock, mode="all")
-    assert len(s_all["edits"]) == 15
+    assert len(s_all["edits"]) == 33
     assert mod.inspect_appfw(p_all, mode="all")["status"] == "patched"
     with pytest.raises(ValueError, match="Unexpected bytes"):
         mod.patch_appfw_bytes(p_all, mode="all")

@@ -26,17 +26,51 @@ extern int og_35k_hd_active(void);
 extern int og_fps_lock_hs4k_active(void);
 extern int og_fps_lock_s4k_kind(void);
 extern int og_sq_mode_active(void);
-extern const volatile uint32_t *native_frame_get(void);
-extern const volatile uint32_t *native_shd_frame_get(void);
+extern int og_movie_dial_active(void);
+extern int og_live_movie_active(void);
+extern int og_movie_or_still_menu_allowed(void);
+extern uint32_t og_deferred_custom_raw(void);
+extern int og_movie_adapter_commit_deferred(uint32_t alias);
+extern void og_movie_adapter_clear_for_stock_override(void);
+extern int og_r358_ff_active(void);
+extern void og_build_ordinary_hint(const og_native_values *native, og_mode mode,
+                                   const og_movie_observation *obs, og_movie_config *out);
 
 static _Alignas(8) uint8_t leaf_image[0xc0], rows[15u + OG_NATIVE_EXTRA_ROWS][0x80];
-_Alignas(8) uint8_t og_native_option_cache[(OG_NATIVE_ALIAS_LAST + 1) * 24];
+_Alignas(8) uint8_t og_native_option_cache[(OG_NATIVE_CACHE_MAX_ALIAS + 1u) * 24];
+
+/* Main 6.06: Statically built 6-row table for MID 48 (PRM 0x53a, XAVC S 4K 60p/50p Recording Setting).
+ * 100% pure 32-bit integers (ZERO pointers / ZERO relocations), pointed to directly by the canonical
+ * MID 48 leaf @ 0x597d8f0 (+0x54=6, +0x58/.rela.dyn -> og_s4k60_rec60_rows) so BOTH leaf_map[48]
+ * (0x50d7268) AND the MID 35 "Record Setting" composite menu container (0x5937598) see all 6 rows
+ * with authentic Sony titles, help IDs, and shooting-screen / Fn-menu icons (icon0 @ +0x20, icon1 @ +0x24). */
+#define S4K60_ROW(alias, title, help, ic0, ic1, vis, raw_val, dis_word) \
+    { (alias), (alias), (title), 0xffffffffu, (help), 0xffffffffu, 0x000004cfu, 0x00000101u, \
+      (ic0), (ic1), 0xffffffffu, 0xffffffffu, (vis), (raw_val), 0x0000053au, 0x00004e21u, \
+      0x00004e21u, 0x00010001u, 0x00010000u, 0x00010001u, 0x00010001u, 0x00010001u, 0x00010001u, 0x00010000u, \
+      0x00000001u, 0x00010001u, 0x00010001u, 0x00360036u, 0x00550029u, (dis_word), 0x0000004fu, 0x00000000u }
+
+const uint32_t og_s4k60_rec60_rows[3u + OG_NATIVE_REC60_EXTRA_ROWS][32] = {
+    /* [0] Stock 200M 4:2:2 10bit (raw=8, alias=235, dis=0xb5) */
+    S4K60_ROW(0x000000ebu, 0x0200a4c9u, 0x020085b8u, 0x02003aaau, 0x02003aabu, 0x00000000u, 0x00000008u, 0x001200b5u),
+    /* [1] Stock 150M 4:2:0 8bit (raw=13, alias=236, dis=0xb6) */
+    S4K60_ROW(0x000000ecu, 0x0200a4c4u, 0x020085b3u, 0x02003aa0u, 0x02003aa1u, 0x00000000u, 0x0000000du, 0x001200b6u),
+    /* [2] NEW 140M 4:2:2 10bit (raw=14, alias=5647, dis=0xb5, authentic icons from 0x53b[0]) */
+    S4K60_ROW(OG_NATIVE_ALIAS_S4K60_140M, 0x0200a4c2u, 0x020085b1u, 0x02003a9cu, 0x02003a9du, 0x00000000u, 0x0000000eu, 0x001200b5u),
+    /* [3] NEW 50M 4:2:2 10bit (raw=23, alias=5648, dis=0xb5, authentic icons from 0x53e[0]) */
+    S4K60_ROW(OG_NATIVE_ALIAS_S4K60_50M_10B, 0x0200a4d8u, 0x020085c6u, 0x02003c30u, 0x02003af5u, 0x00000000u, 0x00000017u, 0x001200b5u),
+    /* [4] NEW 50M 4:2:0 8bit (raw=25, alias=5649, dis=0xb6, authentic icons from 0x53e[1]) */
+    S4K60_ROW(OG_NATIVE_ALIAS_S4K60_50M_8B, 0x0200a4d7u, 0x020085c5u, 0x02003b9bu, 0x02003bf3u, 0x00000000u, 0x00000019u, 0x001200b6u),
+    /* [5] Stock --- (raw=30, alias=237, dis=0xb7) */
+    S4K60_ROW(0x000000edu, 0x0200a0d7u, 0x0200a0d7u, 0xffffffffu, 0xffffffffu, 0x0000005eu, 0x0000001eu, 0x001200b7u),
+};
+#undef S4K60_ROW
 extern uint8_t port_option_cache[sizeof og_native_option_cache]
     __attribute__((alias("og_native_option_cache")));
 static og_movie_switch *engine;
 static og_native_observe observe;
 static og_native_resolve resolve;
-static uint32_t candidate, staged, base_rows;
+static uint32_t candidate, staged, staged_age, base_rows;
 static uint32_t (*stock_get)(void);
 static void (*stock_set)(uint32_t);
 static int (*stock_commit)(uint32_t);
@@ -59,47 +93,30 @@ int og_native_menu_stock_commit(uint32_t alias)
     return stock_commit ? stock_commit(alias) : native_format_commit(alias);
 }
 
-int og_native_menu_disabled(void)
+static int menu_disabled_common(og_native_predicate stock_fn, int require_proxy_off)
 {
-    if (og_sq_mode_active()) return 1;
+    if (!og_movie_or_still_menu_allowed()) return 1;
     og_movie_observation current;
-    if (!engine || !observe || !resolve) return 1;
-    if (observe(&current)) return 1;
+    if (!engine || !observe || !resolve || observe(&current)) return 1;
     if (engine->phase != OG_SWITCH_IDLE) return 1;
-    if (stock_disabled && stock_disabled()) return 1;
-    /* Enabled in BOTH NTSC and PAL movie modes when full-frame / forced-crop and Proxy is Off. */
-    return !current.ready || !current.movie || current.proxy ||
+    if (stock_fn && stock_fn()) return 1;
+    return !current.ready || (require_proxy_off && current.proxy) ||
            current.recording || current.writer_busy ||
            (current.readout != OG_READOUT_FULL && current.readout != OG_READOUT_FORCED_CROP);
 }
 
-int og_native_menu_disabled_hd(void)
+/* OG 3:2 rows (5641..5644): Proxy OFF required; 3.5K HD rows (5645..5646): Proxy allowed. */
+int og_native_menu_disabled(void) { return menu_disabled_common(stock_disabled, 1); }
+int og_native_menu_disabled_hd(void) { return menu_disabled_common(stock_disabled_hd, 0); }
+
+static int menu_disabled_ff_common(og_native_predicate stock_fn)
 {
-    if (og_sq_mode_active()) return 1;
-    og_movie_observation current;
-    if (!engine || !observe || !resolve) return 1;
-    if (observe(&current)) return 1;
-    if (engine->phase != OG_SWITCH_IDLE) return 1;
-    if (stock_disabled_hd && stock_disabled_hd()) return 1;
-    /* 0x5002 3.5K HD allows Proxy Recording ON and works in BOTH NTSC & PAL full-frame movie mode. */
-    return !current.ready || !current.movie ||
-           current.recording || current.writer_busy ||
-           (current.readout != OG_READOUT_FULL && current.readout != OG_READOUT_FORCED_CROP);
+    if (!og_movie_or_still_menu_allowed() || og_manual_apsc_crop_active()) return 1;
+    return stock_fn ? stock_fn() : 0;
 }
 
-int og_native_menu_disabled_ff_s4k(void)
-{
-    if (og_sq_mode_active()) return 1;
-    if (og_manual_apsc_crop_active()) return 1;
-    return stock_disabled ? stock_disabled() : 0;
-}
-
-int og_native_menu_disabled_ff_hs4k(void)
-{
-    if (og_sq_mode_active()) return 1;
-    if (og_manual_apsc_crop_active()) return 1;
-    return stock_disabled_hs4k ? stock_disabled_hs4k() : 0;
-}
+int og_native_menu_disabled_ff_s4k(void) { return menu_disabled_ff_common(stock_disabled); }
+int og_native_menu_disabled_ff_hs4k(void) { return menu_disabled_ff_common(stock_disabled_hs4k); }
 
 /* Main 7.08 Items #3 & #4: Rec Frame Rate option visibility (0x1c9f0c4) & disabled (0x1c9f054) wrappers.
  * - 3.5K S/HS HD (modes 5 & 6): hide & disable 120p (vis 0x37/0x3c, dis 0x86) and 100p (vis 0x38, dis 0x87).
@@ -107,52 +124,31 @@ int og_native_menu_disabled_ff_hs4k(void)
  * - H.264 FF (0x530, kind==1): hide & disable all options except 60p/50p.
  * - 4K OG / 5.7K OG (0x530, kind==2): hide & disable all options except 24p/25p.
  * Stock modes & 3.5K S/HS OG (modes 3 & 4) delegate 100% to native stock predicates. */
-static int eval_vis_hide_35k_hd(uint32_t idx)
+static int eval_vis_if(uint32_t idx, int hide)
 {
-    if (og_35k_hd_active()) return 0;
+    if (hide) return 0;
     og_native_predicate fn = native_option_vis_predicate(idx);
     return fn ? fn() : 1;
 }
-static int eval_dis_lock_35k_hd(uint32_t idx)
+static int eval_dis_if(uint32_t idx, int lock)
 {
-    if (og_35k_hd_active()) return 1;
-    og_native_predicate fn = native_option_predicate(idx);
-    return fn ? fn() : 0;
-}
-static int eval_vis_lock_hs_ff(uint32_t idx)
-{
-    if (og_fps_lock_hs4k_active()) return 0;
-    og_native_predicate fn = native_option_vis_predicate(idx);
-    return fn ? fn() : 1;
-}
-static int eval_dis_lock_hs_ff(uint32_t idx)
-{
-    if (og_fps_lock_hs4k_active()) return 1;
+    if (lock) return 1;
     og_native_predicate fn = native_option_predicate(idx);
     return fn ? fn() : 0;
 }
 /* mask bit 0 (1): block in H.264 FF; mask bit 1 (2): block in 4K/5.7K OG */
-static int eval_vis_lock_s4k(uint32_t idx, int block_mask)
+static int s4k_fps_blocked(int block_mask)
 {
     int k = og_fps_lock_s4k_kind();
-    if (k && (block_mask & (1 << (k - 1)))) return 0;
-    og_native_predicate fn = native_option_vis_predicate(idx);
-    return fn ? fn() : 1;
-}
-static int eval_dis_lock_s4k(uint32_t idx, int block_mask)
-{
-    int k = og_fps_lock_s4k_kind();
-    if (k && (block_mask & (1 << (k - 1)))) return 1;
-    og_native_predicate fn = native_option_predicate(idx);
-    return fn ? fn() : 0;
+    return (k && (block_mask & (1 << (k - 1)))) ? 1 : 0;
 }
 
-#define DEF_VIS_35K(x)       static int vis_35k_##x(void) { return eval_vis_hide_35k_hd(x##u); }
-#define DEF_DIS_35K(x)       static int dis_35k_##x(void) { return eval_dis_lock_35k_hd(x##u); }
-#define DEF_VIS_HSFF(x)      static int vis_hsff_##x(void) { return eval_vis_lock_hs_ff(x##u); }
-#define DEF_DIS_HSFF(x)      static int dis_hsff_##x(void) { return eval_dis_lock_hs_ff(x##u); }
-#define DEF_VIS_S4K(x, m)    static int vis_s4k_##x(void) { return eval_vis_lock_s4k(x##u, m); }
-#define DEF_DIS_S4K(x, m)    static int dis_s4k_##x(void) { return eval_dis_lock_s4k(x##u, m); }
+#define DEF_VIS_35K(x)       static int vis_35k_##x(void) { return eval_vis_if(x##u, og_35k_hd_active()); }
+#define DEF_DIS_35K(x)       static int dis_35k_##x(void) { return eval_dis_if(x##u, og_35k_hd_active()); }
+#define DEF_VIS_HSFF(x)      static int vis_hsff_##x(void) { return eval_vis_if(x##u, og_fps_lock_hs4k_active()); }
+#define DEF_DIS_HSFF(x)      static int dis_hsff_##x(void) { return eval_dis_if(x##u, og_fps_lock_hs4k_active()); }
+#define DEF_VIS_S4K(x, m)    static int vis_s4k_##x(void) { return eval_vis_if(x##u, s4k_fps_blocked(m)); }
+#define DEF_DIS_S4K(x, m)    static int dis_s4k_##x(void) { return eval_dis_if(x##u, s4k_fps_blocked(m)); }
 
 DEF_VIS_35K(0x37) DEF_VIS_35K(0x38) DEF_VIS_35K(0x3c)
 DEF_DIS_35K(0x86) DEF_DIS_35K(0x87)
@@ -258,68 +254,173 @@ static uint32_t config_raw(const og_movie_config *cfg)
 
 uint32_t og_native_menu_get(void)
 {
-    if (og_sq_mode_active()) return stock_get();
+    if (!og_movie_or_still_menu_allowed()) return stock_get();
     if (staged) return candidate;
-    if (engine) {
-        if (engine->phase == OG_SWITCH_WAITING || engine->phase == OG_SWITCH_APPLIED)
-            return config_raw(&engine->target);
-        uint32_t r = mode_to_raw(engine->active.mode);
-        if (r) return r;
+    if (og_live_movie_active()) {
+        if (engine) {
+            if (engine->phase == OG_SWITCH_WAITING || engine->phase == OG_SWITCH_APPLIED)
+                return config_raw(&engine->target);
+            uint32_t r = mode_to_raw(engine->active.mode);
+            if (r) return r;
+        }
+        return stock_get();
     }
+    uint32_t def_custom = og_deferred_custom_raw();
+    if (def_custom) return def_custom;
     return stock_get();
+}
+
+static int is_ff_alias(uint32_t alias)
+{
+    return alias == OG_NATIVE_ALIAS_FF_S4K || alias == OG_NATIVE_ALIAS_FF_HS4K;
+}
+
+static int is_ff_raw(uint32_t value)
+{
+    return value == 0x70003504u || value == 0x60003504u;
+}
+
+static int is_custom_og_raw(uint32_t value)
+{
+    return value >= OG_NATIVE_RAW_4K && value <= OG_NATIVE_RAW_35K_HS_HD;
+}
+
+static og_mode alias_to_og_mode(uint32_t alias)
+{
+    if (alias >= OG_NATIVE_ALIAS_4K && alias <= OG_NATIVE_ALIAS_LAST)
+        return (og_mode)(1u + (alias - OG_NATIVE_ALIAS_4K));
+    return OG_OFF;
+}
+
+static uint8_t *find_leaf_node(void *leaf_map, uint32_t mid)
+{
+    uint8_t *node = *(uint8_t **)((uint8_t *)leaf_map + 16);
+    while (node && word(node, 32) != mid)
+        node = *(uint8_t **)(node + (mid < word(node, 32) ? 16 : 24));
+    return node;
 }
 
 void og_native_menu_set(uint32_t value)
 {
     staged = 0;
+    staged_age = 0;
     uint32_t total = base_rows + OG_NATIVE_EXTRA_ROWS;
     for (unsigned i = 0; i < total; i++) if (raw(i) == value) {
-        if (i < base_rows && stock_path()) { stock_set(value); return; }
-        candidate = value; staged = 1; return;
+        /* Main 6.08 (Bug #2): NEVER invoke stock_set() for 4KFF (0x70003504/0x60003504) or while
+         * 4KFF/OG/3.5K is active! Fn menu (0x1ba5b50/0x1ba5c0c) calls leaf->set then leaf->commit
+         * 5 us later; stock_set(ff_raw) grabbed R358 phase=1 with source=1 (bypassing r312_commit),
+         * colliding with og_native_menu_commit (error=2 BUSY -> bounce back to stock 4K 100M) and
+         * risking phase=1/staged lockups. Pure stock->stock still delegates to stock_set(). */
+        if (!is_custom_og_raw(value) && !is_ff_raw(value) &&
+            stock_path() && !og_r358_ff_active() && !og_deferred_custom_raw()) {
+            stock_set(value);
+            return;
+        }
+        candidate = value; staged = 1; staged_age = 0; return;
     }
 }
 
-void og_native_menu_cancel(void) { staged = 0; }
+void og_native_menu_cancel(void) { staged = 0; staged_age = 0; }
+
+void og_native_menu_tick_cleanup(void)
+{
+    if (!staged) return;
+    if (++staged_age >= 5u) {
+        staged = 0;
+        staged_age = 0;
+    }
+}
 
 int og_native_menu_commit(uint32_t alias)
 {
     og_movie_config target, ordinary;
     og_movie_observation current;
     staged = 0;
-    if (og_sq_mode_active() &&
-        (alias == OG_NATIVE_ALIAS_FF_S4K || alias == OG_NATIVE_ALIAS_FF_HS4K ||
+    staged_age = 0;
+    if (!og_movie_or_still_menu_allowed() &&
+        (is_ff_alias(alias) ||
          (alias >= OG_NATIVE_ALIAS_4K && alias <= OG_NATIVE_ALIAS_LAST)))
         return OG_SWITCH_UNSUPPORTED;
     uint32_t total = base_rows + OG_NATIVE_EXTRA_ROWS;
     for (unsigned i = 0; i < total; i++) if (word(rows[i], 0) == alias) {
-        if (i < base_rows && stock_path()) return stock_commit(alias);
+        og_mode mode = alias_to_og_mode(alias);
+        int live_movie = og_live_movie_active();
+        /* Main 6.09 R5 + Main 6.17 Feature #3: Outside Movie Live View (Still Photo mode,
+         * S&Q/Timelapse, or Playback/Post-USB Menu):
+         * - Stock movie formats clear stale OG/3.5K & deferred 4KFF intents and call stock_commit().
+         * - All 8 custom movie formats (when Still Photo or Normal Movie Playback/USB) route through
+         *   og_movie_adapter_commit_deferred() to update the backing carrier + persistent intent
+         *   without touching live CP/MPR, jumping directly into that mode upon switching to Movie. */
+        if (!live_movie) {
+            if (mode == OG_OFF && !is_ff_alias(alias)) {
+                og_movie_adapter_clear_for_stock_override();
+                return stock_commit(alias);
+            }
+            return og_movie_adapter_commit_deferred(alias);
+        }
+        int ff_active = og_r358_ff_active();
+        if (mode == OG_OFF && stock_path() && (!ff_active || is_ff_alias(alias)))
+            return stock_commit(alias);
         if (!engine || !observe || !resolve || observe(&current)) return OG_SWITCH_NOT_READY;
-        og_mode mode = (i >= base_rows) ? (og_mode)(1u + (i - base_rows)) : OG_OFF;
-        const og_movie_config *hint = 0;
         if (mode == OG_OFF) {
             if (resolve(raw(i), &ordinary)) return OG_SWITCH_UNSUPPORTED;
-            hint = &ordinary;
-        } else if (og_mode_is_35k_og(mode)) {
-            const volatile uint32_t *fp = native_frame_get();
-            ordinary = current.config;
-            ordinary.mode = OG_OFF;
-            ordinary.format = engine->native.xavc_s_4k;
-            ordinary.frame_rate = fp ? *fp : (current.ntsc ? 0u : 1u);
-            ordinary.quality = 0u;
-            hint = &ordinary;
-        } else if (og_mode_is_35k_hd(mode)) {
-            const volatile uint32_t *fp = native_shd_frame_get();
-            ordinary = current.config;
-            ordinary.mode = OG_OFF;
-            ordinary.format = 8u;
-            ordinary.frame_rate = fp ? *fp : (current.ntsc ? 0u : 1u);
-            ordinary.quality = 0u;
-            hint = &ordinary;
+        } else {
+            og_build_ordinary_hint(&engine->native, mode, &current, &ordinary);
         }
-        og_switch_result result = og_movie_target_for(&engine->native, mode, current.ntsc, hint, &target);
-        return result == OG_SWITCH_OK ? og_movie_request(engine, &target, &current) : result;
+        og_switch_result result = og_movie_target_for(&engine->native, mode, current.ntsc, &ordinary, &target);
+        if (result != OG_SWITCH_OK) return result;
+        /* Main 6.06 Bug #1 fix: exiting active 4K FF (H.264/H.265) to ANY stock format bypasses R312's
+         * broken single-codec rollback (0x930854c -> PRM 0x556=0 -> WDT reboot) and routes cleanly
+         * through adapter_submit() -> r359_prepare_og_exit() -> HD park -> target stock format.
+         * Save/restore engine->active if og_movie_request() rejects (e.g. busy/recording) so sentinel
+         * ff_raw can never linger in engine->active! */
+        og_movie_config saved_active = engine->active;
+        int ff_sentinel_set = 0;
+        if (mode == OG_OFF && !is_ff_alias(alias) && ff_active &&
+            engine->active.mode == OG_OFF && engine->phase == OG_SWITCH_IDLE) {
+            uint32_t ff_raw = (current.config.format == 7u) ? 0x70003504u : 0x60003504u;
+            current.config.format = ff_raw;
+            engine->active = current.config;
+            ff_sentinel_set = 1;
+        }
+        og_switch_result req_rc = og_movie_request(engine, &target, &current);
+        if (ff_sentinel_set && req_rc != OG_SWITCH_PENDING && req_rc != OG_SWITCH_OK)
+            engine->active = saved_active;
+        return req_rc;
     }
     return OG_SWITCH_INVALID;
+}
+
+struct menu_opt_pair { uint32_t key, pad; const void *value; };
+struct menu_alias_pair { uint32_t key, value; };
+
+static void register_menu_rows(void *option_map, void *parent_map, void *secondary_map,
+                               void *canonical_map, const struct menu_opt_pair *opts,
+                               const struct menu_alias_pair *parents,
+                               const struct menu_alias_pair *canon, unsigned count)
+{
+    register_option(option_map, opts, opts + count);
+    register_parent(parent_map, parents, parents + count);
+    register_secondary(secondary_map, canon, canon + count);
+    register_canonical(canonical_map, canon, canon + count);
+}
+
+static void install_s4k60_recset_menu(void *option_map, void *parent_map,
+                                      void *secondary_map, void *canonical_map)
+{
+    /* Canonical MID 48 leaf @ 0x597d8f0 already points directly to og_s4k60_rec60_rows[6]
+     * (covering both leaf_map[48] AND the MID 35 Record Setting container @ 0x5937598).
+     * Register the 3 new option aliases (5647..5649) into the 4 menu registries. */
+    struct menu_opt_pair opts[OG_NATIVE_REC60_EXTRA_ROWS];
+    struct menu_alias_pair parents[OG_NATIVE_REC60_EXTRA_ROWS], canon[OG_NATIVE_REC60_EXTRA_ROWS];
+    for (unsigned i = 0; i < OG_NATIVE_REC60_EXTRA_ROWS; i++) {
+        uint32_t a = og_s4k60_rec60_rows[2u + i][0];
+        opts[i] = (struct menu_opt_pair){ a, 0u, og_s4k60_rec60_rows[2u + i] };
+        parents[i] = (struct menu_alias_pair){ a, 48u };
+        canon[i] = (struct menu_alias_pair){ a, a };
+    }
+    register_menu_rows(option_map, parent_map, secondary_map, canonical_map,
+                       opts, parents, canon, OG_NATIVE_REC60_EXTRA_ROWS);
 }
 
 int og_native_menu_install(const void *source, void *leaf_map, void *option_map,
@@ -328,63 +429,81 @@ int og_native_menu_install(const void *source, void *leaf_map, void *option_map,
 {
     uint32_t n = word(source, 0x54);
     if ((n != 13u && n != 15u) || !titles) return 0;
-    uint8_t *node = *(uint8_t **)((uint8_t *)leaf_map + 16);
-    while (node && word(node, 32) != 34)
-        node = *(uint8_t **)(node + (34 < word(node, 32) ? 16 : 24));
+    uint8_t *node = find_leaf_node(leaf_map, 34u);
     if (!node) return 0;
+    const uint8_t *src_rows = *(const uint8_t *const *)((const uint8_t *)source + 0x58);
+    if (!src_rows) return 0;
     memcpy(leaf_image, source, sizeof leaf_image);
-    memcpy(rows, *(const void *const *)((const uint8_t *)source + 0x58), n * 0x80u);
     /* Locate stock XAVC HS 4K (136), XAVC S 4K (137), XAVC S HD (138) and R358 FF (5638/5639) rows. */
-    unsigned hs4k_idx = n, s4k_idx = n, shd_idx = n;
+    unsigned hs4k_idx = n, s4k_idx = n, shd_idx = n, ff_s_idx = n, ff_hs_idx = n;
     for (unsigned i = 0; i < n; i++) {
-        uint32_t a = word(rows[i], 0);
+        uint32_t a = word(src_rows + i * 0x80u, 0);
         if (a == 136u) hs4k_idx = i;
         else if (a == 137u) s4k_idx = i;
         else if (a == 138u) shd_idx = i;
+        else if (a == OG_NATIVE_ALIAS_FF_S4K) ff_s_idx = i;
+        else if (a == OG_NATIVE_ALIAS_FF_HS4K) ff_hs_idx = i;
     }
     if (s4k_idx >= n || shd_idx >= n) return 0;
     base_rows = n;
     stock_get = *(uint32_t (*const *)(void))((const uint8_t *)source + 0x78);
     stock_set = *(void (*const *)(uint32_t))((const uint8_t *)source + 0x80);
     stock_commit = *(int (*const *)(uint32_t))((const uint8_t *)source + 0x88);
-    stock_disabled = native_option_predicate(word(rows[s4k_idx], 0x74) & 0xffffu);
-    stock_disabled_hs4k = (hs4k_idx < n) ? native_option_predicate(word(rows[hs4k_idx], 0x74) & 0xffffu)
-                                         : stock_disabled;
-    stock_disabled_hd = native_option_predicate(word(rows[shd_idx], 0x74) & 0xffffu);
-    /* Main 7.27: Route R358 custom FF rows (5638/5639) through S&Q-aware disable predicates. */
-    for (unsigned i = 0; i < n; i++) {
-        uint32_t a = word(rows[i], 0);
-        if (a == OG_NATIVE_ALIAS_FF_S4K)
-            put(rows[i], 0x74, (word(rows[i], 0x74) & 0xffff0000u) | OG_NATIVE_DISABLE_INDEX_FF_S);
-        else if (a == OG_NATIVE_ALIAS_FF_HS4K)
-            put(rows[i], 0x74, (word(rows[i], 0x74) & 0xffff0000u) | OG_NATIVE_DISABLE_INDEX_FF_HS);
+    stock_disabled = native_option_predicate(word(src_rows + s4k_idx * 0x80u, 0x74) & 0xffffu);
+    stock_disabled_hs4k = (hs4k_idx < n)
+                              ? native_option_predicate(word(src_rows + hs4k_idx * 0x80u, 0x74) & 0xffffu)
+                              : stock_disabled;
+    stock_disabled_hd = native_option_predicate(word(src_rows + shd_idx * 0x80u, 0x74) & 0xffffu);
+
+    /* Main 6.06 Menu Order: all 8 custom formats BEFORE stock formats in exact order:
+     *   4KFF H264 (5638), 4KFF H265 (5639), 4KOG (5641), 5.7K OG (5642),
+     *   3.5KOG H264 (5644), 3.5KOG H265 (5643), 3.5KHD H264 (5645), 3.5KHD H265 (5646),
+     * followed by all stock formats in original relative order. */
+    unsigned out = 0u;
+    if (ff_s_idx < n) {
+        memcpy(rows[out], src_rows + ff_s_idx * 0x80u, 0x80u);
+        /* Main 6.19: Use stock XAVC S 4K list icon (+0x0c = 0x02002a74) instead of R358's generic XAVC S (0x0200142a). */
+        put(rows[out], 0x0cu, word(src_rows + s4k_idx * 0x80u, 0x0cu));
+        put(rows[out], 0x74, (word(rows[out], 0x74) & 0xffff0000u) | OG_NATIVE_DISABLE_INDEX_FF_S);
+        out++;
     }
-    put(leaf_image, 0x54, n + OG_NATIVE_EXTRA_ROWS);
-    ptr(leaf_image, 0x58, rows);
-    ptr(leaf_image, 0x78, og_native_menu_get);
-    ptr(leaf_image, 0x80, og_native_menu_set);
-    ptr(leaf_image, 0x88, og_native_menu_commit);
-    struct pair { uint32_t key, pad; const void *value; } options[OG_NATIVE_EXTRA_ROWS];
-    struct alias { uint32_t key, value; } parents[OG_NATIVE_EXTRA_ROWS], canonical[OG_NATIVE_EXTRA_ROWS];
-    for (unsigned i = 0; i < OG_NATIVE_EXTRA_ROWS; i++) {
+    if (ff_hs_idx < n) {
+        memcpy(rows[out], src_rows + ff_hs_idx * 0x80u, 0x80u);
+        put(rows[out], 0x74, (word(rows[out], 0x74) & 0xffff0000u) | OG_NATIVE_DISABLE_INDEX_FF_HS);
+        out++;
+    }
+    static const uint8_t og_order[OG_NATIVE_EXTRA_ROWS] = { 0u, 1u, 3u, 2u, 4u, 5u };
+    struct menu_opt_pair options[OG_NATIVE_EXTRA_ROWS];
+    struct menu_alias_pair parents[OG_NATIVE_EXTRA_ROWS], canonical[OG_NATIVE_EXTRA_ROWS];
+    for (unsigned k = 0; k < OG_NATIVE_EXTRA_ROWS; k++) {
+        unsigned i = og_order[k];
         uint32_t alias = OG_NATIVE_ALIAS_4K + i;
         uint32_t title = titles[i];
         int is_hd = (i >= 4u); /* i=4 -> 5645 (S 3.5K HD), i=5 -> 5646 (HS 3.5K HD) */
         unsigned tmpl = is_hd ? shd_idx : s4k_idx;
         uint32_t dis_idx = is_hd ? OG_NATIVE_DISABLE_INDEX_HD : OG_NATIVE_DISABLE_INDEX;
-        memcpy(rows[n + i], rows[tmpl], 0x80);
-        put(rows[n + i], 0, alias); put(rows[n + i], 4, alias);
-        put(rows[n + i], 8, title); put(rows[n + i], 0x10, title);
-        put(rows[n + i], 0x34, OG_NATIVE_RAW_4K + i);
-        put(rows[n + i], 0x74, (word(rows[n + i], 0x74) & 0xffff0000u) | dis_idx);
-        options[i] = (struct pair){ alias, 0, rows[n + i] };
-        parents[i] = (struct alias){ alias, 34 };
-        canonical[i] = (struct alias){ alias, alias };
+        memcpy(rows[out], src_rows + tmpl * 0x80u, 0x80u);
+        put(rows[out], 0, alias); put(rows[out], 4, alias);
+        put(rows[out], 8, title); put(rows[out], 0x10, title);
+        put(rows[out], 0x34, OG_NATIVE_RAW_4K + i);
+        put(rows[out], 0x74, (word(rows[out], 0x74) & 0xffff0000u) | dis_idx);
+        options[k] = (struct menu_opt_pair){ alias, 0, rows[out] };
+        parents[k] = (struct menu_alias_pair){ alias, 34 };
+        canonical[k] = (struct menu_alias_pair){ alias, alias };
+        out++;
     }
-    register_option(option_map, options, options + OG_NATIVE_EXTRA_ROWS);
-    register_parent(parent_map, parents, parents + OG_NATIVE_EXTRA_ROWS);
-    register_secondary(secondary_map, canonical, canonical + OG_NATIVE_EXTRA_ROWS);
-    register_canonical(canonical_map, canonical, canonical + OG_NATIVE_EXTRA_ROWS);
+    for (unsigned i = 0; i < n; i++) {
+        if (i == ff_s_idx || i == ff_hs_idx) continue;
+        memcpy(rows[out++], src_rows + i * 0x80u, 0x80u);
+    }
+    put(leaf_image, 0x54, out);
+    ptr(leaf_image, 0x58, rows);
+    ptr(leaf_image, 0x78, og_native_menu_get);
+    ptr(leaf_image, 0x80, og_native_menu_set);
+    ptr(leaf_image, 0x88, og_native_menu_commit);
+    register_menu_rows(option_map, parent_map, secondary_map, canonical_map,
+                       options, parents, canonical, OG_NATIVE_EXTRA_ROWS);
     ptr(node, 40, leaf_image);
+    install_s4k60_recset_menu(option_map, parent_map, secondary_map, canonical_map);
     return 1;
 }

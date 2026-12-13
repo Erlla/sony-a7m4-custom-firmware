@@ -11,6 +11,11 @@ uint32_t og_movie_adapter_active_mode(void);
 int og_35k_hd_active(void);
 int og_fps_lock_hs4k_active(void);
 int og_fps_lock_s4k_kind(void);
+int og_live_movie_active(void);
+uint32_t og_deferred_ff_raw(void);
+void og_movie_adapter_clear_for_stock_override(void);
+void og_build_ordinary_hint(const og_native_values *native, og_mode mode,
+                            const og_movie_observation *obs, og_movie_config *out);
 int port_hs_fps_leaf_disabled(void);
 int port_s4k_fps_leaf_disabled(void);
 
@@ -30,4 +35,5 @@ void port_vdf_set_yuv_layout_ipc(uint32_t ch, const uint8_t *req, uint32_t req_l
 /* Diagnostics / test inspection helpers. */
 uint32_t og_movie_adapter_phase(void);
 const og_movie_switch *og_movie_adapter_engine(void);
+uint32_t og_rec_start_blocked_reason(void);
 #endif

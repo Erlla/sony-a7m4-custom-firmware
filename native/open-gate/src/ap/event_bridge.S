@@ -2,47 +2,22 @@
     .arch armv8-a+fp+simd
     .text
     .balign 4
-    .macro callback name,id,index
-    .global \name
-    .type \name,%function
-\name:
-    stp x29,x30,[sp,#-224]!
-    mov x29,sp
-    stp x0,x1,[sp,#16]
-    stp x2,x3,[sp,#32]
-    stp x4,x5,[sp,#48]
-    stp x6,x7,[sp,#64]
-    mrs x9,nzcv
-    stp x8,x9,[sp,#80]
-    stp q0,q1,[sp,#96]
-    stp q2,q3,[sp,#128]
-    stp q4,q5,[sp,#160]
-    stp q6,q7,[sp,#192]
-    mov w1,#\id
-    bl port_trace_mpr_callback
-    ldp q6,q7,[sp,#192]
-    ldp q4,q5,[sp,#160]
-    ldp q2,q3,[sp,#128]
-    ldp q0,q1,[sp,#96]
-    ldp x8,x9,[sp,#80]
-    msr nzcv,x9
-    ldp x6,x7,[sp,#64]
-    ldp x4,x5,[sp,#48]
-    ldp x2,x3,[sp,#32]
-    ldp x0,x1,[sp,#16]
-    adrp x16,port_previous_mpr_callbacks
-    add x16,x16,:lo12:port_previous_mpr_callbacks
-    ldr x16,[x16,#(\index*8)]
-    ldp x29,x30,[sp],#224
-    br x16
-    .size \name,.-\name
-    .endm
-    callback port_mpr_enter_callback,0x1030,0
-    callback port_mpr_stopped_callback,0x1007,1
-    callback port_mpr_written_callback,0x1009,2
-    callback port_mpr_all_written_callback,0x100a,3
-    callback port_mpr_exit_callback,0x1031,4
-    callback port_mpr_started_callback,0x1006,5
+    /* Only the route manager's disconnect has the source pin at caller FP+0x30.
+     * Other users of the native receive path must keep their original ABI. */
+    .global port_proxy_disconnect_reply
+    .type port_proxy_disconnect_reply,%function
+port_proxy_disconnect_reply:
+    ldr x3,[x29,#8]
+    adrp x4,native_disconnect_return
+    add x4,x4,:lo12:native_disconnect_return
+    cmp x3,x4
+    b.eq 1f
+    b previous_proxy_disconnect_reply
+1:
+    ldr x3,[x29]
+    add x3,x3,#0x30
+    b proxy_observe_disconnect
+    .size port_proxy_disconnect_reply,.-port_proxy_disconnect_reply
 
     .macro save_run_registers
     stp x0,x1,[sp,#16]
@@ -69,31 +44,28 @@
     ldp x0,x1,[sp,#16]
     .endm
 
-    .global port_mpr_rec_start
-    .type port_mpr_rec_start,%function
-port_mpr_rec_start:
+    .macro callback name,id,index
+    .global \name
+    .type \name,%function
+\name:
     stp x29,x30,[sp,#-224]!
     mov x29,sp
     save_run_registers
-    bl port_trace_rec_start
+    mov w1,#\id
+    bl port_trace_mpr_callback
     restore_run_registers
+    adrp x16,port_previous_mpr_callbacks
+    add x16,x16,:lo12:port_previous_mpr_callbacks
+    ldr x16,[x16,#(\index*8)]
     ldp x29,x30,[sp],#224
-    b previous_mpr_rec_start
-    .size port_mpr_rec_start,.-port_mpr_rec_start
-
-/* Chain into R358's previous_sequence_run (0x9303c94), which saves/restores and executes blr x1. */
-    .global port_sequence_run
-    .type port_sequence_run,%function
-port_sequence_run:
-    stp x29,x30,[sp,#-224]!
-    mov x29,sp
-    save_run_registers
-    mov w1,#0
-    bl port_trace_sequence_run
-    restore_run_registers
-    ldp x29,x30,[sp],#224
-    b previous_sequence_run
-    .size port_sequence_run,.-port_sequence_run
+    br x16
+    .size \name,.-\name
+    .endm
+    callback port_mpr_enter_callback,0x1030,0
+    callback port_mpr_stopped_callback,0x1007,1
+    callback port_mpr_all_written_callback,0x100a,2
+    callback port_mpr_exit_callback,0x1031,3
+    callback port_mpr_started_callback,0x1006,4
 
     .global port_sequence_return
     .type port_sequence_return,%function
@@ -102,38 +74,11 @@ port_sequence_return:
     mov x29,sp
     save_run_registers
     mov x0,x20
-    mov w1,#1
-    bl port_trace_sequence_run
+    bl port_on_sequence_return
     restore_run_registers
     ldp x29,x30,[sp],#224
     b previous_sequence_return
     .size port_sequence_return,.-port_sequence_return
-
-    .global port_enter_registered
-    .type port_enter_registered,%function
-port_enter_registered:
-    stp x29,x30,[sp,#-224]!
-    mov x29,sp
-    save_run_registers
-    bl port_trace_enter_registered
-    restore_run_registers
-    ldp x29,x30,[sp],#224
-    mov x0,x23
-    b continue_enter_registered
-    .size port_enter_registered,.-port_enter_registered
-
-    .global port_enter_accepted
-    .type port_enter_accepted,%function
-port_enter_accepted:
-    str w1,[x0,#8]
-    stp x29,x30,[sp,#-224]!
-    mov x29,sp
-    save_run_registers
-    bl port_trace_enter_accepted
-    restore_run_registers
-    ldp x29,x30,[sp],#224
-    b continue_enter_accepted
-    .size port_enter_accepted,.-port_enter_accepted
 
 /* Patch at R358 fn_9306e84 (0x9306f04): accept BOTH R358's UI wrapper return addr (x12=0x93073fc)
  * AND OpenGate's Phase-3 FF commit bridge return addr (og_r358_commit_ff_ret).
@@ -227,41 +172,22 @@ og_r358_commit_ff_inner:
  *       that populate [x23,#0xa80] -> 0x242e758 album badge icon switch):
  *       return 6 ONLY for valid HEVC LongGOP 1920x1080 (maps to patched 0x020024dc "XAVC HS HD" bitmap!),
  *       tail-branching to stock 0x36054dc for all other clips! */
-    .global og_hevc_hd_fmt_556c
-    .type og_hevc_hd_fmt_556c,%function
-og_hevc_hd_fmt_556c:
-    cmp w1,#2
+    .macro hevc_hd_fmt_hook name,reg,hit,miss
+    .global \name
+    .type \name,%function
+\name:
+    cmp \reg,#2
     b.eq 1f
-    cmp w1,#3
+    cmp \reg,#3
     b.eq 1f
-    b hevc_hd_556c_miss
+    b \miss
 1:
-    b hevc_hd_556c_hit
-    .size og_hevc_hd_fmt_556c,.-og_hevc_hd_fmt_556c
-
-    .global og_hevc_hd_fmt_5618
-    .type og_hevc_hd_fmt_5618,%function
-og_hevc_hd_fmt_5618:
-    cmp w1,#2
-    b.eq 1f
-    cmp w1,#3
-    b.eq 1f
-    b hevc_hd_5618_miss
-1:
-    b hevc_hd_5618_hit
-    .size og_hevc_hd_fmt_5618,.-og_hevc_hd_fmt_5618
-
-    .global og_hevc_hd_fmt_cc88
-    .type og_hevc_hd_fmt_cc88,%function
-og_hevc_hd_fmt_cc88:
-    cmp w3,#2
-    b.eq 1f
-    cmp w3,#3
-    b.eq 1f
-    b hevc_hd_cc88_miss
-1:
-    b hevc_hd_cc88_hit
-    .size og_hevc_hd_fmt_cc88,.-og_hevc_hd_fmt_cc88
+    b \hit
+    .size \name,.-\name
+    .endm
+    hevc_hd_fmt_hook og_hevc_hd_fmt_556c,w1,hevc_hd_556c_hit,hevc_hd_556c_miss
+    hevc_hd_fmt_hook og_hevc_hd_fmt_5618,w1,hevc_hd_5618_hit,hevc_hd_5618_miss
+    hevc_hd_fmt_hook og_hevc_hd_fmt_cc88,w3,hevc_hd_cc88_hit,hevc_hd_cc88_miss
 
     .global og_hevc_hd_ui_fmt_54dc
     .type og_hevc_hd_ui_fmt_54dc,%function
@@ -281,3 +207,503 @@ og_hevc_hd_ui_fmt_54dc:
 1:
     b stock_sidb_54dc
     .size og_hevc_hd_ui_fmt_54dc,.-og_hevc_hd_ui_fmt_54dc
+
+/* Main 6.04 fix: Live 6.03 proved that C wrapper port_cp_movie_format @ 0x035f8e30 shifted sp by
+ * 0x80 and changed 0x35ed6e0's saved LR from 0x035f8e34 to 0x093a1ba8, causing R310's 0x093091f8
+ * frame validator ([x8,#8]==0x035f8e34 && [x8]==x8+0xa0) to return 0 on 100% of CMD 0x4000 calls.
+ * As a result, r310_ca_encode NEVER expanded 4K FF CMD 0x4000 from 20B -> 164B, CP R356_FF_FLAG
+ * (0x00116ae0) stayed 0, and 4K FF stayed in 0x0b20 (2334x1314) for every LV and recording.
+ *
+ * Fix:
+ *   - port_cp_movie_format (hooked at 0x035f8e30 via BL): run pre-sync/trace, restore ALL regs +
+ *     exact stock sp/x29/x30 (0x035f8e34), and tail-branch directly to previous_cp_movie_format
+ *     (0x35ed6e0) with a 100% unmodified stock stack frame!
+ *   - port_cp_movie_format_epilogue (hooked at 0x035f8e44 via B): run post-trace/on_cp_reply
+ *     after 0x35ed6e0 returns, then replay stock epilogue (ldp x19,x20,[sp,#0x10]; ldp x29,x30,[sp],#0x50; ret). */
+    .global port_cp_movie_format
+    .type port_cp_movie_format,%function
+port_cp_movie_format:
+    stp x29,x30,[sp,#-224]!
+    mov x29,sp
+    save_run_registers
+    ldr x6,[sp]               /* caller x29 (0x35f8ba0 frame key) */
+    bl port_cp_movie_format_pre
+    restore_run_registers
+    ldp x29,x30,[sp],#224
+    b previous_cp_movie_format
+    .size port_cp_movie_format,.-port_cp_movie_format
+
+    .global port_cp_movie_format_epilogue
+    .type port_cp_movie_format_epilogue,%function
+port_cp_movie_format_epilogue:
+    stp x29,x30,[sp,#-224]!
+    mov x29,sp
+    save_run_registers
+    ldr x0,[sp]               /* caller x29 (0x35f8ba0 frame key) */
+    mov x1,x19                /* 20B CMD 0x4000 input buffer (x29 + 0x38) */
+    add x2,x0,#0x28           /* 12B CMD 0x4000 reply buffer (x29 + 0x28) */
+    bl port_cp_movie_format_post
+    restore_run_registers
+    ldp x29,x30,[sp],#224
+    ldp x19,x20,[sp,#0x10]
+    ldp x29,x30,[sp],#0x50
+    ret
+    .size port_cp_movie_format_epilogue,.-port_cp_movie_format_epilogue
+
+/* Main 6.06: XAVC S 4K 60p/50p (PRM 0x53a) expanded bitrate mapper (18 stock 0x6c8 sites).
+ * Input: w0 = PRM 0x53a raw value, x28 = output parameter struct.
+ *   8  (200M 4:2:2 10bit) -> [x28,#0xd0]=0x12, [x28,#0xd4]=1
+ *   13 (150M 4:2:0 8bit)  -> [x28,#0xd0]=0x10, [x28,#0xd4]=0
+ *   14 (140M 4:2:2 10bit) -> [x28,#0xd0]=0x0f, [x28,#0xd4]=1
+ *   23 (50M  4:2:2 10bit) -> [x28,#0xd0]=0x08, [x28,#0xd4]=1
+ *   25 (50M  4:2:0 8bit)  -> [x28,#0xd0]=0x08, [x28,#0xd4]=0
+ * Returns w0 = 1 if matched, 0 otherwise; preserves ALL other registers (x1..x28). */
+    .global port_map_s4k60_recset
+    .type port_map_s4k60_recset,%function
+port_map_s4k60_recset:
+    cmp w0,#8
+    b.eq 1f
+    cmp w0,#13
+    b.eq 2f
+    cmp w0,#14
+    b.eq 3f
+    cmp w0,#23
+    b.eq 4f
+    cmp w0,#25
+    b.eq 5f
+    mov w0,#0
+    ret
+1:
+    mov w0,#0x12
+    b 6f
+3:
+    mov w0,#0x0f
+    b 6f
+4:
+    mov w0,#0x08
+6:
+    str w0,[x28,#0xd0]
+    mov w0,#1
+    str w0,[x28,#0xd4]
+    ret
+2:
+    mov w0,#0x10
+    b 7f
+5:
+    mov w0,#0x08
+7:
+    stp w0,wzr,[x28,#0xd0]
+    mov w0,#1
+    ret
+    .size port_map_s4k60_recset,.-port_map_s4k60_recset
+
+/* Main 6.06: XAVC S 4K 60p/50p (PRM 0x53a) status/SD-speed ID mapper at 0x2edd83c.
+ * Input: w2 = PRM 0x53a raw value. Sets w21 to Sony native bitrate status ID and branches to 0x2edd628. */
+    .global port_map_s4k60_status_id
+    .type port_map_s4k60_status_id,%function
+port_map_s4k60_status_id:
+    mov w21,#0x10
+    cmp w2,#8
+    b.eq 1f
+    mov w21,#0x11
+    cmp w2,#13
+    b.eq 1f
+    mov w21,#0x12
+    cmp w2,#14
+    b.eq 1f
+    mov w21,#0x1a
+    cmp w2,#23
+    b.eq 1f
+    mov w21,#0x1b
+    cmp w2,#25
+    b.eq 1f
+    mov w21,#0
+1:
+    b s4k60_status_done
+    .size port_map_s4k60_status_id,.-port_map_s4k60_status_id
+
+/* Main 6.07/6.08: Fix 4KFF H.264 140M/50M crash AND snapback in Sony's Inhibit Solver:
+ *   - 0x24d1688 (port_inhibit_map_s4k60_val):
+ *       1) ONLY when called from 0x24d1740 (set_value, LR == 0x24d17d0) — NOT from the 4 read-only
+ *          inhibit query callers (0x24d1834/0x24d18a8/0x24d192c/0x24d1990) — save the real requested
+ *          value w2 into .bss og_inhibit_real_53a / og_inhibit_real_563 (including stock 8/13 so
+ *          picking genuine 200M/150M clears any prior 14/23/25!).
+ *       2) For ALL 5 callers, map 14/23 -> 8 (4:2:2 10bit) and 25 -> 13 (4:2:0 8bit) so the solver
+ *          never returns INT_MIN.
+ *   - 0x24d1d38 (port_inhibit_wb1_restore, br x4) & 0x24d1e48 (port_inhibit_wb2_restore, br x5):
+ *       All 3 branches of both inhibit_solve() writeback paths converge at these two tail-calls with
+ *       w1 = prm_id, w2 = solved_raw_value. Restore w2 = real ONLY when w2 stays in the equivalent
+ *       class (w2==8 && real in {14,23}, or w2==13 && real==25); if a genuine constraint forced a
+ *       different class (e.g. 8->13), preserve the solver's decision untouched! */
+    .global port_inhibit_map_s4k60_val
+    .type port_inhibit_map_s4k60_val,%function
+port_inhibit_map_s4k60_val:
+    cmp w1,#0x53a
+    b.eq 10f
+    cmp w1,#0x563
+    b.ne 3f
+10:
+    adrp x8,inhibit_set_val_ret
+    add x8,x8,:lo12:inhibit_set_val_ret
+    cmp x30,x8
+    b.ne 1f
+    cmp w1,#0x53a
+    b.eq 11f
+    adrp x9,og_inhibit_real_563
+    str w2,[x9,:lo12:og_inhibit_real_563]
+    b 1f
+11:
+    adrp x9,og_inhibit_real_53a
+    str w2,[x9,:lo12:og_inhibit_real_53a]
+1:
+    cmp w2,#14
+    b.eq 2f
+    cmp w2,#23
+    b.eq 2f
+    cmp w2,#25
+    b.ne 3f
+    mov w2,#13
+    b 3f
+2:
+    mov w2,#8
+3:
+    stp x29,x30,[sp,#-0x40]!
+    b inhibit_map_val_cont
+    .size port_inhibit_map_s4k60_val,.-port_inhibit_map_s4k60_val
+
+    .macro inhibit_wb_restore name,reg
+    .global \name
+    .type \name,%function
+\name:
+    cmp w1,#0x53a
+    b.eq 1f
+    cmp w1,#0x563
+    b.ne 9f
+    adrp x8,og_inhibit_real_563
+    ldr w9,[x8,:lo12:og_inhibit_real_563]
+    b 2f
+1:
+    adrp x8,og_inhibit_real_53a
+    ldr w9,[x8,:lo12:og_inhibit_real_53a]
+2:
+    cmp w2,#8
+    b.ne 3f
+    cmp w9,#14
+    b.eq 4f
+    cmp w9,#23
+    b.ne 9f
+4:
+    mov w2,w9
+    b 9f
+3:
+    cmp w2,#13
+    b.ne 9f
+    cmp w9,#25
+    b.ne 9f
+    mov w2,w9
+9:
+    br \reg
+    .size \name,.-\name
+    .endm
+    inhibit_wb_restore port_inhibit_wb1_restore,x4
+    inhibit_wb_restore port_inhibit_wb2_restore,x5
+
+/* Main 6.08 (Bug #2): Fn menu direct-dial handler (0x1ba5b6c @ 0x1ba5b94: cmp w0, #0x335).
+ * Stock only calls leaf->commit (0x1c1855c) when item_id == 0x335, skipping commit for MID 34
+ * (0x22, File Format) and relying on leaf->set alone. Also commit for MID 34 so Fn direct dial
+ * switches cleanly across all 8 custom movie formats + stock without leaving staged=1! */
+    .global port_fn_dial_commit_mid34
+    .type port_fn_dial_commit_mid34,%function
+port_fn_dial_commit_mid34:
+    cmp w0,#0x335
+    b.eq 1f
+    cmp w0,#0x22
+    b.eq 1f
+    b fn_dial_commit_miss
+1:
+    b fn_dial_commit_hit
+    .size port_fn_dial_commit_mid34,.-port_fn_dial_commit_mid34
+
+/* Main 6.09 R4: Custom Key (C1/C2/etc. -> scr7036_0009 0xd4) & Fn sublist (scr0135_0002 0xc3)
+ * deferred onClose commit bridge @ 0x1f064bc (sole epilogue of 0x1f05820, replacing `mov sp, x29`).
+ *
+ * R358 wraps 0x1f0581c (0x9307370: r358_slot_enter -> bl 0x1f05820 -> r358_slot_exit) and runs
+ * r358_post_dispatch at 0x1f0591c (before the screen transition loop 0x1f05f10..0x1f06034 /
+ * 0x1f06238 / 0x1f06520). Unlike Main Menu and Fn direct dial, scr7036_0009 (C1/C2 popup) and
+ * scr0135_0002 (Fn sublist) only queue closing the screen on ENTER/touch and call leaf_commit
+ * (0x1c1855c) inside onClose() AFTER 0x1f0591c has already run, leaving slot->state==2 to be
+ * aborted (err=8) by r358_slot_exit (0x93071d8 -> 0x9307a84).
+ *
+ * At 0x1f064bc (sole exit of 0x1f05820, while x29 is still the live 0x1f05820 frame), check
+ * lock-free whether THIS frame's R358 slot has unconsumed state==2; skip with zero overhead for
+ * all other events, and flush via r358_post_dispatch(x29) only when onClose staged state==2! */
+    .global port_ui_post_transition_dispatch
+    .type port_ui_post_transition_dispatch,%function
+port_ui_post_transition_dispatch:
+    mov sp,x29
+    ldp x8,x9,[x29]
+    adrp x10,r358_ui_wrapper_ret
+    add x10,x10,:lo12:r358_ui_wrapper_ret
+    cmp x9,x10
+    b.ne 1f
+    add x10,x29,#0x240
+    cmp x8,x10
+    b.ne 1f
+    ldr x9,[x8,#0xc0]
+    cbz x9,1f
+    ldr w10,[x8,#0xc8]
+    cmp w10,#0xf
+    b.hi 1f
+    mov w11,#0x58
+    adrp x12,r358_slot_table
+    add x12,x12,:lo12:r358_slot_table
+    umaddl x11,w10,w11,x12
+    ldr w12,[x11,#0x50]
+    cmp w12,#2
+    b.ne 1f
+    ldr x12,[x11,#0x18]
+    cmp x12,x9
+    b.ne 1f
+    ldr x12,[x11,#0x28]
+    cmp x12,x29
+    b.ne 1f
+    ldr x12,[x11,#0x30]
+    cmp x12,x8
+    b.ne 1f
+    mov x0,x29
+    bl r358_post_dispatch
+1:
+    b ui_dispatch_epilogue_cont
+    .size port_ui_post_transition_dispatch,.-port_ui_post_transition_dispatch
+
+/* Main 6.09: Fix 4KFF H.264 50M (raw 23/25) immediate crash at sequence_change_hdmi_resolution.cpp:235
+ * (0x3183384) and the other 3 stock `sub w0, w0, #4; cmp w0, #0x12` chroma/bit-depth switch sites
+ * (0x3183068 HDMI S&Q, 0x3489f28, 0x348a4e4). Maps 23 -> 8 (4:2:2 10bit) & 25 -> 13 (4:2:0 8bit)
+ * before `sub w0, w0, #4`, preserving x1..x30 completely (no LR clobber)! */
+    .macro s4k60_sub4_hook name,cont
+    .global \name
+    .type \name,%function
+\name:
+    cmp w0,#23
+    b.eq 1f
+    cmp w0,#25
+    b.ne 2f
+    mov w0,#13
+    b 2f
+1:
+    mov w0,#8
+2:
+    sub w0,w0,#4
+    b \cont
+    .size \name,.-\name
+    .endm
+    s4k60_sub4_hook port_s4k60_hdmi_sq,s4k60_hdmi_sq_cont
+    s4k60_sub4_hook port_s4k60_hdmi_nml,s4k60_hdmi_nml_cont
+    s4k60_sub4_hook port_s4k60_seq_a,s4k60_seq_a_cont
+    s4k60_sub4_hook port_s4k60_seq_b,s4k60_seq_b_cont
+
+    .bss
+    .balign 4
+    .global og_inhibit_real_53a
+og_inhibit_real_53a:
+    .space 4
+    .global og_inhibit_real_563
+og_inhibit_real_563:
+    .space 4
+    .text
+    .balign 4
+
+/* Main 6.07: Media-rate evaluator (0x36180ac) S 4K branches @ 0x3619288 (Normal Movie) & 0x3618364 (S&Q).
+ * Stock checks `sub w0, w0, #4; cmp w0, #0x12`, which accepts 14 (140M) but asserts (0x255f/0x2218) on
+ * 23 (50M 4:2:2 10bit) and 25 (50M 4:2:0 8bit). Route 23 -> 50M VPC=2 and 25 -> 50M VPC=0! */
+    .macro media_rate_s4k_hook name,cont,lbl422,lbl420
+    .global \name
+    .type \name,%function
+\name:
+    cmp w0,#23
+    b.eq 1f
+    cmp w0,#25
+    b.eq 2f
+    sub w0,w0,#4
+    b \cont
+1:
+    add x1,x29,#0x90
+    mov w0,#0x32
+    b \lbl422
+2:
+    add x1,x29,#0x90
+    mov w0,#0x32
+    b \lbl420
+    .size \name,.-\name
+    .endm
+    media_rate_s4k_hook port_media_rate_s4k_nml,media_rate_nml_cont,media_rate_nml_422,media_rate_nml_420
+    media_rate_s4k_hook port_media_rate_s4k_sq,media_rate_sq_cont,media_rate_sq_422,media_rate_sq_420
+
+/* Main 6.13: Reclaim dead/retired slots across AP R49/R55/R310 lineage tables when full,
+ * preventing permanent 4KFF 0x5002 -> 0x0b20 degradation after 16 transactions (or 64 PO F3s).
+ *
+ * 1) port_fj_note_set_alloc @ 0x09303f68 (replaces `cmp w25, #0x10`):
+ *    Live: x23=&occupied (held), x21=origin, w19=result, w20=site, x8=0x09311000, w25=reserved.
+ *    Normal path (w25 < 16): branches untouched to 0x09303fac (fj_note_set_normal).
+ *    Full path (w25 == 16): calls og_fj_note_set_reclaim(origin, result, site) under held lock;
+ *    returns slot >= 0 -> unlock @ 0x09304064, else -1 -> stock set_dropped++ @ 0x09303f70. */
+    .global port_fj_note_set_alloc
+    .type port_fj_note_set_alloc,%function
+port_fj_note_set_alloc:
+    cmp w25,#16
+    b.eq 0f
+    b fj_note_set_normal
+0:
+    mov x0,x21
+    mov w1,w19
+    mov w2,w20
+    bl og_fj_note_set_reclaim
+    tbnz w0,#31,1f
+    b fj_note_set_unlock
+1:
+    b fj_note_set_drop
+    .size port_fj_note_set_alloc,.-port_fj_note_set_alloc
+
+/* 2) port_fd_registered_reclaim @ 0x09302d00 (replaces `cmp w9, #0x10`):
+ *    Live: x8=&occupied (held), x19=manager, x20=s, x22=sequence, w9=slot (0..15 or 16).
+ *    Clobbers ONLY dead x10..x17. Evicts oldest FH_DESTROYED (0x20), else oldest
+ *    FH_RETIRED && !(FH_LIVE|FH_RUNNING) (0x02 && !0x09) by min creation_cookie (+0x10). */
+    .global port_fd_registered_reclaim
+    .type port_fd_registered_reclaim,%function
+port_fd_registered_reclaim:
+    cmp w9,#16
+    b.eq 0f
+    b fd_registered_store
+0:
+    adrp x10,fd_ledger_sym
+    add x10,x10,:lo12:fd_ledger_sym
+    mov w11,#0
+    mov w14,#16                  /* tier1 best slot (FH_DESTROYED) */
+    mov x15,#-1                  /* tier1 min creation_cookie */
+    mov w16,#16                  /* tier2 best slot (FH_RETIRED & !LIVE & !RUNNING) */
+    mov x17,#-1                  /* tier2 min creation_cookie */
+1:
+    ldr w12,[x10,#0x38]          /* state */
+    ldr x13,[x10,#0x10]          /* creation_cookie */
+    tbz w12,#5,2f                /* FH_DESTROYED (0x20)? */
+    cmp w14,#16
+    b.eq 11f
+    cmp x13,x15
+    b.hs 3f
+11:
+    mov w14,w11
+    mov x15,x13
+    b 3f
+2:
+    tbz w12,#1,3f                /* FH_RETIRED (0x02)? */
+    tbnz w12,#0,3f               /* !FH_LIVE (0x01)? */
+    tbnz w12,#3,3f               /* !FH_RUNNING (0x08)? */
+    cmp w16,#16
+    b.eq 21f
+    cmp x13,x17
+    b.hs 3f
+21:
+    mov w16,w11
+    mov x17,x13
+3:
+    add x10,x10,#0x40
+    add w11,w11,#1
+    cmp w11,#16
+    b.ne 1b
+    cmp w14,#16
+    b.ne 4f
+    cmp w16,#16
+    b.eq 5f
+    mov w9,w16
+    b fd_registered_store
+4:
+    mov w9,w14
+    b fd_registered_store
+5:
+    b fd_registered_drop
+    .size port_fd_registered_reclaim,.-port_fd_registered_reclaim
+
+/* 3) port_po_factory_reclaim @ 0x093015c8 (replaces `b #0x9301610` when all 64 slots occupied):
+ *    Live: x0=ticket, x1=record, x8=&ledger_lock (held), x9=cookie, x11=&stats.capacity_drops.
+ *    Clobbers ONLY dead x10, x12..x16. Evicts oldest PO_F3_HISTORY (phase==3) by min record_cookie (+0x10). */
+    .global port_po_factory_reclaim
+    .type port_po_factory_reclaim,%function
+port_po_factory_reclaim:
+    adrp x10,po_slots_sym
+    add x10,x10,:lo12:po_slots_sym
+    mov w12,#64
+    mov x15,#0                   /* best_ptr */
+    mov x16,#-1                  /* min record_cookie */
+1:
+    ldr w13,[x10,#0x38]          /* phase */
+    cmp w13,#3                   /* PO_F3_HISTORY? */
+    b.ne 2f
+    ldr x14,[x10,#0x10]          /* record_cookie */
+    cbz x15,11f
+    cmp x14,x16
+    b.hs 2f
+11:
+    mov x15,x10
+    mov x16,x14
+2:
+    add x10,x10,#0x40
+    subs w12,w12,#1
+    b.ne 1b
+    cbz x15,3f
+    add x10,x15,#0x20            /* po_factory_write expects x10 == &slot + 0x20 */
+    b po_factory_write
+3:
+    b po_factory_drop
+    .size port_po_factory_reclaim,.-port_po_factory_reclaim
+
+/* Main 6.17: Picture Profile ON + Custom Creative Look hang fix (3 surgical hooks):
+ * 1) port_lut_n6_domain_report @ 0x09006460 (replaces `cbz w8, #0x09006480` inside n6_step):
+ *    When w8 == (intent.off | domain) == 0 (non-Off custom look requested while PP is ON / !domain),
+ *    report -0x582 via p4c_report(-0x582, 0) instead of skipping p4c_report forever!
+ * 2) port_lut_gui_set_error @ 0x0903e118 (replaces `cmn w0, #0x57f` at p4_gui set_error):
+ *    Handle -0x582 by writing "已开启图片配置文件，自定义创意外观不会生效" into p4_gui_context->status (+0x22d4).
+ * 3) port_lut_ui_bind_label @ 0x0904ed00 (replaces `mov w8, #-1` at lut_ui_bind_label):
+ *    Bind UXC 0x0204e89a for localized 34-language rendering of the PP-ON prompt. */
+    .global port_lut_n6_domain_report
+    .type port_lut_n6_domain_report,%function
+port_lut_n6_domain_report:
+    cbnz w8,1f
+    mov w0,#-0x582
+    mov w1,#0
+    bl lut_p4c_report
+    b lut_n6_report_done_cont
+1:
+    b lut_n6_report_ok_cont
+    .size port_lut_n6_domain_report,.-port_lut_n6_domain_report
+
+    .global port_lut_gui_set_error
+    .type port_lut_gui_set_error,%function
+port_lut_gui_set_error:
+    cmn w0,#0x582
+    b.eq 1f
+    cmn w0,#0x57f
+    b lut_gui_set_error_cont
+1:
+    b og_lut_write_pp_status
+    .size port_lut_gui_set_error,.-port_lut_gui_set_error
+
+    .global port_lut_ui_bind_label
+    .type port_lut_ui_bind_label,%function
+port_lut_ui_bind_label:
+    stp x29,x30,[sp,#-64]!
+    mov x29,sp
+    stp x0,x1,[sp,#16]
+    stp x2,x3,[sp,#32]
+    str x4,[sp,#48]
+    bl og_lut_ui_bind_pp_label
+    cbnz w0,1f
+    ldp x29,x30,[sp],#64
+    ret
+1:
+    ldr x4,[sp,#48]
+    ldp x2,x3,[sp,#32]
+    ldp x0,x1,[sp,#16]
+    ldp x29,x30,[sp],#64
+    mov w8,#-1
+    b lut_ui_bind_label_cont
+    .size port_lut_ui_bind_label,.-port_lut_ui_bind_label

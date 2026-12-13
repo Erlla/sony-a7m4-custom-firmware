@@ -1,31 +1,16 @@
 /* GPL-3.0. Unified OpenGate (4K/5.7K 24/25p) + 0x5002 3.5K OG/HD (60/50/30/25/24p) format policy. */
 #include "movie_format.h"
 
-void og_movie_set_trace(og_movie_switch *state, void (*callback)(void *, const og_event *), void *user)
-{
-    state->trace = callback;
-    state->trace_user = user;
-}
-
-static void trace(og_movie_switch *state, unsigned event, uint64_t request,
-                  int result, uint32_t arg0, uint32_t arg1)
-{
-    if (!state->trace) return;
-    og_event value = {
-        .source = OG_SOURCE_AP, .event = (uint8_t)event,
-        .request_id = request, .context_id = state->context_id, .mode = state->target.mode,
-        .result = result, .arg0 = arg0, .arg1 = arg1
-    };
-    state->trace(state->trace_user, &value);
-}
+/* { xavc_s_4k=7, frame_rate_24p=4, quality_24p_100m_422_10=16, frame_rate_25p=3, quality_25p_140m_422_10=14 } */
+const og_native_values og_a7m4_values = { 7u, 4u, 16u, 3u, 14u };
 
 static const og_movie_profile profiles[OG_MODE_COUNT - 1u] = {
-    { OG_4K_32,     "XAVC S 4K 3:2 24/25P",   3840, 2560, 24000, 1001, 100000000 },
-    { OG_57K_32,    "XAVC S 5.7K 3:2 24/25P", 5760, 3840, 24000, 1001, 300000000 },
-    { OG_35K_HS_OG, "XAVC HS 3.5K OG",        3456, 2304, 60000, 1001, 200000000 },
-    { OG_35K_S_OG,  "XAVC S 3.5K OG",         3456, 2304, 60000, 1001, 200000000 },
-    { OG_35K_S_HD,  "XAVC S 3.5K HD",         1920, 1080, 60000, 1001,  50000000 },
-    { OG_35K_HS_HD, "XAVC HS 3.5K HD",        1920, 1080, 60000, 1001,  50000000 },
+    { OG_4K_32,     3840, 2560 },
+    { OG_57K_32,    5760, 3840 },
+    { OG_35K_HS_OG, 3456, 2304 },
+    { OG_35K_S_OG,  3456, 2304 },
+    { OG_35K_S_HD,  1920, 1080 },
+    { OG_35K_HS_HD, 1920, 1080 },
 };
 
 const og_movie_profile *og_movie_profile_for(og_mode mode)
@@ -47,9 +32,9 @@ static int matches_tv_carrier(const og_native_values *native, const og_movie_con
         if (config->format != native->xavc_s_4k) return 0;
         if (ntsc)
             return config->frame_rate == native->frame_rate_24p &&
-                   config->quality == native->quality_422_10_100m;
+                   og_valid_legacy_og_quality(config->quality, 1);
         return config->frame_rate == native->frame_rate_25p &&
-               config->quality == native->quality_25p_422_10_140m;
+               og_valid_legacy_og_quality(config->quality, 0);
     }
     if (og_mode_is_35k_og(config->mode))
         return config->format == native->xavc_s_4k && og_fps_matches_tv(config->frame_rate, ntsc);
@@ -119,7 +104,9 @@ og_switch_result og_movie_target_for(const og_native_values *native, og_mode mod
     const og_movie_profile *profile = og_movie_profile_for(mode);
     if (og_mode_is_legacy_og(mode)) {
         uint32_t fps = ntsc ? native->frame_rate_24p : native->frame_rate_25p;
-        uint32_t qual = ntsc ? native->quality_422_10_100m : native->quality_25p_422_10_140m;
+        uint32_t def_qual = ntsc ? native->quality_422_10_100m : native->quality_25p_422_10_140m;
+        uint32_t qual = (ordinary && og_valid_legacy_og_quality(ordinary->quality, ntsc))
+                            ? ordinary->quality : def_qual;
         *out = (og_movie_config){ mode, native->xavc_s_4k, fps, qual, profile->width, profile->height };
         return OG_SWITCH_OK;
     }
@@ -131,12 +118,6 @@ og_switch_result og_movie_target_for(const og_native_values *native, og_mode mod
     return OG_SWITCH_OK;
 }
 
-og_switch_result og_movie_target(const og_native_values *native, og_mode mode,
-                                 const og_movie_config *ordinary, og_movie_config *out)
-{
-    return og_movie_target_for(native, mode, 1, ordinary, out);
-}
-
 static og_switch_result submit(og_movie_switch *state)
 {
     if (state->request_id == UINT64_MAX) {
@@ -146,12 +127,7 @@ static og_switch_result submit(og_movie_switch *state)
     state->request_id++;
     state->phase = OG_SWITCH_WAITING;
     state->result = OG_SWITCH_PENDING;
-    trace(state, OG_EVENT_REQUEST, state->request_id, OG_SWITCH_PENDING,
-          state->target.format, state->target.frame_rate);
-    int submitted = state->ops.submit(state->ops.user, state->request_id, &state->target);
-    trace(state, OG_EVENT_SUBMIT_RESULT, state->request_id, submitted,
-          state->target.quality, state->phase);
-    if (!submitted)
+    if (!state->ops.submit(state->ops.user, state->request_id, &state->target))
         return OG_SWITCH_PENDING;
     if (state->recovering) {
         state->phase = OG_SWITCH_FAULT;
@@ -193,7 +169,6 @@ og_switch_result og_movie_request(og_movie_switch *state, const og_movie_config 
 
 static og_switch_result recover(og_movie_switch *state, og_switch_result failure)
 {
-    trace(state, OG_EVENT_RECOVERY, state->request_id, failure, state->recovering, state->previous.mode);
     if (state->recovering) {
         state->phase = OG_SWITCH_FAULT;
         return state->result = OG_SWITCH_RECOVERY_FAILED;
@@ -208,10 +183,8 @@ og_switch_result og_movie_safe_point(og_movie_switch *state, uint64_t request_id
                                      const og_movie_observation *observed, int parameters_quiesced)
 {
     if (!state || !observed) return OG_SWITCH_INVALID;
-    if (request_id != state->request_id || state->phase != OG_SWITCH_WAITING) {
-        trace(state, OG_EVENT_STALE, request_id, OG_SWITCH_STALE, state->phase, 0);
+    if (request_id != state->request_id || state->phase != OG_SWITCH_WAITING)
         return OG_SWITCH_STALE;
-    }
     if (state->failure == OG_SWITCH_APPLY_FAILED && !state->recovering)
         return OG_SWITCH_APPLY_FAILED;
     if (!observed->movie || observed->context_id != state->context_id) {
@@ -230,9 +203,7 @@ og_switch_result og_movie_safe_point(og_movie_switch *state, uint64_t request_id
          !readout_ok_for(state->target.mode, observed->readout, 0)))
         return OG_SWITCH_UNSUPPORTED;
     if (state->cancelled && !state->recovering) return OG_SWITCH_CANCELLED;
-    trace(state, OG_EVENT_SAFE_POINT, request_id, OG_SWITCH_OK, state->phase, 0);
     og_status result = state->ops.apply(state->ops.user, state->target.mode);
-    trace(state, OG_EVENT_APPLY_RESULT, request_id, result, state->phase, 0);
     if (result != OG_OK) {
         state->failure = OG_SWITCH_APPLY_FAILED;
         if (result == OG_UNDO_FAILED) {
@@ -249,12 +220,9 @@ og_switch_result og_movie_complete(og_movie_switch *state, uint64_t request_id, 
                                    const og_movie_observation *observed)
 {
     if (!state || !observed) return OG_SWITCH_INVALID;
-    trace(state, OG_EVENT_NATIVE_RESULT, request_id, native_result, state->phase, observed->ready);
     if (request_id != state->request_id ||
-        (state->phase != OG_SWITCH_WAITING && state->phase != OG_SWITCH_APPLIED)) {
-        trace(state, OG_EVENT_STALE, request_id, OG_SWITCH_STALE, state->phase, 0);
+        (state->phase != OG_SWITCH_WAITING && state->phase != OG_SWITCH_APPLIED))
         return OG_SWITCH_STALE;
-    }
     if (!observed->movie || observed->context_id != state->context_id) {
         state->phase = OG_SWITCH_FAULT;
         return state->result = OG_SWITCH_NOT_READY;
@@ -270,40 +238,8 @@ og_switch_result og_movie_complete(og_movie_switch *state, uint64_t request_id, 
     state->phase = OG_SWITCH_IDLE;
     if (state->recovering) {
         state->recovering = 0;
-        trace(state, OG_EVENT_COMPLETE, request_id, state->failure, state->active.width, state->active.height);
         return state->result = state->failure;
     }
     state->save_pending = state->ops.save(state->ops.user, state->active.mode) != OG_OK;
-    trace(state, OG_EVENT_COMPLETE, request_id, state->save_pending ? OG_SWITCH_NOT_SAVED : OG_SWITCH_OK,
-          state->active.width, state->active.height);
-    if (state->save_pending)
-        return state->result = OG_SWITCH_NOT_SAVED;
-    return state->result = OG_SWITCH_OK;
-}
-
-og_switch_result og_movie_cancel(og_movie_switch *state, uint64_t request_id)
-{
-    if (!state) return OG_SWITCH_INVALID;
-    if (request_id != state->request_id ||
-        (state->phase != OG_SWITCH_WAITING && state->phase != OG_SWITCH_APPLIED))
-        return OG_SWITCH_STALE;
-    state->cancelled = 1;
-    trace(state, OG_EVENT_CANCEL, request_id, OG_SWITCH_CANCELLED, state->phase, 0);
-    return OG_SWITCH_PENDING;
-}
-
-int og_movie_frame_rate_allowed(const og_movie_switch *state, uint32_t frame_rate)
-{
-    if (!state || state->phase != OG_SWITCH_IDLE) return 0;
-    if (state->active.mode == OG_OFF) return 1;
-    if (og_mode_is_35k(state->active.mode)) return frame_rate <= 4u;
-    return frame_rate == state->native.frame_rate_24p ||
-           frame_rate == state->native.frame_rate_25p;
-}
-
-int og_movie_can_record(const og_movie_switch *state, const og_movie_observation *observed)
-{
-    if (!state || !observed || state->phase != OG_SWITCH_IDLE ||
-        observed->context_id != state->context_id) return 0;
-    return ready_for(&state->native, &state->active, observed);
+    return state->result = state->save_pending ? OG_SWITCH_NOT_SAVED : OG_SWITCH_OK;
 }

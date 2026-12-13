@@ -32,6 +32,8 @@ CP_GATE_LO = 0x00BA33E0    # Permanent .rodata AP=7 XN=0 dead zero padding (bank
 CP_GATE_HI = 0x00BA35F0
 CP_GATE2_LO = 0x00BA6594   # Permanent .rodata AP=7 XN=0 dead zero padding (bank 2, 340 B)
 CP_GATE2_HI = 0x00BA66E8
+CP_GATE3_LO = 0x00F31E40   # Permanent .rodata tail AP=7 XN=0 dead zero padding (bank 3, 448 B)
+CP_GATE3_HI = 0x00F32000
 CP_LUT_RW_LO = 0x0011C000  # LUT runtime RW/XN=1 region — MUST remain 0 bytes modified
 CP_LUT_RW_HI = 0x0011E000
 CP_DATA_LO = 0x00F32000    # Stock CP .data RW range — MUST remain 0 bytes modified
@@ -140,7 +142,10 @@ def build_avcam(input_av: Path, output_av: Path, zig: str, *, include_ff_proxy_h
     av4k, r4k_a1, r4k_avc, r4k_hevc = apply_design(d4k)
     av57, r57_a1, r57_avc, r57_hevc = apply_design(d57)
 
-    # Synthesize 58 legacy OG descriptors (4K + 5.7K) + 35 3.5K OG (3456x2304) descriptors (19 AVC + 16 HEVC)
+    # Synthesize 58 legacy OG descriptors + 45 3.5K OG (3456x2304) descriptors:
+    #   - 23 stock-cloned AVC rows (including 4 60p/50p 50M rows)
+    #   - 16 stock-cloned HEVC 10-bit rows
+    #   -  6 synthesized HEVC 60p/50p 140M/50M 10-bit rows (verbatim Sony 140M/50M HRD blocks)
     descs, hevc_profs, avc_profs = bytearray(), bytearray(), bytearray()
     for img, rows, key_off in ((av4k, r4k_a1, 0x100000), (av57, r57_a1, 0x200000)):
         for row in rows:
@@ -158,16 +163,37 @@ def build_avcam(input_av: Path, output_av: Path, zig: str, *, include_ff_proxy_h
         k = struct.unpack_from("<I", rec, 0x28)[0]
         if (w, h) != (3840, 2160) or u04 != 0 or u0c != 0 or u08 not in (0, 1, 2, 3, 5):
             continue
-        if codec == 4 and u10 in (21, 23, 24, 26, 33) and k in avc_key_to_row:
+        if codec == 4 and (u10 in (21, 23, 24, 26, 33) or (u10 == 34 and u08 in (0, 1))) and k in avc_key_to_row:
             r35_avc_pairs.append((r, avc_key_to_row[k]))
         elif codec == 14 and u18 == 1 and u10 in (21, 23, 24, 26, 34) and k in hevc_key_to_row:
             r35_hevc_pairs.append((r, hevc_key_to_row[k]))
-    assert len(r35_avc_pairs) == 19 and len(r35_hevc_pairs) == 16, (len(r35_avc_pairs), len(r35_hevc_pairs))
+    assert len(r35_avc_pairs) == 23 and len(r35_hevc_pairs) == 16, (len(r35_avc_pairs), len(r35_hevc_pairs))
+
+    r35_hevc_synth_specs = [
+        (443, 425, 24, 0x320001, "hevc_60p_140m_422_10b"),
+        (444, 428, 24, 0x320002, "hevc_50p_140m_422_10b"),
+        (554, 537, 34, 0x320003, "hevc_60p_50m_422_10b"),
+        (555, 537, 34, 0x320004, "hevc_50p_50m_422_10b"),
+        (572, 519, 34, 0x320005, "hevc_60p_50m_420_10b"),
+        (573, 520, 34, 0x320006, "hevc_50p_50m_420_10b"),
+    ]
 
     for a1_row, _ in r35_avc_pairs + r35_hevc_pairs:
         rec = bytearray(raw[0x38393C + a1_row * 0x90:0x38393C + (a1_row + 1) * 0x90])
         orig_key = struct.unpack_from("<I", rec, 0x28)[0]
         struct.pack_into("<I", rec, 0x28, orig_key + 0x300000)
+        struct.pack_into("<HH", rec, 0x7E, 3456, 2304)
+        descs.extend(rec)
+
+    for base_a1, hrd_a1, target_u10, syn_key, _ in r35_hevc_synth_specs:
+        rec = bytearray(raw[0x38393C + base_a1 * 0x90:0x38393C + (base_a1 + 1) * 0x90])
+        hrd_desc = raw[0x38393C + hrd_a1 * 0x90:0x38393C + (hrd_a1 + 1) * 0x90]
+        assert struct.unpack_from("<I", rec, 0x00)[0] == 14 and struct.unpack_from("<I", rec, 0x18)[0] == 1
+        assert struct.unpack_from("<HH", rec, 0x7E) == (3840, 2160)
+        assert struct.unpack_from("<I", hrd_desc, 0x00)[0] == 14 and struct.unpack_from("<I", hrd_desc, 0x10)[0] == target_u10
+        assert struct.unpack_from("<I", rec, 0x28)[0] in hevc_key_to_row
+        struct.pack_into("<I", rec, 0x10, target_u10)
+        struct.pack_into("<I", rec, 0x28, syn_key)
         struct.pack_into("<HH", rec, 0x7E, 3456, 2304)
         descs.extend(rec)
 
@@ -189,6 +215,21 @@ def build_avcam(input_av: Path, output_av: Path, zig: str, *, include_ff_proxy_h
         struct.pack_into("<II", rec, 0x34, 3456, 2304)
         struct.pack_into("<I", rec, 0x4C, 5184)  # exact 1.5 * 3456
         struct.pack_into("<HH", rec, 0x8A, 3456, 2304)
+        hevc_profs.extend(rec)
+    for base_a1, hrd_a1, target_u10, syn_key, _ in r35_hevc_synth_specs:
+        base_key = struct.unpack_from("<I", raw, 0x38393C + base_a1 * 0x90 + 0x28)[0]
+        hrd_key = struct.unpack_from("<I", raw, 0x38393C + hrd_a1 * 0x90 + 0x28)[0]
+        h_row = hevc_key_to_row[base_key]
+        hrd_row = hevc_key_to_row[hrd_key]
+        rec = bytearray(raw[0x3B32CC + h_row * 0x100:0x3B32CC + (h_row + 1) * 0x100])
+        hrd_prof = raw[0x3B32CC + hrd_row * 0x100:0x3B32CC + (hrd_row + 1) * 0x100]
+        struct.pack_into("<HH", rec, 0x04, 3456, 2304)
+        struct.pack_into("<I", rec, 0x14, target_u10)
+        struct.pack_into("<I", rec, 0x20, syn_key)
+        struct.pack_into("<II", rec, 0x34, 3456, 2304)
+        struct.pack_into("<I", rec, 0x4C, 5184)
+        struct.pack_into("<HH", rec, 0x8A, 3456, 2304)
+        rec[0xAC:0xC4] = hrd_prof[0xAC:0xC4]
         hevc_profs.extend(rec)
     for _, a_row in r35_avc_pairs:
         rec = bytearray(raw[0x39BCCC + a_row * 0x100:0x39BCCC + (a_row + 1) * 0x100])
@@ -294,9 +335,9 @@ def build_avcam(input_av: Path, output_av: Path, zig: str, *, include_ff_proxy_h
         "input_sha256": sha_bytes(raw),
         "output_sha256": sha_bytes(bytes(av_out)),
         "section_bytes": len(sec_data),
-        "descriptors_count": 93,
-        "hevc_profiles_count": 40,
-        "avc_profiles_count": 53,
+        "descriptors_count": 103,
+        "hevc_profiles_count": 46,
+        "avc_profiles_count": 57,
     }
 
 
@@ -305,7 +346,9 @@ def build_cp(input_cp: Path, output_cp: Path, zig: str, include_gamma_endpoints:
     assert not any(raw[CP_RX_LO - CP_BASE:CP_RX_HI - CP_BASE]), "CP RX cave 0x10a000..0x10d000 not zero"
     assert not any(raw[CP_GATE_LO - CP_BASE:CP_GATE_HI - CP_BASE]), "CP gate cave 0xba33e0..0xba35f0 not zero"
     assert not any(raw[CP_GATE2_LO - CP_BASE:CP_GATE2_HI - CP_BASE]), "CP gate2 cave 0xba6594..0xba66e8 not zero"
+    assert not any(raw[CP_GATE3_LO - CP_BASE:CP_GATE3_HI - CP_BASE]), "CP gate3 cave 0xf31e40..0xf32000 not zero"
     assert not any(raw[0x114200 - CP_BASE:0x116300 - CP_BASE]), "CP RW cave 0x114200..0x116300 not zero"
+    assert not any(raw[0x117020 - CP_BASE:0x117F00 - CP_BASE]), "CP RW cave 0x117020..0x117f00 not zero"
 
     def patch_map(design: dict):
         mp = {}
@@ -359,6 +402,12 @@ def build_cp(input_cp: Path, output_cp: Path, zig: str, include_gamma_endpoints:
     og_s10 = build_rom_table(0xD95F20, 30 * 38, [0xD96090, 0xD960B6])
     og_s7 = build_rom_table(0xD96394, 30 * 14, [0xD9641A, 0xD9641E, 0xD96428, 0xD9642C])
     og_s9 = build_rom_table(0xD96538, 30 * 18, [0xD965E2, 0xD965EA, 0xD965F4, 0xD965FC])
+    # Extract only the 2 modified rows (row 9=PAL 0x880, row 10=NTSC 0x8c0) per table: 256 B vs 3840 B
+    og_s2_rows = og_s2[9 * 20:11 * 20]
+    og_s5_rows = og_s5[9 * 38:11 * 38]
+    og_s10_rows = og_s10[9 * 38:11 * 38]
+    og_s7_rows = og_s7[9 * 14:11 * 14]
+    og_s9_rows = og_s9[9 * 18:11 * 18]
 
     # S4 (0xc3dc4c, 384 B) & lcdfill (3x120 B) are materialized dynamically into boot-zeroed RW
     assert m_4k_pal[0xC3DC86] == (bytes.fromhex("6e01"), bytes.fromhex("0000"))
@@ -401,11 +450,11 @@ def build_cp(input_cp: Path, output_cp: Path, zig: str, include_gamma_endpoints:
             ("og_sgc_delta_4k", sgc_delta_4k, 4),
             ("og_sgc_delta_57k_l", sgc_delta_57k_l, 4),
             ("og_sgc_delta_57k_r", sgc_delta_57k_r, 4),
-            ("og_s2_tbl", og_s2, 4),
-            ("og_s5_tbl", og_s5, 4),
-            ("og_s10_tbl", og_s10, 4),
-            ("og_s7_tbl", og_s7, 4),
-            ("og_s9_tbl", og_s9, 4),
+            ("og_s2_rows", og_s2_rows, 4),
+            ("og_s5_rows", og_s5_rows, 4),
+            ("og_s10_rows", og_s10_rows, 4),
+            ("og_s7_rows", og_s7_rows, 4),
+            ("og_s9_rows", og_s9_rows, 4),
             ("og_5002_24p_b0_time", b0_time_5002_24p, 4),
             ("og_stored_offsets", offs_bytes, 2),
             ("og_stored_ntsc_new", ntsc_new, 1),
@@ -438,6 +487,12 @@ def build_cp(input_cp: Path, output_cp: Path, zig: str, include_gamma_endpoints:
             "cp_ret_445e76": 0x00445E77, "cp_ret_a1e49e": 0x00A1E49F,
             "cp_ret_a1e522": 0x00A1E523, "cp_ret_9ffce2": 0x009FFCE3,
             "cp_fn_a1b8d8": 0x00A1B8D9, "cp_fn_42f000": 0x0042F001,
+            "cp_fn_7d9472": 0x007D9473, "cp_ret_7dda98": 0x007DDA99,
+            "cp_fn_7dc8ee": 0x007DC8EF, "cp_fn_10d272": 0x0010D273,
+            "cp_fn_11b680": 0x0011B681, "cp_fn_110020": 0x00110021,
+            "cp_fn_11a690": 0x0011A691, "cp_fn_112906": 0x00112907,
+            "cp_fn_113138": 0x00113139, "cp_fn_113214": 0x00113215,
+            "cp_fn_a21354": 0x00A21355,
         }
         cp_ld = work / "og_cp.ld"
         cp_ld.write_text(
@@ -448,6 +503,8 @@ def build_cp(input_cp: Path, output_cp: Path, zig: str, include_gamma_endpoints:
             + f'  ASSERT(. <= {CP_GATE_HI:#x}, "CP gates cave overflow")\n'
             + f'  .og_cp_gates2 {CP_GATE2_LO:#x} : {{ KEEP(*(.og_cp_gates2)) }}\n'
             + f'  ASSERT(. <= {CP_GATE2_HI:#x}, "CP gates2 cave overflow")\n'
+            + f'  .og_cp_gates3 {CP_GATE3_LO:#x} : {{ KEEP(*(.og_cp_gates3)) *(.og_cp_gates3_code) }}\n'
+            + f'  ASSERT(. <= {CP_GATE3_HI:#x}, "CP gates3 cave overflow")\n'
             + "  /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.note*) *(.comment*) }\n}\n",
             encoding="ascii",
         )
@@ -464,9 +521,17 @@ def build_cp(input_cp: Path, output_cp: Path, zig: str, include_gamma_endpoints:
             "og_gate_aspect_55a4", "og_gate_aspect_a38a", "og_gate_aspect_a38b",
             "og_gate_is_same_mode", "og_gate_is_sensor_compat", "og_gate_commit_24p",
             "og_gate_vdf_rect", "og_gate_track_box", "og_gate_clk_guard", "og_gate_clk_ctl",
+            "og_gate_ddx_load", "og_gate_ddx_update", "og_gate_ddx_clear_user", "og_gate_proxy_tcalc",
             "og_hot_wrap_446d7c", "og_hot_wrap_464ce8",
             "og_cp_is_ff_or_35k_movie",
             "og_cp_r353_mode_5002", "og_cp_r349_sgc_5002", "og_cp_r348_post_4455a4",
+            "og_cp_r356_post_commit_match",
+            "og_hot_r350_imyco1_tail", "og_proxy_frame",
+            "og_hot_r356_on_enqueue", "og_hot_r356_on_dequeue", "og_hot_r356_on_reply_done",
+            "og_hot_r356_yc_mode_id_tail",
+            "og_cp_r356_yc_capture_hold", "og_cp_r356_yc_commit_live", "og_cp_r356_on_commit",
+            "og_cp_r356_4slot_proxy", "og_cp_r356_tcalc_proxy",
+            "og_cp_ddx_project", "og_cp_ddx_load_hook", "og_cp_ddx_invalidate_obj",
         ]
         cp_elf = work / "og_cp.elf"
         run_cmd([
@@ -476,7 +541,7 @@ def build_cp(input_cp: Path, output_cp: Path, zig: str, include_gamma_endpoints:
             "-Wl,--build-id=none,-e,og_hot_cmd4000_main",
             *(f"-Wl,-u,{s}" for s in gate_syms),
             "-Wl,-T," + str(cp_ld),
-            str(HERE / "og_cp_gates.S"), str(HERE / "og_cp_branch.c"), str(cp_ro_S),
+            str(HERE / "og_cp_gates.S"), str(HERE / "og_cp_branch.c"), str(HERE / "og_cp_ddx.c"), str(cp_ro_S),
             "-o", str(cp_elf),
         ])
         elf = ELFFile(io.BytesIO(cp_elf.read_bytes()))
@@ -484,6 +549,7 @@ def build_cp(input_cp: Path, output_cp: Path, zig: str, include_gamma_endpoints:
         rx_data = elf.get_section_by_name(".og_cp_rx").data()
         gate_data = elf.get_section_by_name(".og_cp_gates").data()
         gate2_data = elf.get_section_by_name(".og_cp_gates2").data()
+        gate3_data = elf.get_section_by_name(".og_cp_gates3").data()
 
         boot_ins_S = work / "boot_ins.S"
         boot_ins_S.write_text(".syntax unified\n.thumb\n.cpu cortex-a9\nmov.w r1, #0x6000\nmov.w r2, #0x6000\n", encoding="ascii")
@@ -543,12 +609,15 @@ def build_cp(input_cp: Path, output_cp: Path, zig: str, include_gamma_endpoints:
     cp_out[CP_RX_LO - CP_BASE:CP_RX_LO - CP_BASE + len(rx_data)] = rx_data
     cp_out[CP_GATE_LO - CP_BASE:CP_GATE_LO - CP_BASE + len(gate_data)] = gate_data
     cp_out[CP_GATE2_LO - CP_BASE:CP_GATE2_LO - CP_BASE + len(gate2_data)] = gate2_data
+    cp_out[CP_GATE3_LO - CP_BASE:CP_GATE3_LO - CP_BASE + len(gate3_data)] = gate3_data
 
     # Direct RX hooks inside 0x10a000..0x110000 BEFORE computing combined_rx_crc (R356-derived CP)
     for va, expect_hex, sym_name, link in (
         (0x10EB28, "46f6e021", "og_cp_is_ff_or_35k_movie", False),
         (0x10FEAC, "fef7dffe", "og_cp_r348_post_4455a4", True),
         (0x10FEBC, "fef799fd", "og_cp_r349_sgc_5002", True),
+        (0x10E85C, "0cf010ff", "og_proxy_frame", True),
+        (0x10E87C, "4ff46f60", "og_hot_r350_imyco1_tail", False),
     ):
         off = va - CP_BASE
         assert cp_out[off:off + 4] == bytes.fromhex(expect_hex), (hex(va), cp_out[off:off + 4].hex())
@@ -596,6 +665,7 @@ def build_cp(input_cp: Path, output_cp: Path, zig: str, include_gamma_endpoints:
         (0x9FFCDE, "f0b503af", "og_gate_commit_24p", 0),
         (0x1E4DA0, "80b56f46", "og_gate_vdf_rect", 0),
         (0x5B08B2, "f0b503af", "og_gate_track_box", 0),
+        (0x7DDA94, "f0b503af", "og_gate_ddx_update", 0),
     ]
     for va, expect_hex, gate_sym, n_nops in hook_specs:
         off = va - CP_BASE
@@ -613,25 +683,42 @@ def build_cp(input_cp: Path, output_cp: Path, zig: str, include_gamma_endpoints:
         assert cp_out[off:off + 4] == bytes.fromhex(expect_hex), (hex(va), cp_out[off:off + 4].hex())
         cp_out[off:off + 4] = struct.pack("<I", syms[sym_name] | 1)
 
-    # BL hooks: ISP 405-point 3D-grid dedup + dual-point ClockControl guard (0x449274 & 0x44e392)
-    for va, expect_hex, gate_sym in (
-        (0x3D20B0, "09f3d1fa", "og_gate_lut_pre"),
-        (0x3D20EC, "09f3fdfa", "og_gate_lut_dedup"),
-        (0x449274, "d2f130f3", "og_gate_clk_guard"),
-        (0x44E392, "e0f735fe", "og_gate_clk_ctl"),
+    # Non-CMD4000 isolation, repeat-commit 0x5002 preservation, native CP SRC2 proxy, 3D-grid dedup, ClockControl & DDX hooks
+    for va, expect_hex, sym_name, link in (
+        (0x11231C, "fdf780fe", "og_hot_r356_on_enqueue", True),
+        (0x112EC6, "07f0e3fb", "og_hot_r356_on_dequeue", True),
+        (0x112EF0, "fff709fd", "og_hot_r356_on_reply_done", True),
+        (0x113EFC, "46f6e025", "og_hot_r356_yc_mode_id_tail", False),
+        (0x113320, "07f096fd", "og_cp_r356_yc_capture_hold", True),
+        (0x1133BA, "07f097fd", "og_cp_r356_yc_commit_live", True),
+        (0x11A78C, "f8f7d0fd", "og_cp_r356_on_commit", True),
+        (0x110B8C, "02f0d4fa", "og_cp_r356_4slot_proxy", True),
+        (0x113AEE, "fff791fb", "og_cp_r356_tcalc_proxy", True),
+        (0x44B7C0, "d5f1c8f5", "og_gate_proxy_tcalc", True),
+        (0x3D20B0, "09f3d1fa", "og_gate_lut_pre", True),
+        (0x3D20EC, "09f3fdfa", "og_gate_lut_dedup", True),
+        (0x449274, "d2f130f3", "og_gate_clk_guard", True),
+        (0x44E392, "e0f735fe", "og_gate_clk_ctl", True),
+        (0x7D9EA6, "fff7e4fa", "og_gate_ddx_load", True),
+        (0x7DA8B2, "02f01cf8", "og_gate_ddx_clear_user", True),
     ):
         off = va - CP_BASE
         expect = bytes.fromhex(expect_hex)
         assert cp_out[off:off + 4] == expect, (hex(va), cp_out[off:off + 4].hex(), expect_hex)
-        cp_out[off:off + 4] = thumb_branch(va, syms[gate_sym], link=True)
+        cp_out[off:off + 4] = thumb_branch(va, syms[sym_name], link=link)
 
     # Variable Gamma endpoints: in-place replacement inside 0x120000..0x128000 (covered by CRC 0xba5a14)
     for lo, hi, padded, _ in gamma_slot_writes:
         cp_out[lo - CP_BASE:hi - CP_BASE] = padded
 
-    # Recompute 3 CP CRCs
+    # Recompute 3 CP CRCs + R356 HEAD payload/header CRCs @ 0x110018
     for crc_va, lo, hi in ((0xBA5A14, 0x120000, 0x128000), (0x11AFDC, 0x110020, 0x111000), (0xBA5A10, 0x118000, 0x11E000)):
         struct.pack_into("<I", cp_out, crc_va - CP_BASE, zlib.crc32(cp_out[lo - CP_BASE:hi - CP_BASE]))
+    hdr_list = list(struct.unpack_from("<8I", cp_out, 0x110000 - CP_BASE))
+    if hdr_list[2] == 0x2FB2:
+        hdr_list[6] = zlib.crc32(cp_out[0x111000 - CP_BASE:0x111000 - CP_BASE + hdr_list[2]])
+        hdr_list[7] = zlib.crc32(struct.pack("<7I", *hdr_list[:7]))
+        struct.pack_into("<2I", cp_out, 0x110018 - CP_BASE, hdr_list[6], hdr_list[7])
 
     assert cp_out[CP_DATA_LO - CP_BASE:CP_DATA_HI - CP_BASE] == raw[CP_DATA_LO - CP_BASE:CP_DATA_HI - CP_BASE]
     assert cp_out[0:CP_RX_LO - CP_BASE] == raw[0:CP_RX_LO - CP_BASE]
@@ -645,6 +732,7 @@ def build_cp(input_cp: Path, output_cp: Path, zig: str, include_gamma_endpoints:
         "rx_bytes": len(rx_data),
         "gate_bytes": len(gate_data),
         "gate2_bytes": len(gate2_data),
+        "gate3_bytes": len(gate3_data),
         "gamma_endpoint_slots": [meta for _, _, _, meta in gamma_slot_writes],
     }
 

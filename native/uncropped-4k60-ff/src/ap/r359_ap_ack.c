@@ -18,7 +18,7 @@
  *     mode exit / submit error / token supersession / play-exit / 2s monotonic failsafe — preserving
  *     immediate manual 24p/25p/30p menu exit and MR2 30p gating!
  */
-#include "ack.h"
+#include "../../../无裁切60P_3504/20261126/r328_fault_closure/ack.h"
 struct status { W phase,applied,error,token,private_mode,native,source,argument; };
 struct req_view { W token,private_mode,native,source,argument; };
 struct restore_state {
@@ -128,7 +128,7 @@ static struct {
  W r359_switch_guard_native;
  W r359_switch_guard_saves;
  Q r359_switch_guard_until_ms;
- W r359_reserved;
+ W r359_last_target_rec60;
 } state;
 
 static void enter(void){while(__atomic_exchange_n(&state.lock,1,__ATOMIC_ACQUIRE)){} }
@@ -254,6 +254,33 @@ W r352_target_frame(void){
  W f=(ue_native_inh_value(prm,0u)!=0u && ue_native_inh_value(prm,1u)==0u)?1u:0u;
  __atomic_store_n(&state.last_target_frame,f,__ATOMIC_RELAXED);
  return f;
+}
+
+/* Main 6.03: Preserve user-selected 4K 60/50p bitrate (0x53a for XAVC S 4K, 0x537 for XAVC HS 4K)
+ * across Movie <-> Photo, Movie <-> Playback, Cold Boot, MR recall, and FF <-> FF / OG -> FF transitions.
+ * Stock Sony enum values:
+ *   - 0x53a (S 4K 60/50p):  8 (200M 4:2:2 10b), 13 (150M 4:2:0 8b)
+ *   - 0x537 (HS 4K 60/50p): 8 (200M 4:2:2 10b), 12 (150M 4:2:0 10b), 16 (100M 4:2:2 10b),
+ *                           21 (75M 4:2:0 10b), 26 (45M 4:2:0 10b)
+ * Falls back to 8 (200M 4:2:2 10b) ONLY when current value is invalid/uninitialized (e.g. 30). */
+static W is_valid_s_rec60(W v){
+ return v==8u || v==13u || v==14u || v==23u || v==25u;
+}
+static W is_valid_hs_rec60(W v){
+ return v==8u || v==12u || v==16u || v==21u || v==26u;
+}
+W r359_target_rec60(void){
+ W f=r357_target_file();
+ W cur, v;
+ if(f==6u){
+  cur=native_hs_rec60_get();
+  v=is_valid_hs_rec60(cur)?cur:8u;
+ } else {
+  cur=native_s_rec60_get();
+  v=is_valid_s_rec60(cur)?cur:8u;
+ }
+ __atomic_store_n(&state.r359_last_target_rec60,v,__ATOMIC_RELAXED);
+ return v;
 }
 
 /* R358+R359 Fix:
@@ -434,27 +461,9 @@ void r355_mpr_proxy_send(const W *in,W *out){
  native_mpr_proxy_send(in,out);
 }
 void r355_update_rec_frame_lcd(uint8_t *presenter){
- if(presenter && r354_ff_crop_override_active()){
-  W *emph=(W *)(presenter+0x3f9e8u);
-  W saved=*emph;
-  *emph=0u;
-  __atomic_fetch_add(&state.r355_rec_frame_lcd_forced,1u,__ATOMIC_RELAXED);
-  native_update_rec_frame_lcd(presenter);
-  *emph=saved;
-  return;
- }
  native_update_rec_frame_lcd(presenter);
 }
 void r355_update_rec_frame_evf(uint8_t *presenter){
- if(presenter && r354_ff_crop_override_active()){
-  W *emph=(W *)(presenter+0x41db0u);
-  W saved=*emph;
-  *emph=0u;
-  __atomic_fetch_add(&state.r355_rec_frame_evf_forced,1u,__ATOMIC_RELAXED);
-  native_update_rec_frame_evf(presenter);
-  *emph=saved;
-  return;
- }
  native_update_rec_frame_evf(presenter);
 }
 void r354_send_size(const struct setting_req *in,W *out){

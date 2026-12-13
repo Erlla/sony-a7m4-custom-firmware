@@ -1,7 +1,7 @@
 {
-  "schema": 1,
+  "schema": 2,
   "feature": "uncropped-full-frame-4k60-50p",
-  "target": "Sony ILCE-7M4 (A7 IV) 6.02-derived layout (R333-R359 + 7.00 Real Proxy + 7.02 race fix)",
+  "target": "Sony ILCE-7M4 (A7 IV) 6.02-derived layout (R333-R359 + Unified Main 6.03-6.20: 140M/50M AVC, Native CP SRC2 Proxy, Slow-Shutter Fix, DDX, Lineage Reclaim)",
   "menu_uxc": {
     "banks": 34,
     "pattern": "share/app/string_*_f.uxc",
@@ -53,6 +53,9 @@
     "supported_profiles": [
       {"codec": "AVC",  "label": "200M 4:2:2 10bit", "comb": 2, "vquality": "0x16", "b82": "0x51", "chroma": 2, "bitlen": 1},
       {"codec": "AVC",  "label": "150M 4:2:0 8bit",  "comb": 0, "vquality": "0x0d", "b82": "0x30", "chroma": 0, "bitlen": 0},
+      {"codec": "AVC",  "label": "140M 4:2:2 10bit", "comb": 2, "vquality": "0x0f", "b82": "0x51", "chroma": 2, "bitlen": 1},
+      {"codec": "AVC",  "label": "50M 4:2:2 10bit",  "comb": 2, "vquality": "0x08", "b82": "0x51", "chroma": 2, "bitlen": 1},
+      {"codec": "AVC",  "label": "50M 4:2:0 8bit",   "comb": 0, "vquality": "0x08", "b82": "0x30", "chroma": 0, "bitlen": 0},
       {"codec": "HEVC", "label": "200M 4:2:2 10bit", "comb": 7, "vquality": "0x16", "b82": "0x51", "chroma": 2, "bitlen": 1},
       {"codec": "HEVC", "label": "150M 4:2:0 10bit", "comb": 5, "vquality": "0x0d", "b82": "0x30", "chroma": 0, "bitlen": 1},
       {"codec": "HEVC", "label": "100M 4:2:2 10bit", "comb": 7, "vquality": "0x0c", "b82": "0x31", "chroma": 2, "bitlen": 1},
@@ -63,8 +66,8 @@
   "cp": {
     "flat_base": "0x00108000",
     "drive_mode_rec": "0x5002",
-    "drive_mode_stby": "0x0b20",
-    "sensor_readout": "3504x2336 (1:1 square pixels)",
+    "drive_mode_stby": "0x5002",
+    "sensor_readout": "3504x2336 (1:1 square pixels, unified STBY & REC 0x5002 + 3824x2152 IMYCO1 preview)",
     "movie_sgc_table_va": "0x001113b4",
     "stock_still_sgc_table_va": "0x00c01a48",
     "ff_active_flag_va": "0x00116ae0",
@@ -101,6 +104,7 @@
     "sources": [
       "native/uncropped-4k60-ff/src/av/ack.h",
       "native/uncropped-4k60-ff/src/av/av_identity.c",
+      "native/uncropped-4k60-ff/src/av/av_identity_r344_slowshutter.c",
       "native/uncropped-4k60-ff/src/av/av_identity.S",
       "native/uncropped-4k60-ff/src/av/av_identity_base.S",
       "native/open-gate/og_av_branch.S"

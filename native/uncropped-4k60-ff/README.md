@@ -4,13 +4,13 @@ Self-contained authored source across all five modified binaries (`appFw.so`, `l
 
 ## Contents
 
-- `src/ap/`: `ack.h`, `r359_ap_ack.c`, `ap_ack.S` (R357–R359 dual-codec `0x1606`/`0x1607`, direct switch, lock-free race/REC guards, `dlsym@plt` cold-boot fix, zero crop-flash, red REC border, `NR_BEFORE_MISMATCH` fix).
-- `src/mpr/`: `mpr_r357.S` + standalone `build_ff_mpr.py` (4 validation gates admitting all 7 AVC/HEVC 60P/50P profiles across NTSC/PAL + 2 R353 `-95` NOPs).
+- `src/ap/`: `ack.h`, `r359_ap_ack.c`, `ap_ack.S` (R357–R359 + unified main `6.03–6.20`: dual-codec `0x1606`/`0x1607`, bitrate preservation across mode switches via `r359_target_rec60`, expanded H.264 140M/50M bitrates, Fn/C1-C2/My Menu deferred commit fixes, lock-free race/REC guards, `dlsym@plt` cold-boot fix, zero crop-flash, `5638` XAVC S 4K icon fix, red REC border, `NR_BEFORE_MISMATCH` fix, paired with `../open-gate/src/ap/lineage_recycle.c` for FJ/FD/PO slot reclamation).
+- `src/mpr/`: `mpr_r357.S` + standalone `build_ff_mpr.py` (paired with `../open-gate/og_mpr_branch.S` `H17..H21` admitting all 10 AVC/HEVC 60P/50P profiles including H.264 140M/50M + MR FIFO reclamation).
 - `src/infra/`: `ack.h`, `infra_ack.c`, `infra_ack.S` (R333 `libInfraAvbbc.so` private ACK dispatcher with lazy `dlsym` lookup of `codex_mpr_3504_record_v1_1416`).
-- `src/cp/`: `identity.h`, `irq.h`, `owner.h`, `r353_diag.h`, `r353_entry.S`, `r353_irq.c`, `r353_owner.c`, `r353_cp_delivery.S`, `r353_identity_entry.S`, `r353_identity.c`, `r353_mode_patch.S`, `r355_upm_patch.S`, `r356_cp_delivery.c` (`0x5002` `3504×2336` full-frame SGC guard, `IMYCO1` 16-px margin, `DST`/`VFX` unwritten-frame abort, REC-stop skip, DMM hold protection, Active EIS UPM parity).
-- `src/av/`: `ack.h`, `av_identity.c`, `av_identity.S`, `av_identity_base.S` (R344 LIRO RTOS CPU-locked frame-identity table), paired with Hooks 6–9 in [`../open-gate/og_av_branch.S`](../open-gate/og_av_branch.S) (7.00 Real Proxy `SRC0` hooks routing `3824×2160 → 720p/1080p` via pool `0x487`).
+- `src/cp/`: `identity.h`, `irq.h`, `owner.h`, `r353_diag.h`, `r353_entry.S`, `r353_irq.c`, `r353_owner.c`, `r353_cp_delivery.S`, `r353_identity_entry.S`, `r353_identity.c`, `r353_mode_patch.S`, `r355_upm_patch.S`, `r356_cp_delivery.c` (`0x5002` `3504×2336` full-frame SGC guard, unified STBY/REC `0x5002`, `3824×2152` proportional `IMYCO1` preview, native CP **SRC2 1080p/720p proxy**, unified `0x5002` DDX bad-pixel projection in `../open-gate/og_cp_ddx.c`, `DST`/`VFX` unwritten-frame abort, REC-stop skip, DMM hold protection, Active EIS UPM parity).
+- `src/av/`: `ack.h`, `av_identity.c`, `av_identity_r344_slowshutter.c` (fixes slow-shutter `SS=1/30` slot theft & DMM `0x2d9` leak), `av_identity.S`, `av_identity_base.S`, paired with Hooks 6–9 in [`../open-gate/og_av_branch.S`](../open-gate/og_av_branch.S).
 - `build_ff_menu_uxc.py`: Standalone zero-dependency generator writing both `0x021C6E00` (`XAVC S 4K 60/50P FF`) and `0x021C6E01` (`XAVC HS 4K 60/50P FF`) into your 34 locally extracted `string_*_f.uxc` banks (`flags=8` and `flags=15`).
-- `reference-layout.json`: Exact addresses, hooks, ELF segments, PRM IDs, CRC ranges and profile tables.
+- `reference-layout.json`: Exact addresses, hooks, ELF segments, PRM IDs, CRC ranges and 10-profile table.
 
 ## Standalone Builder Commands
 
@@ -27,4 +27,4 @@ python native/uncropped-4k60-ff/build_ff_mpr.py `
   --zig        zig
 ```
 
-For `av-cam.bin` (`src/av/`), generate `free23_native.S` from your local `av-cam.bin` at the three stock ranges listed in `reference-layout.json` (`0x2713CC..0x2714D8`, `0x2710EC..0x2711B4`, `0x90E38..0x910BC`), then compile with Zig AArch64 freestanding and apply Hooks 6–9 via [`../open-gate/build_og_cp_avcam.py`](../open-gate/build_og_cp_avcam.py) for real 720p/1080p Proxy support. No Sony firmware binaries are bundled here.
+For `av-cam.bin` (`src/av/`), generate `free23_native.S` from your local `av-cam.bin` at the three stock ranges listed in `reference-layout.json` (`0x2713CC..0x2714D8`, `0x2710EC..0x2711B4`, `0x90E38..0x910BC`), compile `av_identity_r344_slowshutter.c` with `av_identity.S` using Zig AArch64 freestanding (preventing slow-shutter `SS=1/30` DMM `0x2d9` leaks), and apply [`../open-gate/build_og_cp_avcam.py`](../open-gate/build_og_cp_avcam.py). No Sony firmware binaries are bundled here.

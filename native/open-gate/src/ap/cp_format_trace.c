@@ -1,46 +1,83 @@
-/* GPL-3.0. Observe the pinned AP 0x4000 transport call and pre-sync CP/MPR before first CP_FMT_SEND. */
-#include "event_runtime.h"
+/* GPL-3.0. Observe the pinned AP 0x4000 transport call and pre-sync CP/MPR before first CP_FMT_SEND.
+ * Split into pre/post C helpers invoked by zero-frame-overhead assembly thunks in event_bridge.S
+ * so previous_cp_movie_format (0x35ed6e0) always executes with exact stock sp, x29, and LR (0x035f8e34),
+ * preserving R310 0x093091f8 frame validation and 4K FF 20B -> 164B CMD 0x4000 expansion! */
 #include "movie_adapter.h"
 #include <stddef.h>
 
 extern void *memcpy(void *, const void *, size_t);
-extern uintptr_t previous_cp_movie_format(uintptr_t, const void *, uintptr_t,
-                                          uintptr_t, void *, uintptr_t);
-static uint64_t next_call;
 
-static void packet(unsigned kind, uint64_t call, const void *data, size_t bytes)
+#define CP_FMT_SLOTS 16u
+typedef struct {
+    uintptr_t frame_key;
+    uint32_t pre_synced;
+    uint32_t state; /* 0 = free, 1 = writing, 2 = ready */
+} cp_fmt_inflight_t;
+
+static cp_fmt_inflight_t inflight[CP_FMT_SLOTS];
+
+void port_cp_movie_format_pre(uintptr_t destination, const void *input, uintptr_t input_bytes,
+                              uintptr_t command, void *output, uintptr_t output_bytes,
+                              uintptr_t frame_key)
 {
-    og_event event = { .source = OG_SOURCE_AP, .event = (uint8_t)kind, .request_id = call,
-                       .flags = OG_EVENT_UNCORRELATED | OG_EVENT_RESULT_UNKNOWN };
-    memcpy((unsigned char *)&event + offsetof(og_event, context_id), data, bytes);
-    og_event_runtime_emit(&event);
+    (void)destination;
+    (void)output;
+    if (!(command == 0x4000u && input_bytes == 20u && output_bytes == 12u))
+        return;
+    const uint8_t *in_b = (const uint8_t *)input;
+    uint32_t pre_synced = 0u;
+    if (in_b[8] != 0xfeu)
+        pre_synced = (uint32_t)(og_movie_adapter_before_cp_format(in_b[8], in_b[9]) != 0);
+
+    /* Reclaim any stale entry with the same frame_key (e.g., direct unit tests skipping epilogue). */
+    for (uint32_t i = 0; i < CP_FMT_SLOTS; ++i) {
+        if (__atomic_load_n(&inflight[i].state, __ATOMIC_ACQUIRE) == 2u &&
+            inflight[i].frame_key == frame_key) {
+            uint32_t expected = 2u;
+            if (__atomic_compare_exchange_n(&inflight[i].state, &expected, 1u, 0,
+                                            __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+                inflight[i].pre_synced = pre_synced;
+                __atomic_store_n(&inflight[i].state, 2u, __ATOMIC_RELEASE);
+                return;
+            }
+        }
+    }
+    for (uint32_t i = 0; i < CP_FMT_SLOTS; ++i) {
+        uint32_t expected = 0u;
+        if (__atomic_compare_exchange_n(&inflight[i].state, &expected, 1u, 0,
+                                        __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+            inflight[i].frame_key = frame_key;
+            inflight[i].pre_synced = pre_synced;
+            __atomic_store_n(&inflight[i].state, 2u, __ATOMIC_RELEASE);
+            return;
+        }
+    }
 }
 
-uintptr_t port_cp_movie_format(uintptr_t destination, const void *input, uintptr_t input_bytes,
-                               uintptr_t command, void *output, uintptr_t output_bytes)
+void port_cp_movie_format_post(uintptr_t frame_key, const void *input, const void *output)
 {
-    /* This call site sends 20 bytes for 0x4000 and receives 12 bytes. Unexpected
-     * arguments still reach the original transport, without reading buffers. */
-    int observed = command == 0x4000 && input_bytes == 20 && output_bytes == 12;
-    uint64_t call = 0;
-    int pre_synced = 0;
-    if (observed) {
-        const uint8_t *in_b = (const uint8_t *)input;
-        if (in_b[8] != 0xfeu)
-            pre_synced = og_movie_adapter_before_cp_format(in_b[8], in_b[9]);
-        call = __atomic_add_fetch(&next_call, 1, __ATOMIC_RELAXED);
-        packet(OG_EVENT_CP_FORMAT_SEND, call, input, 20);
+    uint32_t pre_synced = 0u;
+    int found = 0;
+    for (uint32_t i = 0; i < CP_FMT_SLOTS; ++i) {
+        if (__atomic_load_n(&inflight[i].state, __ATOMIC_ACQUIRE) == 2u &&
+            inflight[i].frame_key == frame_key) {
+            uint32_t expected = 2u;
+            if (__atomic_compare_exchange_n(&inflight[i].state, &expected, 1u, 0,
+                                            __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+                pre_synced = inflight[i].pre_synced;
+                inflight[i].frame_key = 0u;
+                __atomic_store_n(&inflight[i].state, 0u, __ATOMIC_RELEASE);
+                found = 1;
+                break;
+            }
+        }
     }
-    uintptr_t result = previous_cp_movie_format(destination, input, input_bytes,
-                                                command, output, output_bytes);
-    if (observed) {
-        packet(OG_EVENT_CP_FORMAT_REPLY, call, output, 12);
-        const uint8_t *in_b = (const uint8_t *)input;
-        uint32_t reply_code = 0;
-        memcpy(&reply_code, (const uint8_t *)output + 8, 4);
-        og_movie_adapter_on_cp_reply(in_b[8], in_b[9], reply_code);
-        if (pre_synced && reply_code != 0xf000u)
-            og_movie_adapter_on_power_on();
-    }
-    return result;
+    if (!found)
+        return;
+    const uint8_t *in_b = (const uint8_t *)input;
+    uint32_t reply_code = 0u;
+    memcpy(&reply_code, (const uint8_t *)output + 8, 4u);
+    og_movie_adapter_on_cp_reply(in_b[8], in_b[9], reply_code);
+    if (pre_synced && reply_code != 0xf000u)
+        og_movie_adapter_on_power_on();
 }

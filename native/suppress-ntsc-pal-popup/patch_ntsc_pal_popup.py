@@ -6,11 +6,12 @@ Groups supported via --mode {all,ntsc-pal,hs10bit}:
      branches past both "Running on NTSC." (0x379) / "Running on PAL." (0x381) caution blocks:
        - 0x02108AD0: 15020034 (cbz w21, #0x2108b10) -> 10000014 (b #0x2108b10)
        - 0x02108FDC: f5010034 (cbz w21, #0x2109018) -> 0f000014 (b #0x2109018)
-  2. hs10bit (13 sites, 52 bytes):
+  2. hs10bit (31 sites, 124 bytes):
      Suppresses "Playback of movies recorded in XAVC HS 4:2:2 10bit requires an appropriate
-     environment." (caution_id = 0x45c, UXC string 0x0200A480):
+     environment." (caution_id = 0x45c, UXC string 0x0200A480) everywhere:
        - 2 direct caution-push skip branches (0x01B491D4 -> 0x1B49230, 0x01B4C160 -> 0x1B4C1E8)
        - 11 menu/Fn/S&Q/Timelapse caution getters (mov w*, #0x45c -> #0x4cf NO_CAUTION_DISPLAY)
+       - 18 Recording Setting option-row caution fields in .rodata (u32 0x45c -> 0x4cf)
 
 Zero external dependencies (parses ELF64 little-endian PT_LOAD program headers directly).
 """
@@ -43,6 +44,15 @@ HS10BIT_SITES = (
     (0x01CDDCEC, bytes.fromhex("808b8052"), bytes.fromhex("e0998052"), "caution getter 0x45c -> 0x4cf (w0)"),
     (0x01CDDD3C, bytes.fromhex("808b8052"), bytes.fromhex("e0998052"), "caution getter 0x45c -> 0x4cf (w0)"),
     (0x01CDDD78, bytes.fromhex("818b8052"), bytes.fromhex("e1998052"), "caution getter 0x45c -> 0x4cf (w1)"),
+    # All 18 Recording Setting option-row .rodata caution_id fields (0x45c -> 0x4cf)
+    *(
+        (va, struct.pack("<I", 0x45C), struct.pack("<I", 0x4CF), f"option-row caution_id 0x45c -> 0x4cf @ {va:#x}")
+        for va in (
+            0x04066588, 0x04066688, 0x04066888, 0x04066988, 0x0406AD08, 0x0406AE08,
+            0x0406E788, 0x0406E888, 0x0406EA88, 0x0406EB88, 0x04071788, 0x04071A08,
+            0x04071B08, 0x04074E88, 0x04077488, 0x04077588, 0x04079E08, 0x04079F08,
+        )
+    ),
 )
 
 # Backwards-compatible alias for NTSC/PAL sites

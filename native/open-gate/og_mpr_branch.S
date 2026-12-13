@@ -731,4 +731,269 @@ og_mpr_hook_vct_str:
 .balign 4
 .size og_mpr_hook_vct_str, .-og_mpr_hook_vct_str
 
+/* =========================================================================
+ * Main 6.08 (H17..H20): Extend R357 4KFF (60p/50p) profile & lineage matchers
+ * to accept the 3 new XAVC S 4K 60p/50p bitrates (PRM 0x53a):
+ *   - 140M 4:2:2 10bit: vpc=2, vq=0x25, b82=0x4f, chroma=2, bitlen=1
+ *   -  50M 4:2:2 10bit: vpc=2, vq=0x0e, b82=0x34, chroma=2, bitlen=1
+ *   -  50M 4:2:0  8bit: vpc=0, vq=0x0e, b82=0x34, chroma=0, bitlen=0
+ * Chains to existing R357 helpers (0x569990 / 0x569ad4) FIRST so all 7 prior
+ * profiles behave identically, checking the 3 new profiles only on R357 miss.
+ * Clobbers ONLY w8..w13 (and x14 for saved LR), matching R357 ABI exactly.
+ * ========================================================================= */
+.type og_mpr_match_s4k60_new_codec, %function
+og_mpr_match_s4k60_new_codec:
+    /* Reload fps = u32([x20 + 0x770]) and b80 = u8([x19 + 0x80]) */
+    ldrb w8,  [x20, #0x770]
+    ldrb w9,  [x20, #0x771]
+    orr  w8,  w8, w9, lsl #8
+    ldrb w9,  [x20, #0x772]
+    orr  w8,  w8, w9, lsl #16
+    ldrb w9,  [x20, #0x773]
+    orr  w8,  w8, w9, lsl #24
+    ldrb w9,  [x19, #0x80]
+    cmp  w8,  #7
+    ccmp w9,  #5, #0, eq
+    b.eq .L_s4k60_fps_ok
+    cmp  w8,  #5
+    ccmp w9,  #4, #0, eq
+    b.ne .L_s4k60_miss
+.L_s4k60_fps_ok:
+    ldrb w8,  [x20, #0x768]
+    ldrb w9,  [x20, #0x769]
+    orr  w8,  w8, w9, lsl #8
+    ldrb w9,  [x20, #0x76a]
+    orr  w8,  w8, w9, lsl #16
+    ldrb w9,  [x20, #0x76b]
+    orr  w8,  w8, w9, lsl #24
+
+    ldrb w10, [x20, #0x76c]
+    ldrb w9,  [x20, #0x76d]
+    orr  w10, w10, w9, lsl #8
+    ldrb w9,  [x20, #0x76e]
+    orr  w10, w10, w9, lsl #16
+    ldrb w9,  [x20, #0x76f]
+    orr  w10, w10, w9, lsl #24
+
+    ldrb w11, [x19, #0x82]
+    ldrb w12, [x19, #0x94]
+    ldrb w13, [x19, #0x95]
+
+    /* vpc == 2 (AVC 4:2:2 10bit): (vq=0x25, b82=0x4f) or (vq=0x0e, b82=0x34) */
+    cmp  w8,  #2
+    b.ne .L_s4k60_chk_vpc0
+    cmp  w12, #2
+    ccmp w13, #1, #0, eq
+    b.ne .L_s4k60_miss
+    cmp  w10, #0x25
+    b.ne .L_s4k60_vpc2_50m
+    cmp  w11, #0x4f
+    b.eq .L_s4k60_hit
+    b    .L_s4k60_miss
+.L_s4k60_vpc2_50m:
+    cmp  w10, #0x0e
+    b.ne .L_s4k60_miss
+    cmp  w11, #0x34
+    b.eq .L_s4k60_hit
+    b    .L_s4k60_miss
+
+.L_s4k60_chk_vpc0:
+    /* vpc == 0 (AVC 4:2:0 8bit): (vq=0x0e, b82=0x34) */
+    cbnz w8,  .L_s4k60_miss
+    orr  w9,  w12, w13
+    cbnz w9,  .L_s4k60_miss
+    cmp  w10, #0x0e
+    b.ne .L_s4k60_miss
+    cmp  w11, #0x34
+    b.ne .L_s4k60_miss
+
+.L_s4k60_hit:
+    mov  w8,  #1
+    ret
+.L_s4k60_miss:
+    mov  w8,  wzr
+    ret
+.size og_mpr_match_s4k60_new_codec, .-og_mpr_match_s4k60_new_codec
+
+.type og_mpr_match_s4k60_new_info, %function
+og_mpr_match_s4k60_new_info:
+    ldr  w11, [x10, #0x1d8]
+    cmp  w11, #7
+    b.eq .L_s4k60_ifps_ok
+    cmp  w11, #5
+    b.ne .L_s4k60_imiss
+.L_s4k60_ifps_ok:
+    ldr  w11, [x10, #0x1d0]
+    ldr  w12, [x10, #0x1d4]
+    cmp  w11, #2
+    b.ne .L_s4k60_i_vpc0
+    cmp  w12, #0x25
+    b.eq .L_s4k60_ihit
+    cmp  w12, #0x0e
+    b.eq .L_s4k60_ihit
+    b    .L_s4k60_imiss
+.L_s4k60_i_vpc0:
+    cbnz w11, .L_s4k60_imiss
+    cmp  w12, #0x0e
+    b.ne .L_s4k60_imiss
+.L_s4k60_ihit:
+    mov  w11, #1
+    ret
+.L_s4k60_imiss:
+    mov  w11, wzr
+    ret
+.size og_mpr_match_s4k60_new_info, .-og_mpr_match_s4k60_new_info
+
+.global og_mpr_hook_ff_apply
+.hidden og_mpr_hook_ff_apply
+.type og_mpr_hook_ff_apply, %function
+og_mpr_hook_ff_apply:
+    mov  x14, x30
+    bl   r357_match_codec_body
+    cbnz w8,  .L_ff_apply_hit
+    bl   og_mpr_match_s4k60_new_codec
+.L_ff_apply_hit:
+    mov  x30, x14
+    cbz  w8,  .L_ff_apply_miss
+    b    ff_apply_hit
+.L_ff_apply_miss:
+    b    ff_apply_miss
+.size og_mpr_hook_ff_apply, .-og_mpr_hook_ff_apply
+
+.global og_mpr_hook_ff_observe
+.hidden og_mpr_hook_ff_observe
+.type og_mpr_hook_ff_observe, %function
+og_mpr_hook_ff_observe:
+    mov  x14, x30
+    bl   r357_match_codec_body
+    cbnz w8,  .L_ff_obs_hit
+    bl   og_mpr_match_s4k60_new_codec
+.L_ff_obs_hit:
+    mov  x30, x14
+    cbz  w8,  .L_ff_obs_miss
+    b    ff_observe_hit
+.L_ff_obs_miss:
+    b    ff_observe_miss
+.size og_mpr_hook_ff_observe, .-og_mpr_hook_ff_observe
+
+.global og_mpr_hook_ff_info_4912
+.hidden og_mpr_hook_ff_info_4912
+.type og_mpr_hook_ff_info_4912, %function
+og_mpr_hook_ff_info_4912:
+    mov  x14, x30
+    bl   r357_match_info_body
+    cbnz w11, .L_ff_i4912_hit
+    bl   og_mpr_match_s4k60_new_info
+.L_ff_i4912_hit:
+    mov  x30, x14
+    cbz  w11, .L_ff_i4912_miss
+    b    ff_info_4912_ok
+.L_ff_i4912_miss:
+    b    ff_info_4912_miss
+.size og_mpr_hook_ff_info_4912, .-og_mpr_hook_ff_info_4912
+
+.global og_mpr_hook_ff_info_6011
+.hidden og_mpr_hook_ff_info_6011
+.type og_mpr_hook_ff_info_6011, %function
+og_mpr_hook_ff_info_6011:
+    mov  x14, x30
+    bl   r357_match_info_body
+    cbnz w11, .L_ff_i6011_hit
+    bl   og_mpr_match_s4k60_new_info
+.L_ff_i6011_hit:
+    mov  x30, x14
+    cbz  w11, .L_ff_i6011_miss
+    b    ff_info_6011_ok
+.L_ff_i6011_miss:
+    b    ff_info_6011_miss
+.size og_mpr_hook_ff_info_6011, .-og_mpr_hook_ff_info_6011
+
+/* =========================================================================
+ * Main 6.13 (H21): Reclaim retired/completed slots in MPR native_result
+ * entries[16] (@ 0x580010, stride 0xd8) when used == 16 inside mr_api_begin
+ * (@ 0x5110d8, replacing `cmp w24, #0x10`).
+ *
+ * Live at 0x5110d8: x19=s, x20=p, x21=request, x23=&lock_word (held),
+ *                   x25=&0x580000, w24=used (0..16).
+ * Safe-to-evict invariant: MR_API_RETURNED(bit0)==1, not in active work
+ * (!bit4 || bit5), not in active finish (!bit6 || bit12).
+ * Tier 1: retired/terminal (MR_CANCELLED|MR_AMBIGUOUS|MR_SOURCE_LOST = 0xe00).
+ * Tier 2: completed fallback (MR_FINISH_RETURNED = bit12).
+ * Strictly FIFO by minimum 64-bit cookie ([entry+0x20]); reuses 0x511114
+ * (memset + populate + unlock) without incrementing `used` past 16.
+ * ========================================================================= */
+.global og_mpr_hook_mr_alloc
+.hidden og_mpr_hook_mr_alloc
+.type og_mpr_hook_mr_alloc, %function
+og_mpr_hook_mr_alloc:
+    cmp  w24, #16
+    b.eq .L_mr_full
+    b    mr_alloc_normal
+.L_mr_full:
+    adrp x10, mr_entries_sym
+    add  x10, x10, :lo12:mr_entries_sym
+    mov  w11, #0
+    mov  w14, #16                 /* tier1 best slot */
+    mov  x15, #-1                 /* tier1 min cookie */
+    mov  w16, #16                 /* tier2 best slot */
+    mov  x17, #-1                 /* tier2 min cookie */
+.L_mr_scan:
+    ldr  w12, [x10, #0x44]        /* flags */
+    tbz  w12, #0, .L_mr_next      /* require MR_API_RETURNED */
+    tbz  w12, #4, .L_mr_work_ok   /* if MR_WORK_STARTED, require MR_WORK_RETURNED */
+    tbz  w12, #5, .L_mr_next
+.L_mr_work_ok:
+    tbz  w12, #6, .L_mr_fin_ok    /* if MR_FINISH_STARTED, require MR_FINISH_RETURNED */
+    tbz  w12, #12, .L_mr_next
+.L_mr_fin_ok:
+    ldr  x13, [x10, #0x20]        /* cookie */
+    tst  w12, #0x0e00             /* MR_CANCELLED | MR_AMBIGUOUS | MR_SOURCE_LOST */
+    b.eq .L_mr_tier2
+    cmp  w14, #16
+    b.eq .L_mr_t1_take
+    cmp  x13, x15
+    b.hs .L_mr_next
+.L_mr_t1_take:
+    mov  w14, w11
+    mov  x15, x13
+    b    .L_mr_next
+.L_mr_tier2:
+    tbz  w12, #12, .L_mr_next     /* require MR_FINISH_RETURNED */
+    cmp  w16, #16
+    b.eq .L_mr_t2_take
+    cmp  x13, x17
+    b.hs .L_mr_next
+.L_mr_t2_take:
+    mov  w16, w11
+    mov  x17, x13
+.L_mr_next:
+    add  x10, x10, #0xd8
+    add  w11, w11, #1
+    cmp  w11, #16
+    b.ne .L_mr_scan
+
+    cmp  w14, #16
+    b.ne .L_mr_have_slot
+    cmp  w16, #16
+    b.eq .L_mr_drop
+    mov  w14, w16
+.L_mr_have_slot:
+    adrp x26, mr_state_base
+    add  x26, x26, :lo12:mr_state_base
+    ldr  x27, [x26, #0xd90]       /* next_cookie */
+    cmn  x27, #1
+    b.eq .L_mr_drop
+    mov  w24, w14
+    mov  w8, #0xd8
+    adrp x9, mr_entries_sym
+    add  x9, x9, :lo12:mr_entries_sym
+    umaddl x22, w24, w8, x9
+    mov  x0, x22
+    mov  w1, wzr
+    mov  w2, #0xd8
+    b    mr_alloc_zero_and_init
+.L_mr_drop:
+    b    mr_alloc_drop
+.size og_mpr_hook_mr_alloc, .-og_mpr_hook_mr_alloc
+
 .section .note.GNU-stack,"",%progbits

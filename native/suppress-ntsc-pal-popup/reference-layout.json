@@ -48,7 +48,25 @@
     {"va": "0x01cddc7c", "original_hex": "818b8052", "patched_hex": "e1998052", "patched_asm": "mov w1, #0x4cf"},
     {"va": "0x01cddcec", "original_hex": "808b8052", "patched_hex": "e0998052", "patched_asm": "mov w0, #0x4cf"},
     {"va": "0x01cddd3c", "original_hex": "808b8052", "patched_hex": "e0998052", "patched_asm": "mov w0, #0x4cf"},
-    {"va": "0x01cddd78", "original_hex": "818b8052", "patched_hex": "e1998052", "patched_asm": "mov w1, #0x4cf"}
+    {"va": "0x01cddd78", "original_hex": "818b8052", "patched_hex": "e1998052", "patched_asm": "mov w1, #0x4cf"},
+    {"va": "0x04066588", "original_hex": "5c040000", "patched_hex": "cf040000", "kind": "option_row_caution_id"},
+    {"va": "0x04066688", "original_hex": "5c040000", "patched_hex": "cf040000", "kind": "option_row_caution_id"},
+    {"va": "0x04066888", "original_hex": "5c040000", "patched_hex": "cf040000", "kind": "option_row_caution_id"},
+    {"va": "0x04066988", "original_hex": "5c040000", "patched_hex": "cf040000", "kind": "option_row_caution_id"},
+    {"va": "0x0406ad08", "original_hex": "5c040000", "patched_hex": "cf040000", "kind": "option_row_caution_id"},
+    {"va": "0x0406ae08", "original_hex": "5c040000", "patched_hex": "cf040000", "kind": "option_row_caution_id"},
+    {"va": "0x0406e788", "original_hex": "5c040000", "patched_hex": "cf040000", "kind": "option_row_caution_id"},
+    {"va": "0x0406e888", "original_hex": "5c040000", "patched_hex": "cf040000", "kind": "option_row_caution_id"},
+    {"va": "0x0406ea88", "original_hex": "5c040000", "patched_hex": "cf040000", "kind": "option_row_caution_id"},
+    {"va": "0x0406eb88", "original_hex": "5c040000", "patched_hex": "cf040000", "kind": "option_row_caution_id"},
+    {"va": "0x04071788", "original_hex": "5c040000", "patched_hex": "cf040000", "kind": "option_row_caution_id"},
+    {"va": "0x04071a08", "original_hex": "5c040000", "patched_hex": "cf040000", "kind": "option_row_caution_id"},
+    {"va": "0x04071b08", "original_hex": "5c040000", "patched_hex": "cf040000", "kind": "option_row_caution_id"},
+    {"va": "0x04074e88", "original_hex": "5c040000", "patched_hex": "cf040000", "kind": "option_row_caution_id"},
+    {"va": "0x04077488", "original_hex": "5c040000", "patched_hex": "cf040000", "kind": "option_row_caution_id"},
+    {"va": "0x04077588", "original_hex": "5c040000", "patched_hex": "cf040000", "kind": "option_row_caution_id"},
+    {"va": "0x04079e08", "original_hex": "5c040000", "patched_hex": "cf040000", "kind": "option_row_caution_id"},
+    {"va": "0x04079f08", "original_hex": "5c040000", "patched_hex": "cf040000", "kind": "option_row_caution_id"}
   ],
   "patcher": "native/suppress-ntsc-pal-popup/patch_ntsc_pal_popup.py"
 }

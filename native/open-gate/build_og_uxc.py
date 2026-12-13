@@ -1,7 +1,9 @@
-"""Extend 34 common string_*.uxc language banks with OpenGate & 3.5K OG/HD menu strings (0x0204E890..0x0204E899).
+"""Extend 34 common string_*.uxc language banks with OpenGate, 3.5K OG/HD & UI caution strings (0x0204E890..0x0204E89B).
 
-Works on locally supplied common UXC banks (that already contain the 50 LUT UI language entries
-ending at 0x0204E88F, i.e. 2192 entries). Preserves all existing records byte-identically.
+Works on locally supplied common UXC banks (both Sony indexed uxc\\x07 banks and legacy synthetic
+UXC\\0 banks that already contain the 50 LUT UI language entries ending at 0x0204E88F, i.e. 2192
+entries). Preserves all existing records byte-identically and uses Sony libObj.so's exact header
+encoding (((n + 1) // 2) << 13) | n so both even and odd entry counts compute the exact data_base.
 """
 from __future__ import annotations
 
@@ -22,18 +24,32 @@ TRANSLATIONS = [
     ("XAVC S 3.5K OG", "XAVC S 3.5K OG", "XAVC S 3.5K OG"),
     ("XAVC S 3.5K HD", "XAVC S 3.5K HD", "XAVC S 3.5K HD"),
     ("XAVC HS 3.5K HD", "XAVC HS 3.5K HD", "XAVC HS 3.5K HD"),
+    ("已开启图片配置文件，自定义创意外观不会生效", "已開啟相片設定檔，自訂風格外觀不會生效", "Picture Profile On: Look inactive"),
+    ("代理录制开启后无法使用片门全开功能", "代理錄製開啟後無法使用片門全開功能", "Cannot use Open Gate when\nProxy Recording is On."),
 ]
 EXPECTED_START_RID = 0x0204E890
 
 
+def encode_uxc_h3(count: int) -> int:
+    """Exact Sony libObj.so (0x1228c0 / 0x141548..0x14164c) 16-bit-index header u32(+12) encoding.
+
+    libObj.so decodes:
+      count     = h3 & 0x1fff
+      data_base = 16 + ((h3 >> 11) & 0x7ffc) == 16 + ((h3 >> 13) * 4)
+    Naive count * 0x1001 fails for odd counts (shifting data_base -4 bytes).
+    """
+    return (((count + 1) // 2) << 13) | count
+
+
 def uxc_layout(raw: bytes) -> tuple[int, int, int]:
-    if len(raw) < 16 or raw[:4] != b"UXC\x00":
-        raise ValueError("Expected common UXC\\0 bank")
-    packed = struct.unpack_from("<I", raw, 12)[0]
-    if packed % 0x1001 != 0:
-        raise ValueError(f"Unexpected UXC count field: {packed:#x}")
-    count = packed // 0x1001
-    base = (16 + 2 * count + 3) & ~3
+    if len(raw) < 16 or raw[:4] not in (b"uxc\x07", b"UXC\x00"):
+        raise ValueError("Expected common uxc\\x07 or UXC\\0 bank")
+    h3 = struct.unpack_from("<I", raw, 12)[0]
+    count = h3 & 0x1FFF
+    base = 16 + ((h3 >> 11) & 0x7FFC)
+    expected_base = (16 + 2 * count + 3) & ~3
+    if base != expected_base or not (0 < count <= 0x2000) or base > len(raw):
+        raise ValueError(f"Unexpected UXC count/base header: h3={h3:#x} count={count:#x} base={base:#x}")
     first_stored = None
     for i in range(count):
         rel = struct.unpack_from("<H", raw, 16 + 2 * i)[0]
@@ -73,7 +89,7 @@ def extend_shared_uxc(raw: bytes, filename: str, *, allow_any_start: bool = Fals
     out = bytearray(raw[:16 + 2 * count]) + b"\xff\xff" * len(TRANSLATIONS)
     out.extend(bytes(new_base - len(out)))
     out.extend(raw[base:])
-    struct.pack_into("<I", out, 12, n * 0x1001)
+    struct.pack_into("<I", out, 12, encode_uxc_h3(n))
     lang = 0 if "simplifiedchinese" in filename else 1 if "traditionalchinese" in filename else 2
     for i, row in enumerate(TRANSLATIONS):
         out.extend(bytes(-len(out) % 4))
@@ -82,6 +98,7 @@ def extend_shared_uxc(raw: bytes, filename: str, *, allow_any_start: bool = Fals
             raise OverflowError(f"{filename}: UXC 16-bit record offset overflow ({rel})")
         struct.pack_into("<H", out, 16 + 2 * (count + i), rel)
         out.extend(struct.pack("<I", stored_first + count + i) + row[lang].encode("utf-8") + b"\x00")
+    out.extend(bytes(-len(out) % 4))
     result = bytes(out)
     after = parse_uxc(result)
     if any(after.get(k) != v for k, v in before.items()):
@@ -93,16 +110,18 @@ def extend_shared_uxc(raw: bytes, filename: str, *, allow_any_start: bool = Fals
         7: "XAVC S 3.5K OG",
         8: "XAVC S 3.5K HD",
         9: "XAVC HS 3.5K HD",
+        10: TRANSLATIONS[10][lang],
+        11: TRANSLATIONS[11][lang],
     }
     for off, label in expected_tail.items():
         if after.get(rid + off) != label:
-            raise ValueError(f"{filename}: appended OpenGate/3.5K string mismatch at +{off}")
+            raise ValueError(f"{filename}: appended OpenGate/3.5K/caution string mismatch at +{off}")
     return rid, result
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Append OpenGate & 3.5K OG/HD strings (0x0204E890..0x0204E899) to 34 common UXC banks."
+        description="Append OpenGate, 3.5K OG/HD & UI caution strings (0x0204E890..0x0204E89B) to 34 common UXC banks."
     )
     parser.add_argument("--input-dir", required=True, type=Path, help="Directory with common string_<lang>.uxc banks")
     parser.add_argument("--output-dir", required=True, type=Path, help="Output directory")
@@ -127,7 +146,7 @@ def main(argv: list[str] | None = None) -> int:
         })
     if args.report:
         args.report.write_text(json.dumps({"count": len(rows), "files": rows}, ensure_ascii=False, indent=2) + "\n", "utf-8")
-    print(f"Extended {len(rows)} common UXC bank(s) with OpenGate + 3.5K labels into {args.output_dir}")
+    print(f"Extended {len(rows)} common UXC bank(s) with OpenGate + 3.5K + caution labels into {args.output_dir}")
     return 0
 
 

@@ -9,7 +9,7 @@
 #include "og_fw_sync.h"
 #include "og_sys.h"
 #include "og_config.h"
-#include "event_runtime.h"
+#include <stddef.h>
 
 #ifndef OG_SETTING_DIR
 #define OG_SETTING_DIR "/setting"
@@ -19,7 +19,6 @@
 #define OG_RECORD_SCHEMA 1u
 #define OG_MR_MAGIC      0x31524d4fu /* 'OMR1' little-endian */
 #define OG_MR_SCHEMA     1u
-#define OG_EVENT_FW_SYNC 49u
 
 typedef struct {
     uint32_t magic;
@@ -79,16 +78,38 @@ static void og_mr_sanitize(og_mr_table *t)
     }
 }
 
+static int read_exact_file(const char *path, void *buf, size_t len)
+{
+    uint8_t extra;
+    long fd = og_openat(path, OG_O_RDONLY | OG_O_CLOEXEC, 0);
+    if (fd < 0) return 0;
+    long n = og_read(fd, buf, len);
+    long more = og_read(fd, &extra, 1);
+    long closed = og_close(fd);
+    return (n == (long)len && more == 0 && closed == 0) ? 1 : 0;
+}
+
+static og_status atomic_write_setting_file(const char *tmp_path, const char *dst_path,
+                                           const void *buf, size_t len)
+{
+    long fd = og_openat(tmp_path, OG_O_WRONLY | OG_O_CREAT | OG_O_TRUNC | OG_O_CLOEXEC, 0600);
+    if (fd < 0) return OG_NOT_SAVED;
+    long n = og_write(fd, buf, len);
+    long synced = og_fsync(fd);
+    long closed = og_close(fd);
+    if (n != (long)len || synced || closed || og_rename(tmp_path, dst_path))
+        return OG_NOT_SAVED;
+    long dfd = og_openat(directory_path, OG_O_RDONLY | OG_O_CLOEXEC, 0);
+    if (dfd < 0) return OG_NOT_SAVED;
+    synced = og_fsync(dfd);
+    closed = og_close(dfd);
+    return (synced || closed) ? OG_NOT_SAVED : OG_OK;
+}
+
 og_mode og_record_load(void)
 {
     og_record_file r;
-    uint8_t extra;
-    long fd = og_openat(record_path, OG_O_RDONLY | OG_O_CLOEXEC, 0);
-    if (fd < 0) return OG_OFF;
-    long n = og_read(fd, &r, sizeof r);
-    long more = og_read(fd, &extra, 1);
-    long closed = og_close(fd);
-    if (n == (long)sizeof r && more == 0 && closed == 0 &&
+    if (read_exact_file(record_path, &r, sizeof r) &&
         r.magic == OG_RECORD_MAGIC && r.schema == OG_RECORD_SCHEMA &&
         r.mode < OG_MODE_COUNT && r.check == ~r.mode)
         return (og_mode)r.mode;
@@ -98,18 +119,7 @@ og_mode og_record_load(void)
 og_status og_record_save(og_mode mode)
 {
     og_record_file r = { OG_RECORD_MAGIC, OG_RECORD_SCHEMA, (uint32_t)mode, ~(uint32_t)mode };
-    long fd = og_openat(temporary_path, OG_O_WRONLY | OG_O_CREAT | OG_O_TRUNC | OG_O_CLOEXEC, 0600);
-    if (fd < 0) return OG_NOT_SAVED;
-    long n = og_write(fd, &r, sizeof r);
-    long synced = og_fsync(fd);
-    long closed = og_close(fd);
-    if (n != (long)sizeof r || synced || closed || og_rename(temporary_path, record_path))
-        return OG_NOT_SAVED;
-    if ((fd = og_openat(directory_path, OG_O_RDONLY | OG_O_CLOEXEC, 0)) < 0)
-        return OG_NOT_SAVED;
-    synced = og_fsync(fd);
-    closed = og_close(fd);
-    return (synced || closed) ? OG_NOT_SAVED : OG_OK;
+    return atomic_write_setting_file(temporary_path, record_path, &r, sizeof r);
 }
 
 void og_mr_table_load(og_mr_table *out)
@@ -122,20 +132,13 @@ void og_mr_table_load(og_mr_table *out)
         out->slot[i].rsv = 0u;
     }
     og_mr_file f;
-    uint8_t extra;
-    long fd = og_openat(mr_slots_path, OG_O_RDONLY | OG_O_CLOEXEC, 0);
-    if (fd >= 0) {
-        long n = og_read(fd, &f, sizeof f);
-        long more = og_read(fd, &extra, 1);
-        long closed = og_close(fd);
-        if (n == (long)sizeof f && more == 0 && closed == 0 &&
-            f.magic == OG_MR_MAGIC && f.schema == OG_MR_SCHEMA &&
-            f.check == og_mr_checksum(f.slot)) {
-            for (unsigned i = 0u; i < OG_MR_SLOTS; i++)
-                out->slot[i] = f.slot[i];
-            og_mr_sanitize(out);
-            return;
-        }
+    if (read_exact_file(mr_slots_path, &f, sizeof f) &&
+        f.magic == OG_MR_MAGIC && f.schema == OG_MR_SCHEMA &&
+        f.check == og_mr_checksum(f.slot)) {
+        for (unsigned i = 0u; i < OG_MR_SLOTS; i++)
+            out->slot[i] = f.slot[i];
+        og_mr_sanitize(out);
+        return;
     }
     /* First-boot migration from legacy single-slot /setting/open_gate.dat into slot[0] (Normal Movie M).
      * Leave valid=0 so an existing 7.17 4K60 FF uc4k60.intent is preserved until first explicit save/sync. */
@@ -156,22 +159,7 @@ og_status og_mr_table_save(const og_mr_table *table)
     f.check = og_mr_checksum(f.slot);
 
     while (__atomic_exchange_n(&og_mr_io_lock, 1u, __ATOMIC_ACQUIRE)) {}
-    og_status res = OG_NOT_SAVED;
-    long fd = og_openat(mr_slots_tmp_path, OG_O_WRONLY | OG_O_CREAT | OG_O_TRUNC | OG_O_CLOEXEC, 0600);
-    if (fd >= 0) {
-        long n = og_write(fd, &f, sizeof f);
-        long synced = og_fsync(fd);
-        long closed = og_close(fd);
-        if (n == (long)sizeof f && !synced && !closed && !og_rename(mr_slots_tmp_path, mr_slots_path)) {
-            long dfd = og_openat(directory_path, OG_O_RDONLY | OG_O_CLOEXEC, 0);
-            if (dfd >= 0) {
-                synced = og_fsync(dfd);
-                closed = og_close(dfd);
-                if (!synced && !closed)
-                    res = OG_OK;
-            }
-        }
-    }
+    og_status res = atomic_write_setting_file(mr_slots_tmp_path, mr_slots_path, &f, sizeof f);
     __atomic_store_n(&og_mr_io_lock, 0u, __ATOMIC_RELEASE);
     return res;
 }
@@ -252,6 +240,8 @@ static int cp_ogcp_rpc(uint8_t op, uint8_t mode, uint8_t family, uint32_t *out_w
     wr32_le(req + 16, OG_CP_MAGIC);
 
     (void)previous_cp_movie_format(OG_CP_IPC_DEST, req, sizeof(req), OG_CP_IPC_CMD, rep, sizeof(rep));
+    if (op >= OG_CP_OP_SET_PROXY && (rd32_le(rep) != 0x40000001u || rd32_le(rep + 4) != rd32_le(req + 4)))
+        return -1;
     uint32_t w = rd32_le(rep + 8);
     if (out_word) *out_word = w;
     return ((w & 0xffffu) == OG_CP_STATUS_OK) ? 0 : -1;
@@ -279,6 +269,25 @@ int og_fw_cp_get_mode(uint32_t *out_mode)
     return 0;
 }
 
+og_status og_fw_cp_set_proxy(uint32_t proxy_mode)
+{
+    if (proxy_mode > OG_PROXY_720P) return OG_FOREIGN;
+    uint32_t rep_w = 0u;
+    if (cp_ogcp_rpc(OG_CP_OP_SET_PROXY, (uint8_t)proxy_mode, 0u, &rep_w) != 0)
+        return OG_IO;
+    uint32_t accepted = (rep_w >> 16) & 0xffu;
+    return (accepted == proxy_mode) ? OG_OK : OG_IO;
+}
+
+int og_fw_cp_get_proxy(void)
+{
+    uint32_t word;
+    if (cp_ogcp_rpc(OG_CP_OP_GET_PROXY, 0u, 0u, &word) != 0)
+        return -1;
+    int frame = (word >> 16) & 0xffu;
+    return frame >= 1 && frame <= 3 ? frame - 1 : -1;
+}
+
 og_status og_fw_apply(og_mode mode, og_mode prev_mode, int ntsc)
 {
     og_status s = og_fw_mpr_set_mode(mode, ntsc);
@@ -290,16 +299,5 @@ og_status og_fw_apply(og_mode mode, og_mode prev_mode, int ntsc)
                 s = OG_UNDO_FAILED;
         }
     }
-    og_event ev = {
-        .source = OG_SOURCE_AP,
-        .event = OG_EVENT_FW_SYNC,
-        .mode = (uint32_t)mode,
-        .result = (int32_t)s,
-        .arg0 = ((uint32_t)prev_mode << 8) | (uint32_t)(ntsc ? 0u : 1u),
-        .arg1 = (__atomic_load_n(&og_cp_seq, __ATOMIC_RELAXED) << 16) |
-                (__atomic_load_n(&og_mpr_seq, __ATOMIC_RELAXED) & 0xffffu),
-        .flags = OG_EVENT_UNCORRELATED
-    };
-    og_event_runtime_emit(&ev);
     return s;
 }

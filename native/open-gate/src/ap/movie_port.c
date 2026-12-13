@@ -10,7 +10,7 @@
 extern const unsigned char native_file_format_leaf[];
 extern uint32_t previous_option_disabled(void *, uint32_t);
 extern uint32_t previous_cached_option_disabled(void *, uint32_t);
-extern int og_sq_mode_active(void);
+extern int og_movie_or_still_menu_allowed(void);
 extern int og_manual_apsc_crop_active(void);
 
 static void *maps[OG_REG_COUNT];
@@ -19,47 +19,44 @@ static int installed;
 
 int og_movie_menu_installed(void) { return installed; }
 
-static int is_og32_alias(uint32_t alias)
+static int custom_option_disabled(uint32_t alias, uint32_t *out)
 {
-    return alias >= OG_NATIVE_ALIAS_4K && alias <= OG_NATIVE_ALIAS_35K_S_OG;
-}
-
-static int is_35k_hd_alias(uint32_t alias)
-{
-    return alias == OG_NATIVE_ALIAS_35K_S_HD || alias == OG_NATIVE_ALIAS_35K_HS_HD;
+    if (alias >= OG_NATIVE_ALIAS_4K && alias <= OG_NATIVE_ALIAS_35K_S_OG) {
+        *out = (uint32_t)og_native_menu_disabled();
+        return 1;
+    }
+    if (alias == OG_NATIVE_ALIAS_35K_S_HD || alias == OG_NATIVE_ALIAS_35K_HS_HD) {
+        *out = (uint32_t)og_native_menu_disabled_hd();
+        return 1;
+    }
+    if (alias == OG_NATIVE_ALIAS_FF_S4K || alias == OG_NATIVE_ALIAS_FF_HS4K) {
+        if (!og_movie_or_still_menu_allowed() || og_manual_apsc_crop_active()) {
+            *out = 1u;
+            return 1;
+        }
+        if (installed) {
+            *out = (uint32_t)(alias == OG_NATIVE_ALIAS_FF_S4K
+                                  ? og_native_menu_disabled_ff_s4k()
+                                  : og_native_menu_disabled_ff_hs4k());
+            return 1;
+        }
+    }
+    return 0;
 }
 
 uint32_t port_option_disabled(void *mgr, uint32_t alias)
 {
-    if (is_og32_alias(alias))
-        return (uint32_t)og_native_menu_disabled();
-    if (is_35k_hd_alias(alias))
-        return (uint32_t)og_native_menu_disabled_hd();
-    if (alias == OG_NATIVE_ALIAS_FF_S4K) {
-        if (og_sq_mode_active() || og_manual_apsc_crop_active()) return 1u;
-        return installed ? (uint32_t)og_native_menu_disabled_ff_s4k() : previous_option_disabled(mgr, alias);
-    }
-    if (alias == OG_NATIVE_ALIAS_FF_HS4K) {
-        if (og_sq_mode_active() || og_manual_apsc_crop_active()) return 1u;
-        return installed ? (uint32_t)og_native_menu_disabled_ff_hs4k() : previous_option_disabled(mgr, alias);
-    }
+    uint32_t res;
+    if (custom_option_disabled(alias, &res))
+        return res;
     return previous_option_disabled(mgr, alias);
 }
 
 uint32_t port_cached_option_disabled(void *mgr, uint32_t alias)
 {
-    if (is_og32_alias(alias))
-        return (uint32_t)og_native_menu_disabled();
-    if (is_35k_hd_alias(alias))
-        return (uint32_t)og_native_menu_disabled_hd();
-    if (alias == OG_NATIVE_ALIAS_FF_S4K) {
-        if (og_sq_mode_active() || og_manual_apsc_crop_active()) return 1u;
-        return installed ? (uint32_t)og_native_menu_disabled_ff_s4k() : previous_cached_option_disabled(mgr, alias);
-    }
-    if (alias == OG_NATIVE_ALIAS_FF_HS4K) {
-        if (og_sq_mode_active() || og_manual_apsc_crop_active()) return 1u;
-        return installed ? (uint32_t)og_native_menu_disabled_ff_hs4k() : previous_cached_option_disabled(mgr, alias);
-    }
+    uint32_t res;
+    if (custom_option_disabled(alias, &res))
+        return res;
     return previous_cached_option_disabled(mgr, alias);
 }
 

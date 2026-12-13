@@ -23,6 +23,8 @@
 #define OG_CP_MAGIC        0x5043474fu /* 'OGCP' little-endian */
 #define OG_CP_OP_SET_MODE  1u
 #define OG_CP_OP_GET_STATE 2u
+#define OG_CP_OP_SET_PROXY 3u
+#define OG_CP_OP_GET_PROXY 4u
 #define OG_CP_STATUS_OK    0xf000u
 #define OG_CP_STATUS_ERR   0xf001u
 
@@ -38,23 +40,32 @@
 #define SENSOR_MODE_5002   0x5002u
 
 #define R356_FF_FLAG_ADDR  0x00116ae0u
-#define CP_SHOOT_MODE_ADDR (0x011cf8b8u + 0x11a4u)
+#define CP_SHOOT_MODE_ADDR (0x011cf8b8u + 0x11a4u) /* Snapshot B size_class: 3=4K, 5=HD */
 #define CP_SHOOT_MOVIE     3u
+#define CP_SHOOT_HD        5u
 #define CP_NEW_BANK_ADDR   0x011d09e8u /* 0x011cf8b8 + 0x1130 (real NEW sensor bank in 0x42feb4 r6) */
 
-/* RW allocations inside boot-zeroed 0x00114000..0x00116fe0 (zero R356 overlap) */
-#define OG_SGC_SHADOW_L    0x00114200u /* 3000 B -> 0x114db8 */
-#define OG_SGC_SHADOW_R    0x00114dc0u /* 3000 B -> 0x115978 */
-#define OG_S4_SHADOW_ADDR  0x00115980u /*  384 B -> 0x115b00 (materialized S4 table) */
-#define OG_DREC_CACHE_ADDR 0x00115be0u /*   12 B -> 0x115bec (3-slot materialize-once cache) */
-#define OG_DREC_LOCK_ADDR  0x00115becu /*    4 B -> 0x115bf0 (IRQ-save spinlock for drec cache) */
-#define OG_PENDING_24P_ADDR 0x00115bf0u /*   4 B -> 0x115bf4 (0=none, 1=pending non-24p, 2=pending 24p) */
-#define OG_SHADOW_5002_24P 0x00115c00u /*  348 B -> 0x115d5c (dedicated 0x5002 24p shadow) */
-#define OG_LCDFILL_SHADOW  0x00115d60u /*  360 B -> 0x115ec8 (3 x 120 B materialized AF/LCD tables) */
-#define OG_STATE_ADDR      0x00115f00u /*   32 B -> 0x115f20 */
-#define OG_LUT_CACHE_ADDR  0x00115f20u /*   32 B -> 0x115f40 (2-slot 3D-grid SRAM upload dedup) */
-#define OG_SHADOW_NTSC_ADR 0x00115f40u /*  348 B -> 0x11609c */
-#define OG_SHADOW_PAL_ADR  0x001160a0u /*  348 B -> 0x1161fc */
+/* Legacy 4K/5.7K OG SGC shadows (NEVER written when R356 4KFF is active; kept clear of N1WO headers/tails) */
+#define OG_SGC_SHADOW_L     0x001141c0u /* 3000 B -> 0x114d78 (legacy OG only; clear of N1WO Slot0 hdr/tail) */
+#define OG_SGC_SHADOW_R     0x00114fc0u /* 3000 B -> 0x115b78 (legacy OG only; clear of N1WO Slot1 hdr/tail) */
+
+/* Permanent RW state & shadows in unused boot-zeroed 0x00117020..0x00117eff:
+ * 100% outside R356 N1WO 3-slot pool (0x00114008..0x00116a08) & R356 globals (0x00116a08..0x00116fe0),
+ * and strictly clear of R356 0x117000..0x11701c (hdr->bss_size=0x1c) & 0x117f00..0x117f14 (boot ready). */
+#define OG_STATE_ADDR       0x00117100u /*   32 B -> 0x117120 */
+#define OG_LUT_CACHE_ADDR   0x00117120u /*   32 B -> 0x117140 (2-slot 3D-grid SRAM upload dedup) */
+/* 0x00117140..0x0011717c: OG_DDX_RT_ADDR (60 B in og_cp_ddx.c) */
+#define OG_DREC_CACHE_ADDR  0x00117180u /*   12 B -> 0x11718c (3-slot materialize-once cache) */
+#define OG_DREC_LOCK_ADDR   0x0011718cu /*    4 B -> 0x117190 (IRQ-save spinlock for drec cache) */
+#define OG_PENDING_24P_ADDR 0x00117190u /*    4 B -> 0x117194 (0=none, 1=pending non-24p, 2=pending 24p) */
+#define OG_PROXY_MODE_ADDR  0x00117194u /*    4 B -> 0x117198 (0=OFF, 1=1080p SRC2, 2=720p SRC2) */
+#define OG_PROXY_DIRTY_ADDR 0x00117198u /*    4 B -> 0x11719c (1=SyncTask 0x44b7c0 must refresh 4-slot + tcalc_isp) */
+#define OG_PROXY_FRAME_ADDR 0x0011719cu /*    4 B -> 0x1171a0 (IMYCO1: zero unknown, otherwise mode + 1) */
+#define OG_S4_SHADOW_ADDR   0x001171a0u /*  384 B -> 0x117320 (materialized S4 table) */
+#define OG_SHADOW_5002_24P  0x00117320u /*  348 B -> 0x11747c (dedicated 0x5002 24p shadow) */
+#define OG_LCDFILL_SHADOW   0x00117480u /*  360 B -> 0x1175e8 (3 x 120 B materialized AF/LCD tables) */
+#define OG_SHADOW_NTSC_ADR  0x00117600u /*  348 B -> 0x11775c */
+#define OG_SHADOW_PAL_ADR   0x00117760u /*  348 B -> 0x1178bc */
 
 #define SGC_BLOB_BYTES     3000u
 #define DRIVE_MODE_PAL     0x0880u
@@ -105,11 +116,11 @@ extern const uint8_t og_sgc_delta_4k[];
 extern const uint8_t og_sgc_delta_57k_l[];
 extern const uint8_t og_sgc_delta_57k_r[];
 
-extern const uint8_t og_s2_tbl[];
-extern const uint8_t og_s5_tbl[];
-extern const uint8_t og_s10_tbl[];
-extern const uint8_t og_s7_tbl[];
-extern const uint8_t og_s9_tbl[];
+extern const uint8_t og_s2_rows[2][20];
+extern const uint8_t og_s5_rows[2][38];
+extern const uint8_t og_s10_rows[2][38];
+extern const uint8_t og_s7_rows[2][14];
+extern const uint8_t og_s9_rows[2][18];
 
 extern const uint16_t og_stored_offsets[STORED_DELTA_LEN];
 extern const uint8_t  og_stored_ntsc_new[STORED_DELTA_LEN];
@@ -128,7 +139,8 @@ static inline uint32_t rd32_addr(uint32_t addr)
     return *(const volatile uint32_t *)addr;
 }
 
-static inline uint32_t rd32_le_unaligned(const uint8_t *p)
+__attribute__((noinline))
+static uint32_t rd32_le_unaligned(const uint8_t *p)
 {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
@@ -171,7 +183,8 @@ static uint32_t og_cp_live_legacy_exit(void)
     if (st->magic != OG_CP_MAGIC || rd32_addr(R356_FF_FLAG_ADDR) != 0u)
         return OG_MODE_OFF;
     uint32_t live = st->flags & 3u;
-    if (!og_is_legacy_og(live) || rd32_addr(CP_SHOOT_MODE_ADDR) != CP_SHOOT_MOVIE)
+    uint32_t sc = rd32_addr(CP_SHOOT_MODE_ADDR);
+    if (!og_is_legacy_og(live) || (sc != CP_SHOOT_MOVIE && sc != CP_SHOOT_HD))
         return OG_MODE_OFF;
     uint32_t drv = rd32_addr(0x011d0d28u); /* [fp + 0x1470] = active/OLD sensor bank */
     return (drv == DRIVE_MODE_NTSC || drv == DRIVE_MODE_PAL) ? live : OG_MODE_OFF;
@@ -201,14 +214,19 @@ static uint32_t og_cp_legacy_live_mode(void)
     return og_is_35k(m) ? og_cp_live_legacy_exit() : OG_MODE_OFF;
 }
 
-/* Movie-only gate (#9 refinement): additionally requires CP Movie shoot mode (== 3). */
+/* Movie-only gate (#9 refinement + 3.5K HD size_class=5 fix):
+ * [0x011d0a5c] holds Snapshot B size_class (3=4K, 5=HD).
+ * 4K/OG modes (1..4) require sc==3; 3.5K HD modes (5..6) accept sc==5 (steady HD)
+ * AND sc==3 (MR3 4K->MR2 HD pre-commit transition before Snapshot B flips 3->5),
+ * while Still Photo / Playback (sc!=3 && sc!=5, or OGCP mode=0) remain strictly isolated. */
 __attribute__((noinline))
 uint32_t og_cp_movie_mode(void)
 {
     uint32_t m = og_cp_base_mode();
     if (m == OG_MODE_OFF)
         return OG_MODE_OFF;
-    if (rd32_addr(CP_SHOOT_MODE_ADDR) != CP_SHOOT_MOVIE)
+    uint32_t sc = rd32_addr(CP_SHOOT_MODE_ADDR);
+    if (sc != CP_SHOOT_MOVIE && !(m >= OG_MODE_35K_S_HD && sc == CP_SHOOT_HD))
         return OG_MODE_OFF;
     return m;
 }
@@ -313,31 +331,186 @@ uint32_t og_cp_fix_track_box(uint32_t ret, uint32_t *box)
     return ret;
 }
 
-/* Helper for R356 is_ff_movie_cp (0x10eb28): 1 if R356 FF active OR any 3.5K mode active.
- * Safe during Legacy OG -> 3.5K exit because 0x08c0/0x0880 NEVER calls r353_mode_5002 or
- * r349_sgc_5002 (both are strictly gated on case 0x5002:), while 0x5002 pre-commit planning
- * at 0x4455a4 needs Movie 0x5002 ISP/SGC BEFORE 0x9ffcde clears live_legacy_exit! */
+/* Helper for R356 is_ff_movie_cp (0x10eb28):
+ *   0 -> neither FF nor active 3.5K Movie (return 0)
+ *   1 -> R356 FF active (continue stock 0x10eb34 check: is_movie_bank || size_class==3)
+ *   2 -> 3.5K Movie active (modes 3..4 w/ size_class==3 OR modes 5..6 w/ size_class==5 -> return 1) */
 uint32_t og_cp_ff_or_35k_enabled(void)
 {
     if (rd32_addr(R356_FF_FLAG_ADDR) != 0u)
         return 1u;
-    return og_is_35k(og_cp_base_mode());
+    if (og_is_35k(og_cp_movie_mode()))
+        return 2u;
+    return 0u;
 }
 
-/* Recognize the 3 additional Movie 0x5002 pipelines used by 3.5K modes (3..6):
+/* Main 6.09: True when bank belongs to an R356-authenticated 4KFF 0x5002 pipeline:
+ *   1) Committed 4KFF active (R356_FF_FLAG != 0 && COMMIT_LIN [0x00116a48] != 0), OR
+ *   2) Pre-commit 4KFF staged by R356 0x0011328c for CP_NEW_BANK_ADDR (STAGED_LIN [0x00116a30] != 0
+ *      && [0x00116a30 + 0x10] == CP_NEW_BANK_ADDR) — covering first-boot / first-entry 0x4455a4
+ *      BEFORE 0x44ea14 commits and sets R356_FF_FLAG = 1!
+ * Relies directly on R356's own 25-gate 0x00110bfc lineage rather than duplicating partial Snapshot B
+ * checks, keeping Still Photo, APS-C, 30/25/24p, HD, S&Q, Legacy OG, and stock modes 100% isolated. */
+static uint32_t og_cp_is_ff_5002_bank(uint32_t bank)
+{
+    const volatile uint32_t *r = (const volatile uint32_t *)0x00116a30u; /* +0=STAGED, +0x18=COMMIT, +0xb0=FF_FLAG */
+    if (r[44] != 0u && r[6] != 0u)
+        return 1u;
+    if (bank == CP_NEW_BANK_ADDR && r[0] != 0u && r[4] == CP_NEW_BANK_ADDR)
+        return 1u;
+    return 0u;
+}
+
+/* Main 6.10: CMD 0x4000-aware idle predicate & R356 handoff hooks.
+ * 0x304558 (SendSyncReplyPending) is shared by 13 IPC commands; ONLY 0x304516 (complete_cb == 0x0030461d)
+ * is CMD 0x4000. Non-CMD 0x4000 commands (0x409d, 0x414d, etc.) must NOT wipe R356_FF_FLAG or block idle(). */
+#define CP_CMD4000_COMPLETE_CB 0x0030461du
+#define CP_IPC_QUEUED_CB_ADDR  (0x010ff2f8u + 0xcu)
+#define CP_IPC_ACTIVE_CB_ADDR  (0x010ff2e8u + 0xcu)
+
+__attribute__((noinline))
+static uint32_t og_cp_r356_cmd4000_idle(void)
+{
+    const volatile uint32_t *ipc = (const volatile uint32_t *)CP_IPC_ACTIVE_CB_ADDR;
+    return (rd32_addr(R356_FF_FLAG_ADDR) != 0u &&
+            ipc[0] != CP_CMD4000_COMPLETE_CB &&
+            ipc[4] != CP_CMD4000_COMPLETE_CB) ? 1u : 0u;
+}
+
+__attribute__((noinline))
+static uint32_t og_cp_pipe_in(uint32_t pipe, uint32_t n)
+{
+    static const uint32_t pipes[6] = {
+        0x0043fc41u, 0x00a1f09bu, 0x00a1f3a9u,
+        0x004331c5u, 0x00437575u, 0x004394a9u,
+    };
+    for (uint32_t i = 0u; i < n; i++)
+        if (pipes[i] == pipe)
+            return 1u;
+    return 0u;
+}
+
+static inline uint32_t og_cp_is_ff_movie_pipe(uint32_t pipe)
+{
+    return og_cp_pipe_in(pipe, 6u);
+}
+
+/* Main 6.09: Allow valid 0x5002 Movie pipe transitions (LV <-> REC / AF) in post-0xa229b2 fallback commit. */
+uint32_t og_cp_r356_post_commit_match(uint32_t bank, uint32_t staged)
+{
+    typedef uint32_t (*r356_a7ac_fn)(uint32_t, uint32_t);
+    if (((r356_a7ac_fn)0x0011a7adu)(bank, staged) != 0u)
+        return 1u;
+    if (!bank || !staged || rd32_addr(R356_FF_FLAG_ADDR) == 0u)
+        return 0u;
+    const volatile uint32_t *c = (const volatile uint32_t *)0x00116a48u;
+    const volatile uint32_t *s = (const volatile uint32_t *)(uintptr_t)staged;
+    const volatile uint32_t *b = (const volatile uint32_t *)(uintptr_t)bank;
+    if (c[0] == 0u || c[0] != s[0] || c[2] != s[2] || c[3] != s[3] || c[4] != bank)
+        return 0u;
+    if (b[0] != SENSOR_MODE_5002 || b[7] != 0u || c[5] != SENSOR_MODE_5002 || c[12] != 0u)
+        return 0u;
+    return og_cp_is_ff_movie_pipe(b[11]);
+}
+
+/* Main 6.10: Tail for 0x113ed0 (yc_mode_identity @ 0x113efc) using CMD 0x4000-only idle(). */
+uint32_t og_cp_r356_yc_mode_id_tail(uint32_t out_identity)
+{
+    typedef uint32_t (*fn2_t)(uint32_t, uint32_t);
+    if (!og_cp_r356_cmd4000_idle())
+        return 0u;
+    if (((fn2_t)0x0011346fu)(0x011d0d28u, out_identity) == 0u)
+        return 0u;
+    return og_cp_r356_cmd4000_idle();
+}
+
+/* Main 6.10: Replacement for 0x11ae50 (yc_capture_hold @ 0x113320) using CMD 0x4000-only idle(). */
+__attribute__((section(".og_cp_gates3_code")))
+uint32_t og_cp_r356_yc_capture_hold(uint32_t frame, uint32_t aggregate, uint32_t out)
+{
+    typedef uint32_t (*fn3_t)(uint32_t, uint32_t, uint32_t);
+    typedef uint32_t (*fn2_t)(uint32_t, uint32_t);
+    typedef uint32_t (*fn1_t)(uint32_t);
+    typedef void (*vfn1_t)(uint32_t);
+    if (((fn3_t)0x00112c6bu)(frame, aggregate, out) != 0u)
+        return 1u;
+    if (out != 0x00116a30u || rd32_addr(out) != 0u || !og_cp_r356_cmd4000_idle())
+        return 0u;
+    uint32_t scope = ((fn1_t)0x00112a8fu)(frame);
+    if (!scope || ((fn2_t)0x0011a81fu)(0x011d0d28u, out) == 0u)
+        return 0u;
+    *(volatile uint32_t *)(out + 4u) = scope;
+    if (og_cp_r356_cmd4000_idle())
+        return 1u;
+    uint32_t owner = rd32_addr(out);
+    *(volatile uint32_t *)out = 0u;
+    ((vfn1_t)0x00112333u)(owner);
+    return 0u;
+}
+
+/* Main 6.10: Replacement for 0x11aeec (yc_commit_live @ 0x1133ba) combining CMD 0x4000-only idle()
+ * and 0x5002 Movie pipe transition acceptance (og_cp_r356_post_commit_match). */
+__attribute__((section(".og_cp_gates3_code")))
+uint32_t og_cp_r356_yc_commit_live(uint32_t held, uint32_t frame, uint32_t aggregate)
+{
+    typedef uint32_t (*fn3_t)(uint32_t, uint32_t, uint32_t);
+    typedef uint32_t (*fn2_t)(uint32_t, uint32_t);
+    typedef uint32_t (*fn1_t)(uint32_t);
+    if (((fn3_t)0x00112cdfu)(held, frame, aggregate) != 0u)
+        return 1u;
+    if (held != 0x00116a30u || !og_cp_r356_cmd4000_idle())
+        return 0u;
+    uint32_t scope = ((fn1_t)0x00112799u)(frame);
+    if (!scope || rd32_addr(held + 4u) != scope)
+        return 0u;
+    if (og_cp_r356_post_commit_match(0x011d0d28u, held) == 0u)
+        return 0u;
+    uint8_t identity[104];
+    if (((fn2_t)0x00112be1u)(held, (uint32_t)(uintptr_t)identity) == 0u)
+        return 0u;
+    return og_cp_r356_cmd4000_idle();
+}
+
+/* Main 6.10: Wrapper for 0x113330 (@ 0x11a78c inside 0x11a788).
+ * Root cause of REC STOP (0x3000) & AF END (0x2024) dropping 0x5002 -> 0x0b20:
+ *   After 0x44ea14 commits 0x5002 and clears STAGED_LIN [0x116a30]=0, it sets [0x011cf8b8+0x17bb]=1.
+ *   On CMD 0x3001 (REC START) / CMD 0x2023 (AF START), SyncTask hits 0x449a6e/0x449a9e and invokes
+ *   0xa229b2 a second time WITHOUT re-running 0x42feb4, so STAGED_LIN==0 caused 0x113330 to wipe
+ *   COMMIT_LIN [0x116a48]=0 & R356_FF_FLAG=0 even though BANK1==BANK0==COMMIT_LIN+0x14 (same 0x5002)!
+ * Preserve COMMIT_LIN strictly when STAGED_LIN==0, CMD 0x4000 is idle, 0x11346e validates live BANK1
+ * against COMMIT_LIN (N1WO magic/ref/unclosed/gen64 + 0x5002 + is_same_mode), and BANK1==BANK0! */
+void og_cp_r356_on_commit(uint32_t frame)
+{
+    typedef void (*vfn1_t)(uint32_t);
+    typedef uint32_t (*fn2_t)(uint32_t, uint32_t);
+    uint8_t identity[104];
+    const volatile uint32_t *b0 = (const volatile uint32_t *)0x011d09e8u;
+    const volatile uint32_t *b1 = b0 + (0x340u / 4u);
+    if (rd32_addr(0x00116a30u) == 0u &&
+        og_cp_r356_cmd4000_idle() &&
+        b1[7] == 0u &&
+        b0[0] == SENSOR_MODE_5002 && b0[7] == 0u &&
+        og_cp_is_ff_movie_pipe(b1[11]) &&
+        ((fn2_t)0x0011346fu)((uint32_t)(uintptr_t)b1, (uint32_t)(uintptr_t)identity) != 0u &&
+        ((fn2_t)0x00a1e49bu)((uint32_t)(uintptr_t)b1, (uint32_t)(uintptr_t)b0) != 0u) {
+        return;
+    }
+    ((vfn1_t)0x00113331u)(frame);
+}
+
+/* Recognize the 3 additional Movie 0x5002 pipelines used by 3.5K modes (3..6) and 4KFF LV (Main 6.09):
  *   - 0x0043fc41 (case 28 Movie Live View @ 0x43029c)
  *   - 0x00a1f09b (case 21 Movie path A @ 0x430164/0x4302f8/0x430568)
  *   - 0x00a1f3a9 (case 23 Movie path B @ 0x4301b6/0x430314/0x4305da)
- * Strictly gated on Movie shoot_mode==3, FF==0, mode in {3..6}, bank->mode==0x5002, bank->cb==0,
- * keeping Still Photo 0x5002, Legacy OG 1..2, and R356 FF 100% isolated. */
+ * Strictly gated on 3.5K Movie OR R356-authenticated 4KFF (pre-commit staged or committed, bank->mode==0x5002,
+ * bank->cb==0), keeping Still Photo 0x5002, Legacy OG 1..2, APS-C, S&Q, and stock modes 100% isolated. */
 __attribute__((noinline))
 static uint32_t og_cp_is_35k_extra_pipe(uint32_t bank)
 {
-    if (!bank || !og_is_35k(og_cp_movie_mode()) ||
+    if (!bank || (!og_is_35k(og_cp_movie_mode()) && !og_cp_is_ff_5002_bank(bank)) ||
         rd32_addr(bank) != SENSOR_MODE_5002 || rd32_addr(bank + 0x1cu) != 0u)
         return 0u;
-    uint32_t pipe = rd32_addr(bank + 0x2cu);
-    return (pipe == 0x0043fc41u || pipe == 0x00a1f09bu || pipe == 0x00a1f3a9u) ? 1u : 0u;
+    return og_cp_pipe_in(rd32_addr(bank + 0x2cu), 3u);
 }
 
 /* Helper for 0x44b8e0 hot slot (og_hot_wrap_446d7c):
@@ -374,10 +547,13 @@ uint32_t og_cp_patch_35k_og_2stripe(uint32_t cfg, uint32_t caller_lr)
 __attribute__((noinline))
 static uint32_t og_cp_bank_is_35k_extra(uint32_t active_is_b0)
 {
+    const volatile uint32_t *r = (const volatile uint32_t *)0x00116a30u;
     uint32_t b0 = 0x011d06a0u;
     uint32_t active = b0 + (active_is_b0 ? 0u : 0x688u);
     uint32_t other  = b0 + (active_is_b0 ? 0x688u : 0u);
     return (og_cp_is_35k_extra_pipe(active) ||
+            (r[0] != 0u && og_cp_is_35k_extra_pipe(CP_NEW_BANK_ADDR)) ||
+            (r[44] != 0u && r[6] != 0u && og_cp_is_35k_extra_pipe(r[10])) ||
             (rd32_addr(active) != SENSOR_MODE_5002 &&
              (og_cp_is_35k_extra_pipe(other) ||
               og_cp_is_35k_extra_pipe(CP_NEW_BANK_ADDR)))) ? 1u : 0u;
@@ -427,7 +603,7 @@ uint32_t og_cp_is_ogcp_req(const uint8_t *req)
             rd32_le_unaligned(req + 16) == OG_CP_MAGIC) ? 1u : 0u;
 }
 
-/* Handle private CMD 0x4000 'OGCP' RPC (op=1 SET_MODE, op=2 GET_STATE). */
+/* SET_PROXY acknowledges receipt only. GET_PROXY reports a checked IMYCO1 frame. */
 uint32_t og_cp_handle_cmd4000(const uint8_t *req)
 {
     volatile og_cp_state_t *st = og_state();
@@ -464,6 +640,19 @@ uint32_t og_cp_handle_cmd4000(const uint8_t *req)
     } else if (op == OG_CP_OP_GET_STATE) {
         st->get_count = st->get_count + 1u;
         status = OG_CP_STATUS_OK;
+    } else if (op == OG_CP_OP_GET_PROXY) {
+        active = *(volatile uint32_t *)OG_PROXY_DIRTY_ADDR ? 0u : *(volatile uint32_t *)OG_PROXY_FRAME_ADDR;
+        *(volatile uint32_t *)OG_PROXY_FRAME_ADDR = 0u; /* next poll requires a fresh frame */
+        status = OG_CP_STATUS_OK;
+    } else if (op == OG_CP_OP_SET_PROXY) {
+        if (req_mode <= 2u) {
+            *(volatile uint32_t *)OG_PROXY_MODE_ADDR = req_mode;
+            __asm__ volatile("dmb ish" ::: "memory");
+            *(volatile uint32_t *)OG_PROXY_DIRTY_ADDR = 1u;
+            st->seq++;
+            active = req_mode;
+            status = OG_CP_STATUS_OK;
+        }
     }
 
     uint32_t rep_word = (status & 0xffffu) | ((active & 0xffu) << 16) | ((st->seq & 0xffu) << 24);
@@ -674,7 +863,9 @@ static void og_cp_stage_pending_24p(uint32_t out_bank, uint32_t is_24p)
 }
 
 /* Live View sensor mode override (0x43029c, before bl 0x44b8d8):
- * In 3.5K modes (3..6) Movie mode, replace 0xb20/0xbc0/0xb21/0xbc1 with 0x5002 and stage 24p state. */
+ * In 3.5K modes (3..6) Movie mode, replace 0xb20/0xbc0/0xb21/0xbc1 with 0x5002 and stage 24p state.
+ * For 4KFF (FF==1, OG==OFF), pass stock 0xb20/0xbc0 UNTOUCHED into R356 0x44b8d8 -> 0x110bfc -> 0x1102f6
+ * so R356 approves 0x5002 AND maintains STAGED_LIN [0x116a30] / COMMIT_LIN [0x116a48] / R356_FF_FLAG! */
 uint32_t og_cp_lv_sensor_mode(uint32_t stock_mode, uint32_t out_bank)
 {
     uint32_t b = stock_mode & ~1u;
@@ -864,19 +1055,21 @@ void og_cp_drec_build(const cp_drive_q_t *q, uint32_t a1, uint32_t a2, uint32_t 
                 shad_slot = is_ntsc ? 0u : 1u;
             }
             og_copy32((uint32_t)(uintptr_t)&q_copy, (uint32_t)(uintptr_t)q, sizeof(cp_drive_q_t) >> 2);
-            static const struct { uint32_t old_v; const uint8_t *new_p; } tbl_map[5] = {
-                { 0x00c983a8u, og_s2_tbl },
-                { 0x00d96394u, og_s7_tbl },
-                { 0x00d95aacu, og_s5_tbl },
-                { 0x00d95f20u, og_s10_tbl },
-                { 0x00d96538u, og_s9_tbl },
+            static const struct { uint32_t old_v; const uint8_t *rows; uint8_t stride; uint8_t widx; } tbl_map[5] = {
+                { 0x00c983a8u, &og_s2_rows[0][0],  20u,  5u },
+                { 0x00d96394u, &og_s7_rows[0][0],  14u,  8u },
+                { 0x00d95aacu, &og_s5_rows[0][0],  38u, 13u },
+                { 0x00d95f20u, &og_s10_rows[0][0], 38u, 14u },
+                { 0x00d96538u, &og_s9_rows[0][0],  18u, 17u },
             };
-            static const uint8_t tbl_widx[5] = { 5u, 8u, 13u, 14u, 17u };
             uint32_t *qw = (uint32_t *)&q_copy;
             for (uint32_t i = 0u; i < 5u; i++) {
-                uint32_t wi = tbl_widx[i];
-                if (qw[wi] == tbl_map[i].old_v)
-                    qw[wi] = (uint32_t)(uintptr_t)tbl_map[i].new_p;
+                uint32_t wi = tbl_map[i].widx;
+                if (qw[wi] == tbl_map[i].old_v) {
+                    uint32_t st = tbl_map[i].stride;
+                    uint32_t row_va = (uint32_t)(uintptr_t)(tbl_map[i].rows + (is_ntsc ? st : 0u));
+                    qw[wi] = row_va - idx * st;
+                }
             }
             q_use = &q_copy;
             is_legacy_out = 1u;

@@ -225,7 +225,7 @@ og_av_a1_desc_miss:
     b       av_a1_desc_epilogue
 .La1_next:
     add     x0, x0, #1
-    cmp     x0, #93
+    cmp     x0, #103
     b.lo    .La1_loop
     mov     w0, #-1
     b       av_a1_desc_epilogue
@@ -233,13 +233,13 @@ og_av_a1_desc_miss:
 /* =========================================================================
  * Hook 4: A1-desc getter tail (0xcd5cc4, inside R236 getter 0xcd5ca4)
  * R236 already handled 0x2b1..0x2b4 before reaching 0xcd5cc4.
- *   - 0x2b5 <= w0 < 0x2b5 + 93: return &og_av_descs[w0 - 0x2b5]
+ *   - 0x2b5 <= w0 < 0x2b5 + 103: return &og_av_descs[w0 - 0x2b5]
  *   - All else: stock 0xffffffc00138393c + (u64)w0 * 0x90
  * ========================================================================= */
     .global og_av_a1_desc_get
 og_av_a1_desc_get:
     sub     w8, w0, #0x2b5
-    cmp     w8, #93
+    cmp     w8, #103
     b.hs    .La1_get_stock
     mov     w9, #0x90
     adrp    x10, og_av_descs
@@ -258,7 +258,7 @@ og_av_a1_desc_get:
  * Live:
  *   w8  = 1 if stock profile matched, 0 if missed
  *   w2  = 1 (AVC) or 2 (HEVC)
- *   w19 = 32-bit profile_key (0x100000+ for 4K OG, 0x200000+ for 5.7K OG)
+ *   w19 = 32-bit profile_key (0x100000+ for 4K OG, 0x200000+ for 5.7K OG, 0x300000+ for 3.5K OG)
  *   For w2==2 (HEVC): x9 = x20+0xe000 (ptr out), x10 = x20+0xe458 (+0x4c out)
  *   For w2==1 (AVC) : x10 = x20+0xdff8 (ptr out), x9 = x20+0xe458 (+0x4c out)
  * ========================================================================= */
@@ -274,7 +274,7 @@ og_av_a2_profile_hook:
 .La2_avc:
     adrp    x11, og_av_avc_profiles
     add     x11, x11, :lo12:og_av_avc_profiles
-    mov     w12, #53
+    mov     w12, #57
 .La2_avc_loop:
     ldr     w15, [x11, #0x20]
     cmp     w15, w19
@@ -291,7 +291,7 @@ og_av_a2_profile_hook:
 .La2_hevc:
     adrp    x11, og_av_hevc_profiles
     add     x11, x11, :lo12:og_av_hevc_profiles
-    mov     w12, #40
+    mov     w12, #46
 .La2_hevc_loop:
     ldr     w15, [x11, #0x20]
     cmp     w15, w19
@@ -311,8 +311,9 @@ og_av_a2_profile_hook:
 
 /* =========================================================================
  * Hook 6: FF 4K60/50P Real Proxy VDT can_rc_resize (0x1de350, orig: ldr w9, [x0])
- * Allows SRC0 (rc_resize) to attach when IMYCO1 is 3824x2160 (R350 FF 4K60/50P
- * 16px right-margin geometry) and Proxy target is 1280x720 or 1920x1080 @ <=60fps.
+ * Allows SRC0 (rc_resize) to attach when IMYCO1 is 3824x2152 (Main 6.10 16:9
+ * proportional 16px right-margin geometry) or legacy 3824x2160 and Proxy target
+ * is 1280x720 or 1920x1080 @ <=60fps.
  * All other inputs execute the exact untouched stock 0x1de350 predicate!
  * ========================================================================= */
     .global og_av_ff_proxy_can_resize
@@ -321,8 +322,11 @@ og_av_ff_proxy_can_resize:
     cmp     w9, #3824
     b.ne    .Lfp_stock
     ldr     w8, [x0, #4]
+    cmp     w8, #2152
+    b.eq    .Lfp_h_ok
     cmp     w8, #2160
     b.ne    .Lfp_stock
+.Lfp_h_ok:
     ldr     w10, [x0, #8]
     cmn     w10, #1
     b.eq    .Lfp_stock
@@ -362,17 +366,21 @@ og_av_ff_proxy_can_resize:
  * Hook 7: FF 4K60/50P Real Proxy rc_resize aspect size calc (0x1c66a0)
  * Orig: ldrh w9, [x19, #0x2fe]
  * Live: w8 = [x19+0x300] (in_h), w24 = target out_w, w25 = target out_h.
- * For in=3824x2160 -> out in {1280x720, 1920x1080}, pass w9=3840 into the
- * aspect check so SRC0 outputs exact 1280x720 / 1920x1080 (4-px aligned!)
- * instead of 1274x720 (rejected by SRC0 CalcJobParam % 4 check!).
+ * For in in {3824x2152, 3824x2160} -> out in {1280x720, 1920x1080}, pass
+ * w9=3840, w8=2160 into the aspect check ONLY (true 3824x2152 is reloaded
+ * from [x19+0x2fe/+0x300] at 0x1c6834/0x1c6840 for SRC0 DMA) so SRC0 outputs
+ * exact 1280x720 / 1920x1080 (4-px aligned!).
  * ========================================================================= */
     .global og_av_ff_proxy_rc_size
 og_av_ff_proxy_rc_size:
     ldrh    w9, [x19, #0x2fe]
     cmp     w9, #3824
     b.ne    .Lrc_sz_ret
+    cmp     w8, #2152
+    b.eq    .Lrc_sz_h_ok
     cmp     w8, #2160
     b.ne    .Lrc_sz_ret
+.Lrc_sz_h_ok:
     cmp     w24, #1280
     b.ne    .Lrc_sz_chk1080
     cmp     w25, #720
@@ -385,6 +393,7 @@ og_av_ff_proxy_rc_size:
     b.ne    .Lrc_sz_ret
 .Lrc_sz_fix:
     mov     w9, #3840
+    mov     w8, #2160
 .Lrc_sz_ret:
     b       av_ff_proxy_rc_size_ret
 

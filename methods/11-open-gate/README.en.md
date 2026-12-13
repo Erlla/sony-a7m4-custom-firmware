@@ -22,17 +22,17 @@ flowchart TD
     subgraph CTRL["Control Plane: Four-Core Pure Firmware-Branch Sync"]
         U["User selects MID 34 entry (21 rows)
 4K OG (5641) / 5.7K OG (5642)
-3.5K HS OG (5643) / 3.5K S OG (5644)"] --> AP_MENU["AP appFw.so
-Independent MR1/2/3 persistence /setting/og_mr_slots.dat
-Proxy exclusion (PRM 0x5A7) + real S&Q/Timelapse guard (exposure_mode)
-Upper 5-site + cmd 0x43/44/45 lock-free REC guard
+3.5K HS OG (5643) / 3.5K S OG (5644)"] --> AP_MENU["AP appFw.so (6.20 slim runtime)
+Independent MR1/2/3 /setting/og_mr_slots.dat + Photo-mode pre-select
+Proxy exclusion (PRM 0x5A7 + caution 0x0204E89B) + real S&Q guard
+50 Hz tick_runtime.c + lineage_recycle.c retired-slot reclamation
 VDF SET_YUV_MUTE (0x014d) blackout on Legacy OG exit"]
         AP_MENU -->|"In-process call 0x4F01/0x4F02 (~20 ns)"| MPR_CTRL["libmpr.so
 og_mpr_state (0x650200)
 mode = 0..6 (incl. 3.5K OG/HD)"]
         AP_MENU -->|"Pre-first-frame sync & CMD 0x4000 'OGCP' (<1 ms)
 Atomic MPR rollback if CP fails"| CP_CTRL["CPAPP-B.BIN
-og_cp_state (0x00115F00)
+og_cp_state (0x00117100)
 Auto-reconcile via GET_STATE after STR resume"]
     end
 
@@ -40,10 +40,10 @@ Auto-reconcile via GET_STATE after STR resume"]
         SEN["1. Full-Frame 3:2 Sensor Readout
 4K/5.7K OG: PAL 0x0880 / NTSC 0x08C0 (S0..S10 shadows)
 3.5K OG: Full-frame 0x5002 (3504x2336) + 24p H=375/V=4004
-IRQ-save spinlock 3-slot materialize-once drec cache (0x115BE0)"]
-        --> CP_SGC["2. CP / ISP Geometry, Clock & SGC Processing
-4K/5.7K: ROM delta-materialized SGC (0x114200/0x114DC0)
-3.5K OG: Movie 0x5002 SGC (0x1113B4) + 3-point 3:2 aspect override
+IRQ-save spinlock 3-slot materialize-once drec cache (0x117180)"]
+        --> CP_SGC["2. CP / ISP Geometry, Clock & Bad-Pixel Correction (DDX)
+4K/5.7K: ROM delta SGC (0x1141C0/0x114FC0) + 0x8000 BASE DDX
+3.5K OG: Movie 0x5002 SGC (0x1113B4) + 2x2 Bayer DDX (og_cp_ddx.c)
 0x449274 + 0x44E392 dual-point ClockControl guard"]
         CP_SGC --> CP_OUT["3. CP Size-Class 3 Output, Stripes & STP slot[15]
 4K OG: 3840x2560 (2-stripe STP)
@@ -53,19 +53,19 @@ IRQ-save spinlock 3-slot materialize-once drec cache (0x115BE0)"]
         CP_OUT -->|"Live-View Branch"| DISP_AF["4a. Preview Geometry & Tracking Box Fix
 0x1E4B78 + 0x1E4DA0 map LCD/EVF/HDMI to 3:2
 0x5B08B2 scales tracking box height by 27/32 centered
-Dynamic og_lcdfill (0x115D60) + red border PRM[0x643]=0"]
+Dynamic og_lcdfill (0x117480) + red border PRM[0x643]=0"]
         DISP_AF --> LCD["LCD / EVF / HDMI 3:2 Live View"]
 
         CP_OUT -->|"Encode Branch"| AV_DISP["4b. AVCAM (av-cam.bin) Stateless (W, H) Dispatch
 A3-clip & A0-unit (w23!=0 safe)
-93 synthetic descriptors + 40 HEVC / 53 AVC profiles
+103 synthetic descriptors + 46 HEVC / 57 AVC profiles
 DFS 4K clock width threshold lowered to 3456 (0xD80)"]
         AV_DISP --> IMOLA["5. Imola Hardware Video Encoder
 Compresses 3840x2560 / 5760x3840 / 3456x2304"]
-        IMOLA --> MPR_MUX["6. libmpr.so Pure-Branch Muxer (17 hooks)
+        IMOLA --> MPR_MUX["6. libmpr.so Pure-Branch Muxer (22 hooks H0..H21)
 SetEncOpenParam / ClipInfo / MP4 stsd accept 3456 & 5760
 5.7K forces elst=0 (M=1) and 1:1 PAR
-H12 playback maps 3456/3504 -> 4K fps table"]
+H12 playback whitelist + H21 MR entries[16] FIFO reclaim"]
         MPR_MUX --> SD["7. Standard 3:2 MP4 Written to SD Card"]
     end
 
@@ -81,13 +81,13 @@ Blocks width > 4096 (5.7K) safely"]
 
 ---
 
-## Key Capabilities & Fixes (Aligned to Main `7.29`)
+## Key Capabilities & Fixes (Aligned to Main `6.20` Slim / `6.01` Release)
 
-- **Cold-boot safety**: Permanent-RX `.rodata` gates in Bank-1 (`0x00BA33E0..0x00BA35F0`) and Bank-2 (`0x00BA6594..0x00BA66E8`), CRC-verified RX code (`0x0010A000..0x0010D000`), and **0 bytes modified** in ARM reset stack (`0x00108000..0x0010A000`), CP `.data` (`0x00F32000..0x01046000`), or LUT `XN=1` RW pages (`0x0011C000..0x0011E000`).
-- **3.5K OG (`3456×2304` 24–60p) hardware closure (`7.11–7.17`)**: Dedicated `H=375, V=4004 < 4096` NTSC 24p timing eliminates the `-0.85 EV` fast-shutter dark band; IRQ-save 3-slot `drec` shadow cache eliminates concurrent tearing; `0xA1E49A`/`0xA1E51E`/`0x9FFCDE` + R356 `0x4303BE` `r6` restore deliver clean `24p ↔ 30/60p` restarts; dynamic STP `slot[15]` registration eliminates `-14` `STP_ERROR` across `3.5K OG` (2-stripe), `4K OG` (2-stripe), and `5.7K OG` (4-stripe).
+- **Cold-boot safety & unified hardware bad-pixel correction (DDX)**: Permanent-RX `.rodata` gates in Bank-1 (`0x00BA33E0..0x00BA35F0`), Bank-2 (`0x00BA6594..0x00BA66E8`), and Bank-3 (`0x00F31E40..0x00F32000`), CRC-verified RX code (`0x0010A000..0x0010D000`), relocated RW shadow pool (`0x00117100..0x001178BC`, completely clear of R356 N1WO slots), and **0 bytes modified** in ARM reset stack (`0x00108000..0x0010A000`), CP `.data` (`0x00F32000..0x01046000`), or LUT `XN=1` RW pages (`0x0011C000..0x0011E000`). `og_cp_ddx.c` hooks `0x7D9EA6`/`0x7DDA94`/`0x7DA8B2` for Legacy OG `0x8000` BASE redirect and real-time 2×2 Bayer phase-preserving `0x5002` projection from the camera's own factory+user (`idx0`) defect map (still `0x5002` isolated).
+- **3.5K OG (`3456×2304` 24–60p) hardware closure & expanded profiles**: Dedicated `H=375, V=4004 < 4096` NTSC 24p timing eliminates the `-0.85 EV` fast-shutter dark band; AVCAM expands to **103 synthetic descriptors** (**46 HEVC / 57 AVC**, adding 3.5K OG 60p/50p AVC 50M and HEVC 140M/50M); IRQ-save 3-slot `drec` shadow cache (`0x00117180`) + `0xA1E49A`/`0xA1E51E`/`0x9FFCDE` deliver clean `24p ↔ 30/60p` restarts; dynamic STP `slot[15]` registration eliminates `-14` `STP_ERROR` across `3.5K OG` (2-stripe), `4K OG` (2-stripe), and `5.7K OG` (4-stripe).
 - **EVF/HDMI 3:2 geometry & `27/32` tracking box (`7.16`)**: Unifies LCD, EVF, and HDMI under 3:2 projection (`0x1E4B78` + `0x1E4DA0`) and scales touch/subject tracking frames vertically by `27/32` centered (`0x5B08B2`).
-- **Independent Movie `MR1 / MR2 / MR3` recall, zero-bounce switching & yellow-flash elimination (`7.18–7.26`)**: Atomic 28-byte `'OMR1'` `/setting/og_mr_slots.dat`; pre-first-frame boot/STR/MR sync; upper 5-site REC entry gate + `MPR_CB 0x1007` error cleanup; dual-layer Legacy OG exit protection via AP `VDF SET_YUV_MUTE (0x035990C4 / cmd 0x014d)` + CP dual-point `0x449274`/`0x44E392` ClockControl guard.
-- **Real S&Q / Timelapse guard, APS-C/S35 exclusion & post-USB/playback menu fix (`7.27–7.29 / 6.01`)**: Authoritative `exposure_mode (0x02909CC8)` disables all custom formats in S&Q/Timelapse and cleanly retires active modes without overwriting saved slots; APS-C / Super 35mm Shooting (`PRM 0x5aa`) is disabled across all 8 custom movie formats (leaf, On/Auto/Off options, custom-key toggle `0x02598514`, and set command `0x025CA0C0`) with bidirectional exclusion on manual APS-C=On while leaving all stock movie modes, stills, and S&Q/Timelapse 100% unrestricted; `7.29` fixes menu graying when entering MENU directly after USB MSC unplug or playback (`system_mode == 4`) with `AD_DEFERRED_COMPLETE`.
+- **Independent Movie `MR1 / MR2 / MR3` recall, Photo-mode pre-selection, Fn/C1-C2 shortcuts & dedicated Proxy caution (`7.18–6.19`)**: Atomic 28-byte `'OMR1'` `/setting/og_mr_slots.dat` preserving Legacy OG 24p/25p bitrates across mode switches; all 8 custom movie formats are selectable directly from Photo mode (matching stock behavior) and via Fn / C1-C2 (`scr7036_0009`) / My Menu; clicking any greyed-out OpenGate entry while Proxy is On shows the dedicated caution `0x0204E89B` via `InhibitCautionMgr` hooks (`0x1922420`/`0x1C14F50`), with odd-count UXC `h3` header encoding fixed in `build_og_uxc.py`; `lineage_recycle.c` + MPR `H21` reclaim retired FJ/MR/FD/PO slots to eliminate degradation after 16 transitions; dual-layer AP `VDF SET_YUV_MUTE` + CP ClockControl guard eliminate Legacy OG exit yellow flash.
+- **Real S&Q / Timelapse guard, APS-C/S35 exclusion & `6.20` slim AP runtime**: Authoritative `exposure_mode (0x02909CC8)` disables all custom formats in S&Q/Timelapse; APS-C / Super 35mm (`PRM 0x5aa`) is disabled across all 8 custom movie formats with bidirectional manual APS-C=On exclusion (stock modes, stills, and S&Q/Timelapse unrestricted); `6.20` removes the 16 KB AP event-log ring and disk writer in favor of a 41-line 50 Hz `tick_runtime.c` (only `pthread_create` + `nanosleep`), strips 7 trace/no-op hot-path hooks, and enables `--gc-sections` (`RX -14.4%`, custom `.bss -80.7%`).
 
 ---
 
@@ -107,4 +107,4 @@ All four OpenGate modes were tested on an ILCE-7M4 (`1/500 s` shutter) filming a
 ## Validation Scope
 
 - On-camera verified (`7.13–7.28`): `3.5K OG` H.264/H.265 24/30/60p (`1/125 s` zero dark band; 22/22 cross-format switches + 53 consecutive rec/stop cycles with 0 `STP_ERROR` / 0 `FACE TIMEOUT`), `5.7K OG` 25 s 600-frame capture with 0 `STP_ERROR`, `MR1/2/3` recall without yellow flash, real S&Q guard, and all 4 UFO frame-rate captures above.
-- Offline dual-ASLR verified (`7.29 / 6.01`, pending final on-camera re-test): post-USB/playback menu graying fix (`system_mode == 4`), `AD_DEFERRED_COMPLETE`, and bidirectional APS-C / Super 35mm (`PRM 0x5aa`) exclusion across all 8 custom movie formats.
+- On-camera verified (`6.03–6.20` slim main): unified hardware DDX bad-pixel correction, expanded 3.5K OG 60/50p bitrates, Photo-mode custom format pre-selection, Fn/C1-C2 & My Menu switching, dedicated Proxy-on OpenGate caution (`0x0204E89B`), APS-C/S35 bidirectional exclusion, retired-slot reclamation, and the `6.20` slim AP runtime tested cleanly on-camera with no observed regressions.

@@ -3,7 +3,6 @@
  * (30.82 MiB) and whose unknown width makes libmpr emit streamProperty=0,
  * deadlocking stock av-cam SFD_TEX_SM[DEC_WAIT_VALID_PI_INFO] + SeqQueueCommon.
  */
-#include "event_runtime.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -207,18 +206,8 @@ int port_mpr_pb_start(const void *param)
             rec[OG_SIDB_MAIN_PATH_OFF + OG_SIDB_MAIN_PATH_MAX - 1u] = 0;
             const char *path = (const char *)(rec + OG_SIDB_MAIN_PATH_OFF);
             uint32_t w = 0, h = 0;
-            if (path[0] && probe_mp4_dimensions(path, &w, &h) && w > OG_PB_MAX_SAFE_WIDTH) {
-                og_event ev = {
-                    .source = OG_SOURCE_AP,
-                    .event = OG_EVENT_PB_GUARD,
-                    .result = OG_PB_ERR_UNSUPPORTED,
-                    .arg0 = unique_id,
-                    .arg1 = ((w & 0xffffu) << 16) | (h & 0xffffu),
-                    .flags = OG_EVENT_UNCORRELATED,
-                };
-                og_event_runtime_emit(&ev);
+            if (path[0] && probe_mp4_dimensions(path, &w, &h) && w > OG_PB_MAX_SAFE_WIDTH)
                 return OG_PB_ERR_UNSUPPORTED;
-            }
         }
     }
     return previous_mpr_pb_start(param);

@@ -288,30 +288,27 @@ og_hot_cmd4000_pre:
     .global og_hot_sgc_880l
     .thumb_func
 og_hot_sgc_880l:
-    push    {r1, r2, r3, lr}
     movs    r0, #0
     b       .Lsgc_common
 
     .global og_hot_sgc_880r
     .thumb_func
 og_hot_sgc_880r:
-    push    {r1, r2, r3, lr}
     movs    r0, #1
     b       .Lsgc_common
 
     .global og_hot_sgc_8c0l
     .thumb_func
 og_hot_sgc_8c0l:
-    push    {r1, r2, r3, lr}
     movs    r0, #2
     b       .Lsgc_common
 
     .global og_hot_sgc_8c0r
     .thumb_func
 og_hot_sgc_8c0r:
-    push    {r1, r2, r3, lr}
     movs    r0, #3
 .Lsgc_common:
+    push    {r1, r2, r3, lr}
     bl      og_cp_select_sgc
     pop     {r1, r2, r3, pc}
 
@@ -499,20 +496,15 @@ og_hot_outwh:
 og_hot_wrap_446d7c:
     push    {r0, r1, r2, r3, ip, lr}
     mrs     ip, apsr
-    push    {r4, ip}
+    push    {ip, lr}
     bl      og_cp_446d7c_policy
-    mov     r4, r0
-    pop     {r0, ip}              /* r0 = saved r4, ip = saved apsr */
-    cmp     r4, #0
-    mov     r4, r0
-    beq     .Lwrap_446d7c_r356
+    pop     {ip, lr}
     msr     apsr_nzcvq, ip
-    pop     {r0, r1, r2, r3, ip, lr}
-    b.w     cp_fn_446d7c
-.Lwrap_446d7c_r356:
-    msr     apsr_nzcvq, ip
+    cbnz    r0, 1f
     pop     {r0, r1, r2, r3, ip, lr}
     b.w     cp_fn_110180
+1:  pop     {r0, r1, r2, r3, ip, lr}
+    b.w     cp_fn_446d7c
 
 /* ---- 10c. R356 0xba5ba8 hot slot wrapper (0x464ce8): 3.5K OG 2-stripe 3520 align WITHOUT R356 0x113214 16:9 crop! ---- */
     .global og_hot_wrap_464ce8
@@ -520,23 +512,20 @@ og_hot_wrap_446d7c:
 og_hot_wrap_464ce8:
     push    {r0, r1, r2, r3, ip, lr}
     mrs     ip, apsr
-    push    {r4, ip}
+    push    {ip, lr}
     mov     r1, lr
     bl      og_cp_patch_35k_og_2stripe
-    mov     r4, r0
-    pop     {r0, ip}
-    cmp     r4, #0
-    mov     r4, r0
-    bne     .Lwrap_464ce8_stock
+    pop     {ip, lr}
     msr     apsr_nzcvq, ip
+    cbnz    r0, 1f
     pop     {r0, r1, r2, r3, ip, lr}
     b.w     cp_fn_113b48
-.Lwrap_464ce8_stock:
-    msr     apsr_nzcvq, ip
-    pop     {r0, r1, r2, r3, ip, lr}
+1:  pop     {r0, r1, r2, r3, ip, lr}
     b.w     cp_fn_464ce8
 
-/* ---- 11. Live View 0x5002 sensor mode (0x43029c, replaces mov r0, r8 ; bl 0x44b8d8) ---- */
+/* ---- 11. Live View 0x5002 sensor mode (0x43029c, replaces mov r0, r8 ; bl 0x44b8d8) ----
+ * Tail-branch to cp_fn_44b8d8 with exact stock LR = 0x004302a3 so R356 0x00110bfc &
+ * 0x001102f6 recognize Live View family28 (4K FF -> 0x5002, 3.5K -> 0xa1c506) and return to 0x4302a2! */
     .global og_hot_lv_mode
     .thumb_func
 og_hot_lv_mode:
@@ -547,8 +536,9 @@ og_hot_lv_mode:
     mov     r1, r0
     pop     {r0, r2, r3, r4, ip, lr}
     mov     r0, r8
-    bl      cp_fn_44b8d8
-    b.w     cp_ret_4302a2
+    movw    lr, #0x02a3
+    movt    lr, #0x0043
+    b.w     cp_fn_44b8d8
 
 /* ---- 12. Recording 24p 0x5002 sensor mode (0x430a30) ---- */
     .global og_hot_rec24_mode
@@ -636,10 +626,14 @@ og_hot_time_get:
 og_cp_is_ff_or_35k_movie:
     push    {r0, r1, r2, r3, ip, lr}
     bl      og_cp_ff_or_35k_enabled
-    cmp     r0, #0
+    cmp     r0, #1
     pop     {r0, r1, r2, r3, ip, lr}
-    beq     .Lis_ff_false
+    blo     .Lis_ff_false
+    bhi     .Lis_ff_true
     b.w     cp_ret_10eb34
+.Lis_ff_true:
+    movs    r0, #1
+    bx      lr
 .Lis_ff_false:
     movs    r0, #0
     bx      lr
@@ -766,6 +760,243 @@ og_hot_clk_ctl:
     movs    r3, #1
     b       og_cp_clk_dispatch
 
+/* ---- 21. Unified DDX bad-pixel correction (0x7d9ea6 load, 0x7dda94 update, 0x7da8b2 clear) ---- */
+    .global og_hot_ddx_load
+    .thumb_func
+og_hot_ddx_load:
+    /* Called via bl from 0x7d9ea6: r0..r3 intact, r6=info[5], sb(r9)=sb; maintain 8B SP alignment. */
+    push    {r4, lr}
+    sub     sp, sp, #8
+    str     r6, [sp, #0]
+    str     sb, [sp, #4]
+    bl      og_cp_ddx_load_hook
+    add     sp, sp, #8
+    pop     {r4, pc}
+
+    .global og_hot_ddx_update
+    .thumb_func
+og_hot_ddx_update:
+    /* Replaces push {r4-r7, lr}; add r7, sp, #12 at 0x7dda94 (8 regs = 8B SP alignment). */
+    push    {r0, r1, r2, r3, r4, r5, ip, lr}
+    mrs     r4, apsr
+    bl      og_cp_ddx_invalidate_obj
+    msr     apsr_nzcvq, r4
+    pop     {r0, r1, r2, r3, r4, r5, ip, lr}
+    push    {r4, r5, r6, r7, lr}
+    add     r7, sp, #0xc
+    b.w     cp_ret_7dda98
+
+    .global og_hot_ddx_clear_user
+    .thumb_func
+og_hot_ddx_clear_user:
+    /* Called via bl from 0x7da8b2 (replaces bl 0x7dc8ee): invalidate user DDX before clear. */
+    push    {r0, r1, r2, r3, r4, lr}
+    ldr     r0, =0x01278394
+    bl      og_cp_ddx_invalidate_obj
+    pop     {r0, r1, r2, r3, r4, lr}
+    b.w     cp_fn_7dc8ee
+
+/* ---- 22. Main 6.10: 4KFF IMYCO1 16:9 proportional crop (3824x2152) + R356 IPC/idle guards ---- */
+    .global og_hot_r350_imyco1_tail
+    .thumb_func
+og_hot_r350_imyco1_tail:
+    /* Replaces 0x10e87c inside r350_patch_imyco1_desc (r4 = desc, {r4, lr} pushed).
+     * Keep aligned_w/h=3840x2160 and crop_x/y=(0,0) (16px right VFY margin intact),
+     * and set disp_w/h & disp_w2/h2 to 3824x2152 (1.77695 vs 16:9=1.77778, 8px aligned)
+     * so LCD/EVF preview has zero +0.42% horizontal stretch! */
+    ldr     r0, =0x08680ef0
+    str     r0, [r4, #0x44]
+    str     r0, [r4, #0x4c]
+    movs    r0, #0
+    pop.w   {r4, lr}
+    b.w     cp_fn_10d272
+
+    .global og_hot_r356_on_enqueue
+    .thumb_func
+og_hot_r356_on_enqueue:
+    /* Replaces 0x11231c (bl 0x110020): ignore non-CMD 0x4000 SendSyncReplyPending callers. */
+    ldr     r1, =0x010ff2f4     /* cps_native_queued.complete_cb = 0x010ff2f4 + 0x10 */
+    adds    r1, #0x10
+    movs    r3, #0x21           /* 0x00110021 (Thumb) */
+    b       .Lr356_cb_gate
+
+    .global og_hot_r356_on_dequeue
+    .thumb_func
+og_hot_r356_on_dequeue:
+    /* Replaces 0x112ec6 (bl 0x11a690): non-CMD 0x4000 (e.g. 0x409d/0x414d) must not wipe R356_FF_FLAG! */
+    ldr     r1, =0x010ff2f4     /* cps_native_active.complete_cb */
+    movw    r3, #0xa691         /* 0x0011a691 (Thumb) */
+    b       .Lr356_cb_gate
+
+    .global og_hot_r356_on_reply_done
+    .thumb_func
+og_hot_r356_on_reply_done:
+    /* Replaces 0x112ef0 (bl 0x112906): skip CMD 0x4000 owner cleanup for non-CMD 0x4000 replies. */
+    ldr     r1, =0x010ff2f4
+    movw    r3, #0x2907         /* 0x00112907 (Thumb) */
+.Lr356_cb_gate:
+    ldr     r1, [r1]
+    ldr     r2, =0x0030461d     /* CMD 0x4000 complete_cb */
+    cmp     r1, r2
+    bne     1f
+    movt    r3, #0x0011
+    bx      r3
+1:  bx      lr
+
+    /* Main 6.12: R356 tcalc_isp pre-hook (replaces 0x113aee bl 0x113214):
+     * Preserve frame-consistent SRC2 (1920x1080 or 1280x720) with exact 3:2 base & crop_y
+     * when this frame's 0xa1fae0 had slot 2 active (orig_nout >= 3). Zero race on hot-sync! */
+    .global og_cp_r356_tcalc_proxy
+    .thumb_func
+og_cp_r356_tcalc_proxy:
+    push    {r4, r5, r6, lr}
+    mov     r4, r0
+    ldr.w   r5, [r0, #0x13c]    /* orig_nout (2=OFF, 3=SRC2 active on this frame) */
+    ldr.w   r6, [r0, #0x118]    /* orig_h2 (1080 or 720, untouched by 0x113ea4) */
+    bl      cp_fn_113214
+    cmp     r5, #3
+    blo     9f
+    cmp.w   r6, #1080
+    beq     1f
+    cmp.w   r6, #720
+    bne     9f
+    mov.w   r1, #1280
+    movw    r2, #854
+    movs    r3, #67
+    b       2f
+1:  mov.w   r1, #1920
+    mov.w   r2, #1280
+    movs    r3, #100
+2:  strd    r1, r2, [r4, #0x2c]     /* SRC2 3:2 base W, H */
+    strd    r3, r1, [r4, #0x110]    /* SRC2 crop_y, crop_w */
+    str.w   r6, [r4, #0x118]        /* SRC2 crop_h */
+    movs    r3, #3
+    str.w   r3, [r4, #0x13c]        /* num_out = 3 */
+9:  pop     {r4, r5, r6, pc}
+
+    /* 0x10e85c: preserve native_target(image) and R350 crop. Check channel 1
+     * against this image, not a possibly newer LIVE table. A stale descriptor
+     * re-arms SyncTask; only SyncTask may consume a pending SET. */
+    .global og_proxy_frame
+    .thumb_func
+og_proxy_frame:
+    push    {r5, lr}
+    mov     r5, r0
+    bl      cp_fn_11b680
+    cbz     r0, 9f
+    ldr     r1, =0x01451714     /* 0x13ca92: channel 1 disabled => submit returns early */
+    ldr     r1, [r1]
+    cbz     r1, 9f
+    ldr.w   r3, [r5, #0x324]
+    ldr     r5, =0x00117194
+    ldr     r1, [r5]
+    cbnz    r1, 1f
+    adds    r3, #1
+1:  cmp     r3, #2
+    bne     8f
+    adr     r2, .Lproxy_wh
+    ldr     r2, [r2, r1, lsl #2]
+    ldr     r3, [r4, #0x3c]
+    cmp     r2, r3
+    bne     8f
+    ldr     r3, [r4, #0x44]
+    cmp     r2, r3
+    bne     8f
+    ldr     r3, [r4, #0x4c]
+    cmp     r2, r3
+    bne     8f
+    adds    r1, #1
+    str     r1, [r5, #8]
+9:  pop     {r5, pc}
+8:  str     r0, [r5, #4]        /* native_target returned 1 */
+    pop     {r5, pc}
+    .p2align 2
+.Lproxy_wh:
+    .word   0x08700f00, 0x04380780, 0x02d00500
+
+    /* A constructed 4-slot table is not necessarily the active bank. */
+    .global og_cp_r356_4slot_proxy
+    .thumb_func
+og_cp_r356_4slot_proxy:
+    push    {r4, lr}
+    mov     r4, r0
+    bl      cp_fn_113138
+    ldr     r2, =0x00117194
+    ldr     r1, [r2]            /* r1 = OG_PROXY_MODE (0=OFF, 1=1080p, 2=720p) */
+    mov     r0, r4
+    pop.w   {r4, lr}
+    b.w     og_cp_apply_4slot_proxy
+
+    /* Main 6.12: SyncTask per-frame 0x44b7c0 (bl 0xa21354) hot handler:
+     * Fast path (OG_PROXY_DIRTY==0): returns stock 0xa21354(r0) untouched.
+     * Dirty path (after OGCP op=3): atomically updates active frame live+0xb34 (and
+     * master 0x011d11b4 when distinct) on SyncTask and returns 1 so SyncTask runs
+     * 0x445a38 + 0x00a21675 (tcalc_isp), refreshing BOTH 0x01450d70 & 0x011cf838! */
+    .global og_hot_proxy_tcalc
+    .thumb_func
+og_hot_proxy_tcalc:
+    push    {r4, r5, r6, lr}
+    mov     r4, r0              /* r4 = 0x011de450 */
+    bl      cp_fn_a21354        /* r0 = stock should_run_tcalc */
+    ldr     r5, =0x00117194
+    ldr     r1, [r5, #4]
+    cbz     r1, 9f
+    subw    r1, r5, #0x6b4      /* R356_FF_FLAG (0x00116ae0 = 0x00117194 - 0x6b4) */
+    ldr     r1, [r1]
+    cbz     r1, 9f
+    ldr     r4, [r4, #0xc]      /* r4 = live ptr (0x011d0680 or 0x011d5508) */
+    cbz     r4, 9f
+    ldrb.w  r1, [r4, #0xae4]    /* live valid? */
+    cbz     r1, 9f
+    ldrb.w  r2, [r4, #0xae5]    /* bank_sel (0 -> +0x20, 1 -> +0x6a8) */
+    ldr.w   r1, [r4, #0xb30]    /* 4-slot sensor mode == 0x5002? */
+    cmp     r2, #0
+    ite     eq
+    ldreq   r2, [r4, #0x20]
+    ldrne.w r2, [r4, #0x6a8]
+    cmp     r1, r2              /* stock 0xa21354: active_bank.mode == [live+0xb30]? */
+    bne     9f
+    movw    r2, #0x5002
+    cmp     r1, r2
+    bne     9f
+    ldrb.w  r1, [r4, #0xb34]    /* Movie 4-slot enabled? */
+    cbz     r1, 9f
+    addw    r4, r4, #0xb34      /* r4 = live + 0xb34 */
+    ldr     r1, [r4, #0x04]     /* slot0.refcnt == 0? */
+    cbnz    r1, 9f
+    ldr     r1, [r4, #0x20]     /* slot1.wh1 == 3840x2160? */
+    ldr     r6, .Lproxy_wh
+    cmp     r1, r6
+    bne     9f
+    movs    r2, #0
+    str     r2, [r5, #8]        /* invalidate previous frame before consuming DIRTY */
+    str     r2, [r5, #4]
+    dmb     ish                 /* concurrent SET publishes MODE before DIRTY */
+    ldr     r5, [r5]
+    mov     r0, r4
+    mov     r1, r5
+    bl      og_cp_apply_4slot_proxy
+    ldr     r0, =0x011d11b4     /* master LIVE+0xb34 */
+    cmp     r0, r4
+    beq     8f
+    ldr     r1, [r0, #0x20]
+    cmp     r1, r6
+    bne     8f
+    mov     r1, r5
+    bl      og_cp_apply_4slot_proxy
+8:  movs    r0, #1
+9:  pop     {r4, r5, r6, pc}
+    .ltorg
+
+    .global og_hot_r356_yc_mode_id_tail
+    .thumb_func
+og_hot_r356_yc_mode_id_tail:
+    /* Replaces 0x113efc inside 0x113ed0 (yc_mode_identity): r4 = out_identity, frame has sub sp,#4 + {r4-r7,lr}. */
+    mov     r0, r4
+    bl      og_cp_r356_yc_mode_id_tail
+    add     sp, sp, #4
+    pop     {r4, r5, r6, r7, pc}
+
 /* =========================================================================
  * Section 3: Permanent-RX Bank-2 Gates in true .rodata padding 0x00ba6594..0x00ba66e8 (340 B, AP=7 XN=0)
  * ========================================================================= */
@@ -856,8 +1087,9 @@ OG_GATE2_ENT og_gate_clk_ctl,         14
 
 .L2cold_lv_mode:
     mov     r0, r8
-    bl      cp_fn_44b8d8
-    b.w     cp_ret_4302a2
+    movw    lr, #0x02a3
+    movt    lr, #0x0043
+    b.w     cp_fn_44b8d8
 
 .L2cold_rec24_mode:
     push    {r4, r5, r6, r7, lr}
@@ -922,3 +1154,124 @@ OG_GATE2_ENT og_gate_clk_ctl,         14
 
 .L2cold_clk_ctl:
     b.w     cp_fn_42f000
+
+/* =========================================================================
+ * Section 4: Permanent-RX Bank-3 Gates in true .rodata tail 0x00f31e40..0x00f32000 (448 B, AP=7 XN=0)
+ * ========================================================================= */
+    .section .og_cp_gates3, "ax", %progbits
+    .p2align 2
+    .global og_gates3_base
+og_gates3_base:
+
+    .thumb_func
+og_ready_dispatch3:
+    push    {r0, r1, r2, r3}
+    mrs     r2, apsr
+    adr     r3, og_gate3_dispatch_tbl
+    add     r3, r3, ip
+    ldr     r0, .L3_ready_flag_a
+    ldr     r1, [r0]
+    cmp     r1, #1
+    bne     .L3_not_ready
+    ldr     r0, .L3_ready_flag_b
+    ldr     r1, [r0]
+    cmp     r1, #1
+    bne     .L3_not_ready
+    ldrh    r0, [r3, #2]
+    ldr     r1, .L3_hot_base_thumb
+    b       .L3_jump
+.L3_not_ready:
+    ldrh    r0, [r3, #0]
+    ldr     r1, .L3_cold_base_thumb
+.L3_jump:
+    add     r0, r0, r1
+    mov     ip, r0
+    msr     apsr_nzcvq, r2
+    pop     {r0, r1, r2, r3}
+    bx      ip
+
+    .p2align 2
+.L3_ready_flag_a:
+    .word   0x00117f10
+.L3_ready_flag_b:
+    .word   0x01565ef0
+.L3_cold_base_thumb:
+    .word   0x00f31e41
+.L3_hot_base_thumb:
+    .word   0x0010a000
+
+    .p2align 2
+    .global og_gate3_dispatch_tbl
+og_gate3_dispatch_tbl:
+    .hword  (.L3cold_ddx_load       - og_gates3_base), (og_hot_ddx_load       - og_hot_base)
+    .hword  (.L3cold_ddx_update     - og_gates3_base), (og_hot_ddx_update     - og_hot_base)
+    .hword  (.L3cold_ddx_clear_user - og_gates3_base), (og_hot_ddx_clear_user - og_hot_base)
+    .hword  (.L3cold_proxy_tcalc    - og_gates3_base), (og_hot_proxy_tcalc    - og_hot_base)
+
+.macro OG_GATE3_ENT name, idx
+    .global \name
+    .thumb_func
+\name:
+    mov.w   ip, #(\idx * 4)
+    b       og_ready_dispatch3
+.endm
+
+OG_GATE3_ENT og_gate_ddx_load,       0
+OG_GATE3_ENT og_gate_ddx_update,     1
+OG_GATE3_ENT og_gate_ddx_clear_user, 2
+OG_GATE3_ENT og_gate_proxy_tcalc,    3
+
+.L3cold_ddx_load:
+    b.w     cp_fn_7d9472
+
+.L3cold_ddx_update:
+    push    {r4, r5, r6, r7, lr}
+    add     r7, sp, #0xc
+    b.w     cp_ret_7dda98
+
+.L3cold_ddx_clear_user:
+    b.w     cp_fn_7dc8ee
+
+.L3cold_proxy_tcalc:
+    b.w     cp_fn_a21354
+
+/* Main 6.12: Compact Thumb-2 4KFF SRC2 4-slot updater in .og_cp_gates3_code (80 B):
+ * Shared by og_cp_r356_4slot_proxy (0x110b8c) and og_hot_proxy_tcalc (0x44b7c0). */
+    .section .og_cp_gates3_code, "ax", %progbits
+    .p2align 1
+    .global og_cp_apply_4slot_proxy
+    .thumb_func
+og_cp_apply_4slot_proxy:
+    cmp     r1, #1
+    beq     1f
+    cmp     r1, #2
+    bne     2f
+    movw    r2, #0x0500         /* 1280 */
+    movt    r2, #0x02d0         /*  720 */
+    b       3f
+1:  movw    r2, #0x0780         /* 1920 */
+    movt    r2, #0x0438         /* 1080 */
+3:  movs    r3, #0
+    strd    r2, r2, [r0, #0x38] /* slot2.wh1, slot2.wh2 */
+    ldr     r2, [r0, #0x2c]     /* slot1.fmt (2 = 10-bit 4:2:2) */
+    strd    r3, r2, [r0, #0x40] /* slot2.u10=0, slot2.fmt=slot1.fmt */
+    str     r3, [r0, #0x48]     /* slot2.u18=0 */
+    strb.w  r3, [r0, #0x7c]     /* pool flag=0 -> DMM 0x295 */
+    dmb     ish
+    movs    r2, #1
+    movs    r3, #3
+    str     r2, [r0, #0x34]     /* slot2.refcnt = 1 */
+    str     r3, [r0, #0x1c]     /* slot1.refcnt = 3 */
+    movs    r2, #2
+    str     r2, [r0, #0x70]     /* chan_to_slot[1] = slot 2 (SRC2) */
+    bx      lr
+2:  movs    r2, #1
+    movs    r3, #4
+    str     r2, [r0, #0x70]     /* chan_to_slot[1] = slot 1 (SRC1) */
+    str     r3, [r0, #0x1c]     /* slot1.refcnt = 4 */
+    dmb     ish
+    movs    r2, #0
+    str     r2, [r0, #0x34]     /* slot2.refcnt = 0 */
+    strd    r2, r2, [r0, #0x38] /* slot2.wh1 = 0, slot2.wh2 = 0 */
+    strb.w  r2, [r0, #0x7c]     /* pool flag = 0 -> DMM 0x295 */
+    bx      lr

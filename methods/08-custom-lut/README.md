@@ -76,7 +76,13 @@
 
 在 4K 60P 视频下启用带 3D 网格的自定义创意外观时，早期 CP 引擎 `grid_bind.c` 每帧无条件置 `param[0x24] = 1`，使 `0x3D20EC → 0x6DB6EA` 以 60 Hz 在有效扫描期拉高 `[mmio+0xAD40] = 1`（CPU 独占 405 点 3D-Grid SRAM），导致画面下半屏（`y ≈ 1745..1800`）出现 2–3 px 水平亮线。
 
-- **修复实现**：在 [`native/open-gate/og_cp_branch.c`](../../native/open-gate/og_cp_branch.c)、[`og_cp_gates.S`](../../native/open-gate/og_cp_gates.S) 与 [`build_og_cp_avcam.py`](../../native/open-gate/build_og_cp_avcam.py) 中，经永驻 RX 门控（`0x00BA33E0..0x00BA35F0`，避开实机启动重映射为 `RW, XN=1` 的 `0x0011C000..0x0011E000`）挂钩 `0x3D20B0`（`0x6DB656`）与 `0x3D20EC`（`0x6DB6EA`），利用 `0x00115F20` 的 2 槽按 MMIO 通道 64 位哈希缓存对 405 字 3D 网格去重：硬件已使能且网格内容未变时直接跳过 SRAM 锁定写入；切换滤镜、调强度、开关滤镜或 ISP 复位时即时触发原厂上传。
+- **修复实现**：在 [`native/open-gate/og_cp_branch.c`](../../native/open-gate/og_cp_branch.c)、[`og_cp_gates.S`](../../native/open-gate/og_cp_gates.S) 与 [`build_og_cp_avcam.py`](../../native/open-gate/build_og_cp_avcam.py) 中，经永驻 RX 门控（`0x00BA33E0..0x00BA35F0`，避开实机启动重映射为 `RW, XN=1` 的 `0x0011C000..0x0011E000`）挂钩 `0x3D20B0`（`0x6DB656`）与 `0x3D20EC`（`0x6DB6EA`），利用 `0x00117120` 的 2 槽按 MMIO 通道 64 位哈希缓存对 405 字 3D 网格去重：硬件已使能且网格内容未变时直接跳过 SRAM 锁定写入；切换滤镜、调强度、开关滤镜或 ISP 复位时即时触发原厂上传。
+
+## 图片配置文件开启时防「处理中」卡死提示
+
+早期固件在开启「图片配置文件（Picture Profile）」后再进入「自定义创意外观」选择滤镜时，控制域返回不生效状态会导致页面一直停留在「处理中...」无法返回。
+
+- **修复实现**：在统一主线 `appFw.so`（[`native/open-gate/reference-layout.json`](../../native/open-gate/reference-layout.json) `pp_custom_look_hang_fix_hooks`：`0x09006460` / `0x0903E118` / `0x0904ED00`）中拦截图片配置文件生效时的控制域回报，立即结束忙碌状态并在界面显示多语言提示 `0x0204E89A`（「已开启图片配置文件，自定义创意外观不会生效」，由 [`build_og_uxc.py`](../../native/open-gate/build_og_uxc.py) 写入 34 语言库），同时在关闭图片配置文件时完整保留全部原有创意外观操作提示（已在实机 `6.19 / 6.20` 验收通过）。
 
 ## Gamma 可变末点支持（AP + CP 同步移除固定末点限制）
 

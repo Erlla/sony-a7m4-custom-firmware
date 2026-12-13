@@ -64,7 +64,13 @@ See the authored source and exact [menu UI components](../../native/menu-ui-fixe
 
 When using a 3D-grid Custom Creative Look in 4K 60P video, `grid_bind.c` unconditionally sets `param[0x24] = 1` on every frame, causing `0x3D20EC → 0x6DB6EA` to assert `[mmio+0xAD40] = 1` (CPU SRAM lockout for the 405-point 3D-grid SRAM) at 60 Hz during active scanout (`y ≈ 1745..1800`) and producing a 2–3 px full-width bright line.
 
-- **Fix**: Implemented in [`native/open-gate/og_cp_branch.c`](../../native/open-gate/og_cp_branch.c), [`og_cp_gates.S`](../../native/open-gate/og_cp_gates.S), and [`build_og_cp_avcam.py`](../../native/open-gate/build_og_cp_avcam.py). Two cold-boot-safe permanent-RX gates in `0x00BA33E0..0x00BA35F0` (strictly keeping `0x0011C000..0x0011E000` untouched because boot remaps it `RW, XN=1`) hook `0x3D20B0` (`0x6DB656`) and `0x3D20EC` (`0x6DB6EA`) with a 2-slot per-MMIO 64-bit hash cache at `0x00115F20`: unchanged grids skip redundant SRAM lockouts, while any look/strength/mode change or ISP reset uploads immediately.
+- **Fix**: Implemented in [`native/open-gate/og_cp_branch.c`](../../native/open-gate/og_cp_branch.c), [`og_cp_gates.S`](../../native/open-gate/og_cp_gates.S), and [`build_og_cp_avcam.py`](../../native/open-gate/build_og_cp_avcam.py). Two cold-boot-safe permanent-RX gates in `0x00BA33E0..0x00BA35F0` (strictly keeping `0x0011C000..0x0011E000` untouched because boot remaps it `RW, XN=1`) hook `0x3D20B0` (`0x6DB656`) and `0x3D20EC` (`0x6DB6EA`) with a 2-slot per-MMIO 64-bit hash cache at `0x00117120`: unchanged grids skip redundant SRAM lockouts, while any look/strength/mode change or ISP reset uploads immediately.
+
+## Picture Profile + Custom Creative Look Hang Fix
+
+On earlier builds, selecting a Custom Creative Look while a Picture Profile was enabled left the UI stuck indefinitely on "Processing...".
+
+- **Fix**: Unified main `appFw.so` hooks (`0x09006460` / `0x0903E118` / `0x0904ED00`, see [`native/open-gate/reference-layout.json`](../../native/open-gate/reference-layout.json)) cleanly terminate the busy state when Picture Profile overrides Creative Look and display localized UXC notice `0x0204E89A` (*"Picture Profile On: Look inactive"*, added via [`build_og_uxc.py`](../../native/open-gate/build_og_uxc.py)), while preserving all stock Creative Look hints when Picture Profile is Off (verified on-camera on `6.19 / 6.20`).
 
 ## Variable Gamma Endpoints (AP + CP)
 
