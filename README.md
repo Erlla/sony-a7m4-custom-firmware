@@ -183,6 +183,7 @@ py -3 -m venv .venv
 | [751K/sony-look-bridge](https://github.com/751K/sony-look-bridge) | Sony Edit 的 RAW 显影算子与创意外观矩阵/Gamma 实现，为 M4 电脑模型的原生处理前段提供运算基础。 |
 | [ArcaneLantern/a7iv-open-gate-test](https://github.com/ArcaneLantern/a7iv-open-gate-test/tree/2f2a02190808797a01b31a27d5eb17cfea3d4820) | A7 IV 3:2 片门全开（OpenGate）早期测试、传感器读出与视频管线实验参考。 |
 | [leogenot/sony-a7m4-custom-firmware-open-gate](https://github.com/leogenot/sony-a7m4-custom-firmware-open-gate) | A7 IV OpenGate 自定义固件设计、传感器/编码参数表差分与原生菜单集成参考。 |
+| [xcsilent/a7iv-video-extensions](https://github.com/xcsilent/a7iv-video-extensions) | 移植 A7 IV 原生 17³ VFX MLUT 3D-LUT（Log 拍摄、用户 LUT 管理、监看分离与 `PPLUT1–4` 直出）以及基于传感器 `0x0882` 读出的 5.8K 超采 PAL 50P 4K（`XAVC HS 5.8K->4K`）与 1080P（`XAVC S-I 5.8K->HD`）视频模式。 |
 | [DavidBuchanan314/fwtool.py](https://github.com/DavidBuchanan314/fwtool.py/tree/a7iv) 与 [ma1co/fwtool.py](https://github.com/ma1co/fwtool.py) | 固件容器格式与解包方法。 |
 | [ma1co/Sony-PMCA-RE](https://github.com/ma1co/Sony-PMCA-RE) | 索尼相机协议与固件研究。 |
 | [q19032/Sony-firmware-unpacker](https://github.com/q19032/Sony-firmware-unpacker) | 固件解密与密钥推导研究。 |
