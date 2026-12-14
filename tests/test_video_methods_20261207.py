@@ -273,6 +273,9 @@ def test_open_gate_manifest_designs_and_builders():
     assert manifest["ap"]["menu"]["uxc_58k_ntsc_caution_id"] == "0x0204e89e"
     assert manifest["ap"]["menu"]["photo_mode_selection_enabled"] is True
     assert (ROOT / manifest["ap"]["native_3d_lut_uipc_and_menu"]["source"]).exists()
+    assert manifest["ap"]["native_3d_lut_uipc_and_menu"]["storage_path"] == "/log/lut"
+    assert manifest["ap"]["native_3d_lut_uipc_and_menu"]["clut_module_migrated_strings_count"] == 12
+    assert manifest["ap"]["native_3d_lut_uipc_and_menu"]["delete_cleanup_hook"]["0x3527420"] == "port_user_lut_delete_cleanup"
     assert manifest["ap"]["native_3d_lut_uipc_and_menu"]["haita_prmid_count"] == 11
     assert manifest["ap"]["native_3d_lut_uipc_and_menu"]["custcl_inhibit_and_caution_hooks"]["0x01c0ec78"] == "port_custcl_disabled_caution"
     assert manifest["ap"]["hs58k_pal50p_wire_hooks"]["ntsc_caution_uxc_id"] == "0x0204e89e"

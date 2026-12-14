@@ -27,6 +27,8 @@ extern void ap_bulk4063_detail(const u32 *input, u32 *status);
 extern u32  ap_dmm62a_open(void);
 extern u32  ap_send_lut_dmm(u32 sel, u32 exist, u32 *out_h, u32 *out_sz);
 extern void lut_n6_capture(const u32 *tuple);
+extern void ap_log_print_37258d4(const char *fmt, u32 arg);
+extern s32  libc_remove(const char *path);
 
 extern volatile u32 lut_n6_context_sequence; /* 0x08F77400 */
 extern volatile u32 lut_n6_context_words[3]; /* 0x08F77404..0x08F7740C */
@@ -590,4 +592,39 @@ void ap_lut_set_param(const u32 *a1, u32 *a2)
         ap_lut_sync_custcl_domain();
     }
     send_lut_words(1u, a1, n, a2);
+}
+
+/* Main 6.11: Hook 0x3527420 (BL 0x37258d4 "Initial lut_data:%d", slot1=1..16) inside Sony's
+ * single-slot User LUT delete handler (0x35271f0). Sony only clears RAM/Backup.bin flags and
+ * never unlinks LUT files or stage1's .slot%03d.bin persistence metadata, causing deleted slots
+ * to leak disk space and resurrect on reboot. Delete all 9 per-slot files under /log/lut/. */
+static void remove_lut_slot_file(const char *prefix, u32 slot1, const char *suffix)
+{
+    char path[40];
+    u32 n = 0u;
+    while (*prefix && n < 20u)
+        path[n++] = *prefix++;
+    path[n++] = '0';
+    path[n++] = (char)('0' + (slot1 / 10u));
+    path[n++] = (char)('0' + (slot1 % 10u));
+    while (*suffix && n < 39u)
+        path[n++] = *suffix++;
+    path[n] = '\0';
+    (void)libc_remove(path);
+}
+
+void port_user_lut_delete_cleanup(const char *fmt, u32 slot1)
+{
+    ap_log_print_37258d4(fmt, slot1);
+    if (slot1 >= 1u && slot1 <= 16u) {
+        remove_lut_slot_file("/log/lut/LUT", slot1, ".LUT");
+        remove_lut_slot_file("/log/lut/LUT", slot1, ".LUT.bak");
+        remove_lut_slot_file("/log/lut/LUT", slot1, ".LUT.tmp");
+        remove_lut_slot_file("/log/lut/LUT", slot1, ".cube");
+        remove_lut_slot_file("/log/lut/LUT", slot1, ".cube.bak");
+        remove_lut_slot_file("/log/lut/LUT", slot1, ".cube.tmp");
+        remove_lut_slot_file("/log/lut/.slot", slot1, ".bin");
+        remove_lut_slot_file("/log/lut/.slot", slot1, ".tmp");
+        remove_lut_slot_file("/log/lut/.slot", slot1, ".bak");
+    }
 }

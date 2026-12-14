@@ -1,7 +1,7 @@
 {
   "schema": 3,
   "feature": "open-gate-and-35k-pure-firmware-branch",
-  "target": "Sony ILCE-7M4 (A7 IV) 6.02-derived unified layout (aligned to main 6.10 lean / no-SSH release: OpenGate + 3.5K/5.8K + Native 17^3 VFX MLUT 3D-LUT)",
+  "target": "Sony ILCE-7M4 (A7 IV) 6.02-derived unified layout (aligned to main 6.11 lean / no-SSH release: OpenGate + 3.5K/5.8K + Native 17^3 VFX MLUT 3D-LUT with /log/lut 500 MiB storage)",
   "pure_firmware_branch": true,
   "runtime_injection_eliminated": true,
   "ap": {
@@ -167,9 +167,17 @@
     },
     "native_3d_lut_uipc_and_menu": {
       "source": "native/open-gate/src/ap/ap_lut_uipc.c",
-      "storage_path": "/setting/lut",
+      "storage_path": "/log/lut",
+      "storage_partition": "/dev/nflasha11 (500 MiB VFAT RW, replaces 20 MiB FAT12 /setting)",
+      "clut_module_migrated_strings_count": 12,
       "mount_lut_va": "0x313a8e8",
       "umount_lut_va": "0x313a938",
+      "delete_cleanup_hook": {
+        "0x3527420": "port_user_lut_delete_cleanup",
+        "stock_log_fn": "0x37258d4",
+        "libc_remove_plt": "0x1716910",
+        "files_per_slot": 9
+      },
       "pp_table_pplut1_4_va": "0x4ab7cbc",
       "haita_table_va": "0x560c110",
       "haita_prmid_count": 11,

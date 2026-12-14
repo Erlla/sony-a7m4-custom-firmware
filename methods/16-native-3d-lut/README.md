@@ -7,7 +7,7 @@
 Sony ILCE-7M4（A7 IV）原厂 `appFw.so` 与 `CPAPP-B.BIN` 内保留了大部分 FX3 / FX30 风格的用户 3D-LUT 框架，但出厂被 `col19` 菜单屏蔽、HAITA 可用表关闭、`Set*Lut` 空桩与 CP MLUT 引擎未接通所隐藏。本方法完整激活并重构 **原生 17×17×17 硬件 VFX MLUT 3D-LUT** 管线：
 
 - **原生 Log 拍摄（灵活 ISO）**：支持 `S-Log3`（`S-Gamut3.Cine` / `S-Gamut3`）与原生基准 `ISO 800`（`pp_min=20` ~ `pp_max=41 / ISO 102400`），录制的视频文件保持纯净 Log，同时可自由开关 `显示 LUT` 实现 **监看与录制分离**；
-- **内置 LUT 与 16 个用户 `.cube` LUT 槽位**：支持原厂内置 `s709` / `709tone` / `709(800%)`，并通过「管理用户 LUT」直接从存储卡导入标准 **`17×17×17` 或 `33×33×33` `.cube`** 文件（上限 8 MB，持久化保存于机内 `/setting/lut`）；
+- **内置 LUT 与 16 个用户 `.cube` LUT 槽位**：支持原厂内置 `s709` / `709tone` / `709(800%)`，并通过「管理用户 LUT」直接从存储卡导入标准 **`17×17×17` 或 `33×33×33` `.cube`** 文件（上限 8 MB，持久化保存于 500 MiB `/log/lut` 分区，且删除单槽时同步清理磁盘文件）；
 - **`PPLUT1–4` 直出烘焙**：保持 Log 拍摄关闭时，可在「图片配置文件」中选择 `PPLUT1–4` 并关联用户 LUT，将 3D-LUT 直接烘焙进成片（固定使用 `S-Gamut3.Cine` 输入域）；
 - **统一色彩菜单与快捷键**：将「Log 拍摄设置」从拍摄页迁入 `曝光/颜色 → 颜色/色调`（Page 21），支持将 **`选择 LUT`（`MID 501 / 0x1F5`）** 绑定到视频 Fn 快捷菜单与自定义按键；开启 Log 拍摄或图片配置文件时自动置灰「自定义创意外观」并弹出原厂禁用原因提示。
 
@@ -24,7 +24,8 @@ DRO -> 创意外观 -> 自定义创意外观 -> 图片配置文件
         STORAGE["存储卡 .cube 导入 (17^3 / 33^3, <= 8 MB)
 SD 卡: PRIVATE/SONY/PRO/LUT/
 CFexpress A 卡: SONY/PRO/LUT/
-MountLut/UmountLut -> 持久化 /setting/lut"]
+MountLut/UmountLut -> 持久化 /log/lut (500 MiB)
+0x3527420 删除钩子同步清理单槽 9 个文件"]
         STUBS["4 处 Set*Lut 桩 (0x35E7A60..0x35E7A78)
 发送 56B 'LUT1' UIPC -> CP Task 160 (0x92AE085A)"]
         ISP["8 处 ISP 同步钩子 (PP 0x4056 / CL 0x402F / DRO 0x4010 / ISO 0x4029 / Bulk 0x4063)
@@ -86,7 +87,7 @@ Sony `appFw.so` 原生解析器（`model_user_lut_files`）对两种存储卡使
 | **CFexpress Type A 卡**（`media_type == 9`） | `SONY/PRO/LUT/`（**无 `PRIVATE` 层**） | 同上；建议文件名使用纯英文/数字/下划线且不含空格 |
 
 1. 将 `.cube` 文件放入对应目录，插卡并切换到 **视频模式（Movie）**。
-2. 打开 `MENU → 曝光/颜色 → 颜色/色调 → 管理用户 LUT → 导入/编辑`，选择 `User1–User16` 槽位与存储卡文件确认导入。导入后保存在机内 `/setting/lut`，换卡或格式化存储卡不会丢失。
+2. 打开 `MENU → 曝光/颜色 → 颜色/色调 → 管理用户 LUT → 导入/编辑`，选择 `User1–User16` 槽位与存储卡文件确认导入。导入后保存在机内 `/log/lut`（`/dev/nflasha11`，500 MiB VFAT 持久分区，充裕容纳全部 16 个 33³ `.cube` LUT），换卡或格式化存储卡不会丢失；在「管理用户 LUT」中删除槽位时会同步删除机内磁盘文件。
 
 ### 2. 两种拍摄工作流
 
@@ -115,6 +116,9 @@ Sony `appFw.so` 原生解析器（`model_user_lut_files`）对两种存储卡使
   3. 修复 CP `MLUT_DISPLAY_OFF (0x0156601C)` 语义，保持 `g[0xB98]` 严格二值（`0=PPLUT, 1=Log`），确保 `显示 LUT 关 → 开` 搭配用户 LUT 在下一帧 VD 即刻生效；
   4. 强制 `PPLUT1..4` 使用 `S-Gamut3.Cine`（AP `a1[7]=0` + CP 匹配）；
   5. 将 CP MLUT DMA 计数器拆分为单写者 `MLUT_DMA_SENT`（`0x01566010`）/ `MLUT_DMA_DONE`（`0x01566014`），并由 `k60_mlut_dma_done` 兜底修复 SMP 迟到中断竞态。
+- **`6.11` 3D-LUT 存储与删除根治修复（离线 Unicorn 双 ASLR 仿真验证，待实机复测）**：
+  1. **迁移全部用户 3D-LUT 持久化存储至 `/log/lut`**：原 `/setting`（`/dev/nflasha2`）仅为 20 MiB FAT12 分区，剩余约 3.8 MiB，导入 3–4 个 33³ `.cube` 后即耗尽报错；现将 `MountLut` 与 `0x8F80000` 用户 LUT 持久化模块全部 12 处路径统一迁至 `/log/lut`（`/dev/nflasha11`，500 MiB VFAT 可读写持久分区，可用 > 480 MiB），不影响 `/setting/clut/looks`（自定义创意外观）。
+  2. **修复删除用户 LUT 不释放磁盘空间与重启复活**：挂钩原厂单槽删除流程 `0x3527420`（`port_user_lut_delete_cleanup`），在保留原厂日志输出后同步 `remove()` 该槽位在 `/log/lut/` 下的全部 9 个文件（`LUT%03d.{LUT,cube}{,.bak,.tmp}` 与 `.slot%03d.{bin,tmp,bak}`）。
 - **已知边界**：
   - 原生 3D-LUT 仅在 **视频 / S&Q 挡位** 生效（静态拍照与拍照挡直接按录像键 Direct Rec 保持原厂色彩路径，不干预照片）；
   - 仅适用于已核对的 ILCE-7M4 `6.02` 衍生统一主线布局（源码与构建器见 [`native/open-gate/README.md`](../../native/open-gate/README.md) 与 [`reference-layout.json`](../../native/open-gate/reference-layout.json)）。

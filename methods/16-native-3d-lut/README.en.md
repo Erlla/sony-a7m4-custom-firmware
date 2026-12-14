@@ -7,7 +7,7 @@
 Official Sony ILCE-7M4 (A7 IV) firmware retains most of Sony's FX3/FX30-style User 3D-LUT framework inside `appFw.so` and `CPAPP-B.BIN`, but disables it via `col19` menu masks, HAITA availability tables, no-op `Set*Lut` stubs, and an unwired CP MLUT engine. This method enables and hardens the **native 17×17×17 hardware VFX MLUT 3D-LUT** pipeline:
 
 - **Native Log Shooting (Flexible ISO)**: Enables `S-Log3` (`S-Gamut3.Cine` / `S-Gamut3`) with native Base ISO 800 (`pp_min=20` ~ `pp_max=41 / ISO 102400`). Footage records in clean S-Log3 while `Display LUT` toggles real-time 3D-LUT monitoring on LCD / EVF / HDMI.
-- **Built-in LUTs & 16 User `.cube` slots**: Supports Sony built-in `s709`, `709tone`, and `709(800%)`, plus importing standard **`17×17×17` or `33×33×33` `.cube`** files (up to 8 MB) via `Manage User LUTs`, persisted internally under `/setting/lut`.
+- **Built-in LUTs & 16 User `.cube` slots**: Supports Sony built-in `s709`, `709tone`, and `709(800%)`, plus importing standard **`17×17×17` or `33×33×33` `.cube`** files (up to 8 MB) via `Manage User LUTs`, persisted internally under the 500 MiB `/log/lut` partition with automatic disk cleanup on slot deletion.
 - **`PPLUT1–4` baked output**: With Log Shooting OFF, selecting `PPLUT1–4` under Picture Profile bakes the linked User LUT directly into recorded footage (locked to `S-Gamut3.Cine` input gamut).
 - **Reorganized Color/Tone menu & shortcuts**: Moves `Log Shooting Setting` into `Exposure/Color → Color/Tone` (Page 21), enables binding **`Select LUT` (`MID 501 / 0x1F5`)** to the Movie Fn Menu and Custom Keys, and grays out Custom Creative Look (`MID 1589`) with Sony's exact inhibit-reason caution whenever Picture Profile or Log Shooting is active.
 
@@ -24,7 +24,8 @@ DRO -> Creative Look -> Custom Creative Look -> Picture Profile
         STORAGE["Card .cube Import (17^3 / 33^3, <= 8 MB)
 SD Card: PRIVATE/SONY/PRO/LUT/
 CFexpress Type A: SONY/PRO/LUT/
-MountLut/UmountLut -> persistent /setting/lut"]
+MountLut/UmountLut -> persistent /log/lut (500 MiB)
+0x3527420 delete hook unlinks all 9 per-slot files"]
         STUBS["4 Set*Lut Stubs (0x35E7A60..0x35E7A78)
 Sends 56B 'LUT1' UIPC -> CP Task 160 (0x92AE085A)"]
         ISP["8 ISP Sync Hooks (PP 0x4056 / CL 0x402F / DRO 0x4010 / ISO 0x4029 / Bulk 0x4063)
@@ -86,7 +87,7 @@ Sony's native `appFw.so` parser (`model_user_lut_files`) scans **different root 
 | **CFexpress Type A** (`media_type == 9`) | `SONY/PRO/LUT/` (**no `PRIVATE` prefix**) | Same limits; ASCII alphanumeric/underscore filenames without spaces recommended |
 
 1. Copy `.cube` files into the matching folder, insert the card, and switch to **Movie mode**.
-2. Open `MENU → Exposure/Color → Color/Tone → Manage User LUTs → Import/Edit`, choose a `User1–User16` slot, and import from the card. Imported LUTs are persisted internally under `/setting/lut` and survive card swaps/formatting.
+2. Open `MENU → Exposure/Color → Color/Tone → Manage User LUTs → Import/Edit`, choose a `User1–User16` slot, and import from the card. Imported LUTs are persisted internally under `/log/lut` (`/dev/nflasha11`, 500 MiB VFAT RW with ample room for all 16 `33³` `.cube` LUTs) and survive card swaps/formatting; deleting a slot in `Manage User LUTs` removes its files from disk immediately.
 
 ### 2. Two Shooting Workflows
 
@@ -115,6 +116,9 @@ Sony's native `appFw.so` parser (`model_user_lut_files`) scans **different root 
   3. CP `MLUT_DISPLAY_OFF (0x0156601C)` keeps `g[0xB98]` strictly binary (`0=PPLUT, 1=Log`) so toggling `Display LUT OFF → ON` with a User LUT takes effect on the next VD.
   4. Forces `PPLUT1..4` to `S-Gamut3.Cine` across AP (`a1[7]=0`) and CP.
   5. Splits CP MLUT DMA tracking into single-writer `MLUT_DMA_SENT` (`0x01566010`) / `MLUT_DMA_DONE` (`0x01566014`) with `k60_mlut_dma_done` healing late SMP interrupts.
+- **`6.11` User 3D-LUT storage & delete cleanup fix (verified via offline Unicorn dual-ASLR emulation; pending on-camera verification)**:
+  1. **Migrated User 3D-LUT persistence from `/setting` to `/log/lut`**: `/setting` (`/dev/nflasha2`) is a 20 MiB FAT12 partition with only ~3.8 MiB free, filling up after 3–4 `33³` `.cube` imports. Both `MountLut` and all 12 path literals in the `0x8F80000` User LUT persistence module now target `/log/lut` (`/dev/nflasha11`, 500 MiB VFAT RW, > 480 MiB free), leaving Custom Creative Look (`/setting/clut/looks`) untouched.
+  2. **Added single-slot delete disk cleanup (`0x3527420 → port_user_lut_delete_cleanup`)**: Unlinks all 9 per-slot files (`LUT%03d.{LUT,cube}{,.bak,.tmp}` and `.slot%03d.{bin,tmp,bak}`) under `/log/lut/` so deleted slots reclaim disk space immediately and never resurrect on reboot.
 - **Boundaries**:
   - Native 3D-LUT operates in **Movie / S&Q dial modes** only (Still mode and Direct Rec from Photo remain untouched).
   - Bound to the verified ILCE-7M4 `6.02`-derived unified layout (sources and builders in [`native/open-gate/README.md`](../../native/open-gate/README.md) and [`reference-layout.json`](../../native/open-gate/reference-layout.json)).
