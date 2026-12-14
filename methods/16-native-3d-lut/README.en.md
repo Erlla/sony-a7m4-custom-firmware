@@ -110,7 +110,7 @@ Sony's native `appFw.so` parser (`model_user_lut_files`) scans **different root 
   - `6.07`: Fixed `MR1 (Custom CL ON, PP OFF) → M (PP ON)` Custom Creative Look oversaturation (`ap_lut_sync_custcl_domain`).
   - `6.08`: Added `DmmCfg.bin` `Pool 0xaa` (`8 × 28.875 MB`), eliminating severe stuttering in **5.7K OpenGate + S-Log3 / 3D-LUT** caused by DMM `0xFFFF8026` 6-buffer exhaustion.
   - `6.09`: Wired `0x01C0EC78` (`port_custcl_disabled_caution`) so disabled Custom Creative Look clicks display Sony's exact inhibit-reason popup.
-- **`6.10` deep audit fixes (verified via offline CP/AP Unicorn dual-ASLR emulation; pending final on-camera confirmation)**:
+- **`6.10` deep audit fixes (boot-verified on camera + offline CP/AP Unicorn dual-ASLR emulation)**:
   1. Unconditionally overrides S-Log3 PP when Log Shooting / `PPLUT1..4` activates even if `PP1..PP11` was previously on, and caches/restores `DRO (0x4010)`, `CL (0x402F)`, `PP1..PP11 (0x4056)`, and PP-tagged `ISO (0x4029)` on exit.
   2. `ap_lut_sync_after_mr_load()` invalidates stale previous-slot caches before syncing after MR recall.
   3. CP `MLUT_DISPLAY_OFF (0x0156601C)` keeps `g[0xB98]` strictly binary (`0=PPLUT, 1=Log`) so toggling `Display LUT OFF → ON` with a User LUT takes effect on the next VD.
@@ -118,7 +118,8 @@ Sony's native `appFw.so` parser (`model_user_lut_files`) scans **different root 
   5. Splits CP MLUT DMA tracking into single-writer `MLUT_DMA_SENT` (`0x01566010`) / `MLUT_DMA_DONE` (`0x01566014`) with `k60_mlut_dma_done` healing late SMP interrupts.
 - **`6.11` User 3D-LUT storage & delete cleanup fix (verified via offline Unicorn dual-ASLR emulation; pending on-camera verification)**:
   1. **Migrated User 3D-LUT persistence from `/setting` to `/log/lut`**: `/setting` (`/dev/nflasha2`) is a 20 MiB FAT12 partition with only ~3.8 MiB free, filling up after 3–4 `33³` `.cube` imports. Both `MountLut` and all 12 path literals in the `0x8F80000` User LUT persistence module now target `/log/lut` (`/dev/nflasha11`, 500 MiB VFAT RW, > 480 MiB free), leaving Custom Creative Look (`/setting/clut/looks`) untouched.
-  2. **Added single-slot delete disk cleanup (`0x3527420 → port_user_lut_delete_cleanup`)**: Unlinks all 9 per-slot files (`LUT%03d.{LUT,cube}{,.bak,.tmp}` and `.slot%03d.{bin,tmp,bak}`) under `/log/lut/` so deleted slots reclaim disk space immediately and never resurrect on reboot.
+  2. **Preserved SHF_MERGE `"AAA\0"` tail at `0x04B95C67`**: Stock `0x04B95C59..0x04B95C6A` (`"/usr/data/lut/AAA\0"`) shares its `"AAA\0"` suffix at `0x04B95C67` with UXEngine startup layer creation (`0x01869A84 → ux::core::ID::genID("AAA") → createLayer()`). Zero-padding across `0x04B95C67` causes a boot-time NULL dereference at `0x01869AA4`; writing `b'/log/lut/AAA\x00\x00AAA\x00'` (18 bytes) preserves `"AAA\0"` verbatim.
+  3. **Added single-slot delete disk cleanup (`0x3527420 → port_user_lut_delete_cleanup`)**: Unlinks all 9 per-slot files (`LUT%03d.{LUT,cube}{,.bak,.tmp}` and `.slot%03d.{bin,tmp,bak}`) under `/log/lut/` so deleted slots reclaim disk space immediately and never resurrect on reboot.
 - **Boundaries**:
   - Native 3D-LUT operates in **Movie / S&Q dial modes** only (Still mode and Direct Rec from Photo remain untouched).
   - Bound to the verified ILCE-7M4 `6.02`-derived unified layout (sources and builders in [`native/open-gate/README.md`](../../native/open-gate/README.md) and [`reference-layout.json`](../../native/open-gate/reference-layout.json)).

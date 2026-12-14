@@ -110,7 +110,7 @@ Sony `appFw.so` 原生解析器（`model_user_lut_files`）对两种存储卡使
   - `6.07` 修复从 `MR1`（自定义创意外观开、PP 关）切到 `M`（PP 开）时自定义创意外观色域残留导致画面过饱和的问题（`ap_lut_sync_custcl_domain`）；
   - `6.08` 扩容 `DmmCfg.bin` `Pool 0xaa`（`8 × 28.875 MB`），彻底解决 **5.7K OpenGate + S-Log3 / 3D-LUT 预览与录制严重卡顿（DMM `0xFFFF8026` 内存耗尽）**；
   - `6.09` 修复 `自定义创意外观` 禁用点击弹出精确原厂原因提示（`0x01C0EC78`）。
-- **`6.10` 全量排查深度修复（离线 CP/AP Unicorn 双 ASLR 仿真验证，待实机最终复测）**：
+- **`6.10` 全量排查深度修复（实机开机验证通过 + 离线 CP/AP Unicorn 双 ASLR 仿真验证）**：
   1. 修复已有 `PP1..PP11` 开启再启用 Log 拍摄 / `PPLUT1..4` 时未强制覆盖 S-Log3 PP 的问题，并在退出 Log / `PPLUT` 时自动恢复原先缓存的 `DRO (0x4010)`、`CL (0x402F)`、`PP1..PP11 (0x4056)` 与带 PP 标记的 `ISO (0x4029)`；
   2. 修复 `MR` 槽位召回后旧槽位 LUT 缓存残留（`ap_lut_sync_after_mr_load()` 在同步前清空陈旧缓存）；
   3. 修复 CP `MLUT_DISPLAY_OFF (0x0156601C)` 语义，保持 `g[0xB98]` 严格二值（`0=PPLUT, 1=Log`），确保 `显示 LUT 关 → 开` 搭配用户 LUT 在下一帧 VD 即刻生效；
@@ -118,7 +118,8 @@ Sony `appFw.so` 原生解析器（`model_user_lut_files`）对两种存储卡使
   5. 将 CP MLUT DMA 计数器拆分为单写者 `MLUT_DMA_SENT`（`0x01566010`）/ `MLUT_DMA_DONE`（`0x01566014`），并由 `k60_mlut_dma_done` 兜底修复 SMP 迟到中断竞态。
 - **`6.11` 3D-LUT 存储与删除根治修复（离线 Unicorn 双 ASLR 仿真验证，待实机复测）**：
   1. **迁移全部用户 3D-LUT 持久化存储至 `/log/lut`**：原 `/setting`（`/dev/nflasha2`）仅为 20 MiB FAT12 分区，剩余约 3.8 MiB，导入 3–4 个 33³ `.cube` 后即耗尽报错；现将 `MountLut` 与 `0x8F80000` 用户 LUT 持久化模块全部 12 处路径统一迁至 `/log/lut`（`/dev/nflasha11`，500 MiB VFAT 可读写持久分区，可用 > 480 MiB），不影响 `/setting/clut/looks`（自定义创意外观）。
-  2. **修复删除用户 LUT 不释放磁盘空间与重启复活**：挂钩原厂单槽删除流程 `0x3527420`（`port_user_lut_delete_cleanup`），在保留原厂日志输出后同步 `remove()` 该槽位在 `/log/lut/` 下的全部 9 个文件（`LUT%03d.{LUT,cube}{,.bak,.tmp}` 与 `.slot%03d.{bin,tmp,bak}`）。
+  2. **保留 `0x04B95C67` 原厂 SHF_MERGE 后缀 `"AAA\0"`**：原厂 `0x04B95C59..0x04B95C6A`（`"/usr/data/lut/AAA\0"`）尾部 `0x04B95C67` 被 UXEngine 启动代码 `0x01869A84` 复用为首图层名 `"AAA"`（`ux::core::ID::genID` → `createLayer`）；若直接对短路径零填充覆盖 `0x04B95C67` 会导致开机空指针黑屏重启。补丁精确写入 `b'/log/lut/AAA\x00\x00AAA\x00'`（18 字节），完整保留 `"AAA\0"`。
+  3. **修复删除用户 LUT 不释放磁盘空间与重启复活**：挂钩原厂单槽删除流程 `0x3527420`（`port_user_lut_delete_cleanup`），在保留原厂日志输出后同步 `remove()` 该槽位在 `/log/lut/` 下的全部 9 个文件（`LUT%03d.{LUT,cube}{,.bak,.tmp}` 与 `.slot%03d.{bin,tmp,bak}`）。
 - **已知边界**：
   - 原生 3D-LUT 仅在 **视频 / S&Q 挡位** 生效（静态拍照与拍照挡直接按录像键 Direct Rec 保持原厂色彩路径，不干预照片）；
   - 仅适用于已核对的 ILCE-7M4 `6.02` 衍生统一主线布局（源码与构建器见 [`native/open-gate/README.md`](../../native/open-gate/README.md) 与 [`reference-layout.json`](../../native/open-gate/reference-layout.json)）。

@@ -169,6 +169,7 @@
       "source": "native/open-gate/src/ap/ap_lut_uipc.c",
       "storage_path": "/log/lut",
       "storage_partition": "/dev/nflasha11 (500 MiB VFAT RW, replaces 20 MiB FAT12 /setting)",
+      "storage_aaa_va_0x4b95c59_note": "Must preserve SHF_MERGE UXEngine layer string 'AAA\\0' at 0x4b95c67 (ref 0x1869a84): write '/log/lut/AAA\\0\\0AAA\\0' (18B)",
       "clut_module_migrated_strings_count": 12,
       "mount_lut_va": "0x313a8e8",
       "umount_lut_va": "0x313a938",
