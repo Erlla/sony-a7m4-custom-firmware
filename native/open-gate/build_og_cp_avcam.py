@@ -439,6 +439,7 @@ def build_cp(
     zig: str,
     include_gamma_endpoints: bool = True,
     include_cp_ext: bool = True,
+    include_shutter_burst: bool = True,
 ) -> dict:
     raw = input_cp.read_bytes()
     assert not any(raw[CP_RX_LO - CP_BASE:CP_RX_HI - CP_BASE]), "CP RX cave 0x10a000..0x10d000 not zero"
@@ -693,7 +694,9 @@ def build_cp(
         # Optional Unified CP Extension: Native 17^3 VFX MLUT 3D-LUT + 5.8K PAL 50p (0x0882)
         EXT_HELPER_VA = 0x01045670
         EXT_TEXT_VA = 0x010457A0
-        EXT_TEXT_HI = 0x01046000
+        EXT_TEXT_HI = 0x01045B00
+        SHUTTER_EXT_VA = 0x01045B00
+        SHUTTER_EXT_HI = 0x01046000
         EXT_PAYLOAD = 0x01048000
         EXT_STREAM_VA = 0x02AF8000
         EXT_STREAM_SZ = 0x00008000
@@ -787,6 +790,45 @@ def build_cp(
                 "eb_entry": eb_entry, "eb_helper": eb_helper, "post_mmu_va": post_mmu_va,
                 "er_syms": er_syms, "er_text": er_text, "er_stream": er_stream,
             }
+
+        shutter_bundle: dict | None = None
+        if include_shutter_burst and include_cp_ext:
+            sb_dir = HERE.parent / "custom-sounds" / "burst" / "async"
+            sb_elf_path = work / "cp_shutter_burst.elf"
+            run_cmd([
+                zig, "cc", "-target", "thumb-freestanding-eabi", "-mcpu=cortex_a9-neon-vfp3",
+                "-mfloat-abi=soft", "-Oz", "-g", "-ffreestanding", "-fno-builtin", "-fno-stack-protector",
+                "-fno-unwind-tables", "-fno-asynchronous-unwind-tables", "-fno-jump-tables",
+                "-ffunction-sections", "-fdata-sections", "-Wall", "-Wextra", "-Werror",
+                "-nostdlib", "-Wl,--gc-sections", "-Wl,--build-id=none",
+                "-Wl,-u,admission_gate", "-Wl,-u,begin_gate", "-Wl,-u,app_admission_gate",
+                "-Wl,-u,reserve_gate", "-Wl,-u,audio_poll_gate",
+                "-Wl,-T," + str(sb_dir / "cp_shutter_burst_handoff.ld"),
+                str(sb_dir / "cp_shutter_burst_handoff.c"),
+                str(sb_dir / "cp_shutter_burst_handoff.S"),
+                str(sb_dir / "cp_shutter_burst_reservation.c"),
+                "-o", str(sb_elf_path),
+            ])
+            sb_elf = ELFFile(io.BytesIO(sb_elf_path.read_bytes()))
+            sb_syms = {s.name: int(s["st_value"]) for s in sb_elf.get_section_by_name(".symtab").iter_symbols() if s.name}
+            sb_undef = [s.name for s in sb_elf.get_section_by_name(".symtab").iter_symbols() if s.name and s["st_shndx"] == "SHN_UNDEF"]
+            assert not sb_undef, f"Undefined shutter burst symbols: {sb_undef}"
+            assert sb_syms["audio_poll_gate"] == 0x00BA52E9
+            sb_slots = []
+            for sname, lo, hi in (
+                (".text", 0x0011EA10, 0x0011F000),
+                (".hooks", 0x0011FB00, 0x0011FB54),
+                (".reservation", 0x0011FB54, 0x0011FC00),
+                (".pollgate", 0x00BA52E8, 0x00BA5300),
+                (".gates", 0x00BA55E0, 0x00BA5640),
+                (".resgate", 0x00BA58C0, 0x00BA5900),
+                (".shutter_ext", SHUTTER_EXT_VA, SHUTTER_EXT_HI),
+            ):
+                sec = sb_elf.get_section_by_name(sname)
+                data = sec.data()
+                assert sec["sh_addr"] == lo and lo + len(data) <= hi, (sname, hex(sec["sh_addr"]), len(data), hex(hi))
+                sb_slots.append((sname, lo, hi, data))
+            shutter_bundle = {"syms": sb_syms, "slots": sb_slots}
 
         gamma_slot_writes: list[tuple[int, int, bytes, dict]] = []
         if include_gamma_endpoints:
@@ -951,7 +993,7 @@ def build_cp(
     if ext_bundle is not None:
         er_syms = ext_bundle["er_syms"]
         post_mmu_va = ext_bundle["post_mmu_va"]
-        assert not any(raw[EXT_HELPER_VA - CP_BASE:EXT_TEXT_HI - CP_BASE]), "CP .data tail 0x01045670..0x01046000 not zero"
+        assert not any(raw[EXT_HELPER_VA - CP_BASE:SHUTTER_EXT_HI - CP_BASE]), "CP .data tail 0x01045670..0x01046000 not zero"
         assert not any(raw[EXT_PAYLOAD - CP_BASE:EXT_PAYLOAD + EXT_STREAM_SZ - CP_BASE]), "CP ROM payload gap not zero"
 
         def put_ext(va: int, expect_hex: str, new_b: bytes):
@@ -1045,6 +1087,28 @@ def build_cp(
         for va in (0x00BF27FC, 0x00BF28B0):
             put_ext(va, "45916c00", struct.pack("<I", er_syms["k60_stream_query"] | 1))
 
+    # Optional Hardware-Safe Async Burst Shutter Sound Retrigger (requires CP ext boot-mapped 0x01045000 page)
+    shutter_sound_crc: str | None = None
+    if shutter_bundle is not None:
+        sb_syms = shutter_bundle["syms"]
+        assert not any(raw[0x00BA52E8 - CP_BASE:0x00BA5300 - CP_BASE]), "0xba52e8..0xba5300 not zero"
+        for _, lo, hi, data in shutter_bundle["slots"]:
+            cp_out[lo - CP_BASE:hi - CP_BASE] = bytes(hi - lo)
+            cp_out[lo - CP_BASE:lo - CP_BASE + len(data)] = data
+        for site_va, gate_sym in (
+            (0x005DDC24, "admission_gate"),
+            (0x005DDD08, "begin_gate"),
+            (0x005DEC74, "app_admission_gate"),
+            (0x005DF3CE, "reserve_gate"),
+        ):
+            want_ins = thumb_branch(site_va, sb_syms[gate_sym], link=False)
+            assert cp_out[site_va - CP_BASE:site_va - CP_BASE + 4] == want_ins, (hex(site_va), gate_sym)
+        assert cp_out[0x00A55A48 - CP_BASE:0x00A55A4C - CP_BASE] == bytes.fromhex("00f000b8")
+        cp_out[0x00A55A48 - CP_BASE:0x00A55A4C - CP_BASE] = thumb_branch(0x00A55A48, sb_syms["audio_poll_gate"], link=False)
+        sound_crc_val = zlib.crc32(cp_out[0x0011E000 - CP_BASE:0x00120000 - CP_BASE]) ^ 0xFFFFFFFF
+        struct.pack_into("<I", cp_out, 0x00BA51EC - CP_BASE, sound_crc_val)
+        shutter_sound_crc = hex(sound_crc_val)
+
     # Recompute 3 CP CRCs + R356 HEAD payload/header CRCs @ 0x110018
     for crc_va, lo, hi in ((0xBA5A14, 0x120000, 0x128000), (0x11AFDC, 0x110020, 0x111000), (0xBA5A10, 0x118000, 0x11E000)):
         struct.pack_into("<I", cp_out, crc_va - CP_BASE, zlib.crc32(cp_out[lo - CP_BASE:hi - CP_BASE]))
@@ -1075,6 +1139,7 @@ def build_cp(
         "gate3_bytes": len(gate3_data),
         "r324_slowshutter_guard_bytes": len(guard_code),
         "cp_ext_stream_bytes": len(ext_bundle["er_stream"]) if ext_bundle is not None else 0,
+        "shutter_burst_async_sound_crc": shutter_sound_crc,
         "gamma_endpoint_slots": [meta for _, _, _, meta in gamma_slot_writes],
     }
 
@@ -1089,6 +1154,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-ff-proxy-hooks", action="store_true", help="Omit FF 4K60/50P Real Proxy SRC0 hooks on av-cam.bin")
     parser.add_argument("--no-gamma-endpoints", action="store_true", help="Omit variable LUT Gamma endpoint in-place replacement on cpapp-b.bin")
     parser.add_argument("--no-cp-ext", action="store_true", help="Omit Native 17^3 VFX MLUT 3D-LUT & 5.8K PAL 50p CP extension on cpapp-b.bin")
+    parser.add_argument("--no-shutter-burst", action="store_true", help="Omit hardware-safe async burst shutter sound retrigger on cpapp-b.bin")
     args = parser.parse_args(argv)
 
     summary = {}
@@ -1103,6 +1169,7 @@ def main(argv: list[str] | None = None) -> int:
             args.zig,
             include_gamma_endpoints=not args.no_gamma_endpoints,
             include_cp_ext=not args.no_cp_ext,
+            include_shutter_burst=not args.no_shutter_burst,
         )
     if not summary:
         parser.error("Provide at least one of --input-dmm, --input-av, or --input-cp")

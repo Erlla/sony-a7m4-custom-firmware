@@ -449,3 +449,34 @@ def test_gamma_endpoints_manifest_sources_and_og_integration():
     assert og_manifest["ap"]["lut_gamma_endpoints_hooks"]["0x0903d158"]["entry"] == "lut_gamma_valid"
     assert len(og_manifest["cp"]["lut_gamma_endpoint_slots"]["slots"]) == 3
 
+
+def test_shutter_burst_async_manifest_sources_and_og_integration():
+    async_dir = ROOT / "native" / "custom-sounds" / "burst" / "async"
+    layout = json.loads((async_dir / "reference-layout.json").read_text("utf-8"))
+    og_manifest = json.loads((OG_DIR / "reference-layout.json").read_text("utf-8"))
+
+    assert (ROOT / layout["ap"]["source"]).exists()
+    assert (ROOT / layout["ap"]["linker_script"]).exists()
+    assert layout["ap"]["va"] == "0x09048e00"
+    assert layout["ap"]["padded_encoded_bytes"] == 11168
+    assert layout["ap"]["padded_frames_24khz"] == 10819
+    assert layout["ap"]["focus_slot_passthrough"] is True
+
+    for src in layout["cp"]["sources"]:
+        assert (ROOT / src).exists(), src
+    assert (ROOT / layout["cp"]["linker_script"]).exists()
+    assert (ROOT / layout["cp"]["builder"]).exists()
+    assert layout["cp"]["audio_poll_hook"]["va"] == "0x00a55a48"
+    assert layout["cp"]["audio_poll_hook"]["gate_va"] == "0x00ba52e8"
+    assert layout["cp"]["audio_poll_hook"]["gate_bytes"] == 24
+    assert layout["cp"]["sound_page_crc"]["va"] == "0x00ba51ec"
+    assert layout["verification"]["on_camera_verified"] is True
+
+    assert og_manifest["cp"]["cp_ext_vfx_mlut_and_58k"]["bridges_va"] == "0x010457a0..0x01045b00"
+    assert og_manifest["cp"]["shutter_burst_async"]["shutter_ext_va"] == "0x01045b00..0x01046000"
+    assert og_manifest["cp"]["shutter_burst_async"]["audio_poll_hook_va"] == "0x00a55a48"
+    assert og_manifest["cp"]["shutter_burst_async"]["sound_page_crc_va"] == "0x00ba51ec"
+    assert any(c["va"] == "0xba51ec" for c in og_manifest["cp"]["crc_patches"])
+    py_compile.compile(str(OG_DIR / "build_og_cp_avcam.py"), doraise=True)
+
+

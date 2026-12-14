@@ -356,7 +356,7 @@
       "boot_helper_va": "0x01045670",
       "post_mmu_hook_va": "0x00574d30",
       "solid_region_size_va": "0x00d6eeb4",
-      "bridges_va": "0x010457a0..0x01046000",
+      "bridges_va": "0x010457a0..0x01045b00",
       "stream_rx_va": "0x02af8000..0x02b00000",
       "payload_rom_va": "0x01048000",
       "bss_va": "0x01566000",
@@ -432,7 +432,16 @@
         {"section": ".cp_gamma_photo", "entry": "cp_gamma_valid", "range": "0x00126710..0x00126818", "bytes": 264}
       ]
     },
+    "shutter_burst_async": {
+      "manifest": "native/custom-sounds/burst/async/reference-layout.json",
+      "audio_poll_hook_va": "0x00a55a48",
+      "pollgate_va": "0x00ba52e8..0x00ba5300",
+      "shutter_ext_va": "0x01045b00..0x01046000",
+      "sound_page_crc_va": "0x00ba51ec",
+      "ap_pad_450ms_va": "0x09048e00"
+    },
     "crc_patches": [
+      {"va": "0xba51ec", "range": "0x11e000..0x120000", "formula": "~crc32 (sound page)"},
       {"va": "0xba5a14", "range": "0x120000..0x128000"},
       {"va": "0x11afdc", "range": "0x110020..0x111000"},
       {"va": "0xba5a10", "range": "0x118000..0x11e000"},

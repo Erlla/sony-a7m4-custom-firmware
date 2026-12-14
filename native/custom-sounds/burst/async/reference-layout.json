@@ -1,0 +1,81 @@
+{
+  "schema": 1,
+  "feature": "custom-shutter-burst-async-retrigger",
+  "target": "Sony ILCE-7M4 (A7 IV) unified main layout (6.03+)",
+  "root_cause": "On A7M4 hardware, native dma_stop(0) (0xa56c57) writes command 0xbf to 0xf48a1c30 and returns immediately while hardware asserts 0xf48a1c34 (cmd busy) and keeps 0xf48a1c1c (running) high until stop settles. Calling dma_start(0) (0xa55d73 -> 0xa56bb2) immediately fails with 0x1003, forcing fallback into native Stop + property teardown/setup (~110-150 ms silence, ~2:1 burst drops).",
+  "ap": {
+    "source": "native/custom-sounds/burst/async/ap_shutter_pad_450ms.c",
+    "linker_script": "native/custom-sounds/burst/async/ap_shutter_pad_450ms.ld",
+    "entry": "pad_shutter",
+    "va": "0x09048e00",
+    "max_bytes": 512,
+    "call_site_va": "0x08fb31f4",
+    "original_converter_va": "0x08fb5d7c",
+    "slot_selector_va": "0x08ff7a90",
+    "max_input_blocks": 310,
+    "padded_blocks": 349,
+    "padded_encoded_bytes": 11168,
+    "padded_frames_24khz": 10819,
+    "padded_duration_ms": 450.79,
+    "capacity_guard_bytes": 64,
+    "focus_slot_passthrough": true
+  },
+  "cp": {
+    "sources": [
+      "native/custom-sounds/burst/async/cp_shutter_burst_handoff.c",
+      "native/custom-sounds/burst/async/cp_shutter_burst_handoff.S",
+      "native/custom-sounds/burst/async/cp_shutter_burst_reservation.c"
+    ],
+    "linker_script": "native/custom-sounds/burst/async/cp_shutter_burst_handoff.ld",
+    "audio_poll_hook": {
+      "va": "0x00a55a48",
+      "original_bytes": "00f000b8",
+      "gate_symbol": "audio_poll_gate",
+      "gate_va": "0x00ba52e8",
+      "gate_bytes": 24,
+      "stock_fallback_va": "0x00a55a4c",
+      "ready_flag_va": "0x01565f08"
+    },
+    "existing_sound_hooks": {
+      "0x005ddc24": "admission_gate (0x00ba55e1)",
+      "0x005ddd08": "begin_gate (0x00ba55f7)",
+      "0x005dec74": "app_admission_gate (0x00ba560d)",
+      "0x005df3ce": "reserve_gate (0x00ba58c1)"
+    },
+    "sections": [
+      {"name": ".text", "range": "0x0011ea10..0x0011f000", "permission": "RX (sound page CRC-gated)"},
+      {"name": ".hooks", "range": "0x0011fb00..0x0011fb54", "permission": "RX (sound page CRC-gated)"},
+      {"name": ".reservation", "range": "0x0011fb54..0x0011fc00", "permission": "RX (sound page CRC-gated)"},
+      {"name": ".pollgate", "range": "0x00ba52e8..0x00ba5300", "permission": "RX (.rodata padding AP=7 XN=0)"},
+      {"name": ".gates", "range": "0x00ba55e0..0x00ba5640", "permission": "RX (.rodata padding AP=7 XN=0)"},
+      {"name": ".resgate", "range": "0x00ba58c0..0x00ba5900", "permission": "RX (.rodata padding AP=7 XN=0)"},
+      {"name": ".shutter_ext", "range": "0x01045b00..0x01046000", "permission": "RWX (boot-mapped 0x01045000, disjoint from cp_ext .text 0x010457a0..0x01045b00)"},
+      {"name": ".bss", "range": "0x01564a84..0x01565000", "permission": "RW (1316 B used, +16 B async rewind state)"}
+    ],
+    "sound_page_crc": {
+      "va": "0x00ba51ec",
+      "range": "0x0011e000..0x00120000",
+      "formula": "zlib.crc32(data) ^ 0xffffffff"
+    },
+    "mmio_registers": {
+      "status_running": "0xf48a1c1c",
+      "status_cmd_busy": "0xf48a1c34",
+      "cmd_register": "0xf48a1c30",
+      "cmd_stop": "0xbf",
+      "cmd_start": "0xf1"
+    },
+    "builder": "native/open-gate/build_og_cp_avcam.py"
+  },
+  "verification": {
+    "offline_unicorn": {
+      "old_r2_negative_control_10fps": "10/20 starts (9 native stops, reproduces real-camera 2:1 drops)",
+      "new_async_10fps_matrix": "20/20 starts across 4 (stop_busy, start_busy) configs, 1 native admission, 0 native stops",
+      "mechanical_8_7fps": "7/7 starts, 0 native stops",
+      "slow_3fps_450ms_pad": "8/8 in-lease starts",
+      "cold_start_deferred_rewind": "10/10 starts during 110 ms initial property delay",
+      "lifecycle_and_safety": ["explicit_stop", "prepare_shutter", "prepare_focus", "disabled", "focus_preempt", "focus_retrigger_21_gain_preserved", "watchdog_stuck_busy", "bad_sound_crc_fallback"],
+      "ap_pad_450ms_aslr": "2x ASLR verified (70 ms & 255 ms -> 11168 B / 450.79 ms; >400 ms / slot 1 / small capacity passthrough)"
+    },
+    "on_camera_verified": true
+  }
+}

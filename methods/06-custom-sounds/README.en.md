@@ -103,9 +103,13 @@ python -m a7m4.custom_sound verify-resources --fs-root local/final-package-fs
 
 ## Shutter sound during high-speed bursts
 
-Closing and reopening the player for each shot takes time between exposures. A new exposure can interrupt the previous sound, and waiting requests can merge. The burst fix adds silence after a short shutter clip to keep the player ready between shots. Each subsequent exposure notification restarts playback at the first sample, so the sound follows changes in shooting cadence.
+Closing and reopening the player per shot incurs ~110–150 ms of Sysnd property teardown/setup silence, and the earlier synchronous DMA stop+start retrigger failed with `0x1003` on real silicon while `0xf48a1c34` (command busy) / `0xf48a1c1c` (running) were still settling, causing ~2:1 dropped shots in Hi+ electronic and mechanical bursts.
 
-Developers can apply `--burst` to the listed integrated AP and CP inputs and include both outputs together. In native-code replay with a roughly 70 ms clip and 100 ms between triggers, all three modeled startup delays produced 20 playback starts for 20 triggers. The first shot still incurs startup latency. Exposure-to-speaker timing on a camera remains unmeasured. [Build commands, compatible inputs and validation conditions](../../native/custom-sounds/burst/README.md)
+The current mainline fix upgrades this to a **hardware-safe two-phase async in-lease DMA retrigger + 450.79 ms AP silent tail** (confirmed on an ILCE-7M4 camera with every burst frame firing cleanly):
+- **CP**: hooks the native audio poll entry `0xa55a48` via a 24-byte `bad_sound`-gated trampoline `audio_poll_gate` (`0xba52e8`) into `sound_audio_poll_hook` (`0x01045b00`). On each same-kind burst shot it issues `0xbf` without releasing the Sysnd lease, waits for `0xf48a1c34 == 0 && 0xf48a1c1c == 0`, then restarts DMA in-lease via `0xa55d73`; a second shot arriving during cold-start property setup (`B(0xf57bac) == 1`) is deferred (`RW_DEFERRED`) instead of dropped.
+- **AP**: `pad_shutter` (`0x9048e00`) pads shutter-slot clips up to ~400 ms to `450.79 ms` (`11168 B`), keeping 3–10 fps bursts and longer custom WAV clips inside the active lease (re-import your shutter WAV after updating to apply the 450 ms tail).
+
+See [async burst shutter source and layout](../../native/custom-sounds/burst/async/README.md) (the legacy 2026-11-21 synchronous `--burst` recipe remains archived at [burst/README.md](../../native/custom-sounds/burst/README.md)).
 
 ## Source and firmware integration
 

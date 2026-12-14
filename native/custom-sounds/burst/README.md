@@ -1,5 +1,9 @@
 # 电子快门高速连拍 / Electronic shutter burst playback
 
+> **当前主线推荐实现（已实机验证）**：请优先参考 [硬件安全异步租约内 DMA 重触发方案 (`async/`)](async/README.md)（解决旧版同步 `dma_stop + dma_start` 在实机 `0xf48a1c34`/`0xf48a1c1c` 忙态下返回 `0x1003` 导致的连拍 2:1 吞音，并将 AP 静音尾扩展至 450.79 ms 覆盖 3–10 fps 连拍与较长快门 WAV）。本目录保留的历史同步配方仅用于复现 2026-11-21 独立输入对。
+>
+> **Current on-camera-verified implementation**: see [`async/README.md`](async/README.md) for the hardware-safe two-phase async in-lease DMA retrigger (`0xa55a48 -> audio_poll_gate -> sound_audio_poll_hook`) and 450.79 ms AP silent-tail padding. The files in this directory remain pinned to the earlier 2026-11-21 synchronous recipe.
+
 适用于 ILCE-7M4 已集成自定义声音的下列组件。命令从仓库根目录运行。先为本机的两个输入核对 SHA-256，准备 ARM GNU GCC 16.1.0 和 Zig 0.14.1。构建命令从 C 和汇编重建两个模块，核对每个分配段的地址、长度和内容摘要。随后两条命令各自校验完整组件、应用修改并核对完整输出。将两个输出一起用于同一套固件。回退时使用原来成对保存的输入组件。
 
 From the repository root, use ARM GNU GCC 16.1.0 and Zig 0.14.1 to rebuild and verify the native modules. Apply the recipe to both integrated components identified below. Integrate the resulting AP and CP together. To roll back, use the saved input pair.

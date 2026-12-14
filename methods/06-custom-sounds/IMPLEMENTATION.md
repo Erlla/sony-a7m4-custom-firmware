@@ -226,6 +226,23 @@ English: apply the AP/CP lifecycle layer after the base handoff. AP preparation 
 
 English: the allocator reuses identifiers only after the original ACK, free and queue-drain completion boundary. Timed-out read-only queries retain permanently excluded tokens, and late replies remain under the existing discard path. Pending and uncertain transactions retain their identity and are never resent. The AP-only change addresses both custom sounds entering a global pause when the private request counter reaches its boundary; it preserves the CP protocol and normal MF policy.
 
+## 11. 硬件安全异步连拍快门声重触发（主线 6.03+）
+
+旧版同步连拍重触发在 `restart_same_clip()` 中连续调用 `dma_stop(0)`（`0xa56c57`）与 `dma_start(0)`（`0xa55d73 -> 0xa56bb2`）。实机硬件执行 `0xbf` 停止命令期间会置起 `0xf48a1c34`（命令忙）并保持 `0xf48a1c1c`（运行中），导致紧邻的 `0xa56bb2` 返回错误 `2`（`0xa55d73` 返回 `0x1003`），被迫经 `retire_pair()` 退化至原生 Stop 与属性拆建（约 110–150 ms 静默），造成电子/机械连拍约 2:1 吞音。
+
+新实现改为两阶段异步租约内重触发并延长 AP 静音尾（源码见 [native/custom-sounds/burst/async/](../../native/custom-sounds/burst/async/README.md)）：
+
+| 侧 | 地址 / 范围 | 作用 |
+|---|---|---|
+| CP | `0x00A55A48` | 原生音频轮询跳转 `b.w audio_poll_gate`（原指令 `00f000b8`） |
+| CP | `0x00BA52E8..0x00BA5300` | 24B 常驻门控 `.pollgate`（检查 `0x1565f08 == 1`，`bad_sound` 时直接回退 `0x00A55A4C`） |
+| CP | `0x01045B00..0x01046000` | `.shutter_ext`（`sound_audio_poll_hook` / `begin_in_lease_rewind` / `issue_dma_start_in_lease` / `sound_handoff_tick`，位于 CP 扩展启动映射页尾部，与 `cp_ext .text 0x010457A0..0x01045B00` 隔离） |
+| CP | `0x0011EA10..0x0011F000` / `0x00BA51EC` | 声音页核心交接代码与重算后的声音页 CRC（`~crc32(0x11e000..0x120000)`） |
+| CP | `0x01564A84..0x01564FA8` | 既有声音 BSS 尾部新增 16B 异步重播状态（`RW_IDLE/RW_STOPPING/RW_DEFERRED/RW_POST_START`） |
+| AP | `0x09048E00..0x09049000` | `pad_shutter`（由 `0x08FB31F4` 调用，ASLR 安全）：将 slot 0 中 `<= 310` 块（约 400 ms）快门声零补尾至 `349` 块（`11168 B` / `450.79 ms @ 24 kHz`），slot 1 对焦声透传 |
+
+English: replaces synchronous `dma_stop(0) + dma_start(0)` with an async poll-driven in-lease DMA rewind hooked at `0x00A55A48 -> audio_poll_gate (0x00BA52E8) -> sound_audio_poll_hook (0x01045B00)` while preserving the `0x01565F08 == 1` `bad_sound` CRC gate (`0x00BA51EC`), plus extends AP `pad_shutter` (`0x09048E00`) to `450.79 ms` (`11168 B`) for shutter clips up to ~400 ms. Verified in hardware-busy Unicorn emulation and confirmed on an ILCE-7M4 camera.
+
 ## 配方复核方法与验证边界
 
 `a7m4/custom_sound.py` 对每个输入先做完整 SHA-256，再重建 COPY/ADD 操作，核对完整输出 SHA-256。所有文件预检通过才建立新输出目录。`tools/build_custom_sound_native.py` 则从公开源码构建六个 ELF，检查已定义符号、每个分配段地址/长度与源编译摘要；应用已列明 post-link 细补丁后再核对最终安装段摘要。
