@@ -66,11 +66,14 @@ When using a 3D-grid Custom Creative Look in 4K 60P video, `grid_bind.c` uncondi
 
 - **Fix**: Implemented in [`native/open-gate/og_cp_branch.c`](../../native/open-gate/og_cp_branch.c), [`og_cp_gates.S`](../../native/open-gate/og_cp_gates.S), and [`build_og_cp_avcam.py`](../../native/open-gate/build_og_cp_avcam.py). Two cold-boot-safe permanent-RX gates in `0x00BA33E0..0x00BA35F0` (strictly keeping `0x0011C000..0x0011E000` untouched because boot remaps it `RW, XN=1`) hook `0x3D20B0` (`0x6DB656`) and `0x3D20EC` (`0x6DB6EA`) with a 2-slot per-MMIO 64-bit hash cache at `0x00117120`: unchanged grids skip redundant SRAM lockouts, while any look/strength/mode change or ISP reset uploads immediately.
 
-## Picture Profile + Custom Creative Look Hang Fix
+## Picture Profile / Log Shooting Exclusion, Inhibit Caution & `MR → PP` Oversaturation Fix
 
-On earlier builds, selecting a Custom Creative Look while a Picture Profile was enabled left the UI stuck indefinitely on "Processing...".
+On earlier builds, selecting a Custom Creative Look while a Picture Profile was enabled left the UI stuck on "Processing...", and switching from `MR1` (Custom CL ON, PP OFF) to `M` (PP ON) could leave the Custom Creative Look color domain active and cause oversaturated video.
 
-- **Fix**: Unified main `appFw.so` hooks (`0x09006460` / `0x0903E118` / `0x0904ED00`, see [`native/open-gate/reference-layout.json`](../../native/open-gate/reference-layout.json)) cleanly terminate the busy state when Picture Profile overrides Creative Look and display localized UXC notice `0x0204E89A` (*"Picture Profile On: Look inactive"*, added via [`build_og_uxc.py`](../../native/open-gate/build_og_uxc.py)), while preserving all stock Creative Look hints when Picture Profile is Off (verified on-camera on `6.19 / 6.20`).
+- **Fixes & upgrades (`6.19–6.10`)**:
+  - **Menu placement & automatic gray-out (`6.04 / 6.07`)**: Moves `Custom Creative Look (MID 1589 / 0x635)` directly after stock `Creative Look (0x1F2)` in `Exposure/Color → Color/Tone`. Whenever Picture Profile or [Native Log Shooting (Method 16)](../16-native-3d-lut/README.en.md) is ON, Custom Creative Look is automatically grayed out and its `n6` domain is cleared (`ap_lut_sync_custcl_domain` / `port_lut_n6_effective_pp`), eliminating `MR1 → M (PP ON)` oversaturation.
+  - **Stock inhibit-reason popup (`6.08 / 6.09`)**: Sets `MID 1589` leaf `+0x68 = 0x3E89` and hooks `0x01C0EC78` (`port_custcl_disabled_caution`) to route clicks on grayed-out Custom Creative Look through stock Creative Look `vt[0](0x0690)`, displaying Sony's exact inhibit-reason dialog (verified on-camera on `6.09`).
+  - **Fallback hang guard retained (`6.19 / 6.20`)**: Retains `0x09006460` / `0x0903E118` / `0x0904ED00` and localized UXC notice `0x0204E89A` (*"Picture Profile On: Look inactive"*) while preserving all stock Creative Look hints when Picture Profile is Off.
 
 ## Variable Gamma Endpoints (AP + CP)
 

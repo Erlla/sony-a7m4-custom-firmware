@@ -41,9 +41,15 @@
 
 #define R356_FF_FLAG_ADDR  0x00116ae0u
 #define CP_SHOOT_MODE_ADDR (0x011cf8b8u + 0x11a4u) /* Snapshot B size_class: 3=4K, 5=HD */
+#define CP_LIVE_MODE_ADDR  (0x011cf8b8u + 0x19f4u) /* 0x00d3458c mode desc w0: bits[10:8] 0=Movie, 1=StillLV, 2/3=StillCap, 7=Standby/PB */
 #define CP_SHOOT_MOVIE     3u
 #define CP_SHOOT_HD        5u
 #define CP_NEW_BANK_ADDR   0x011d09e8u /* 0x011cf8b8 + 0x1130 (real NEW sensor bank in 0x42feb4 r6) */
+#define CP_ACTIVE_DRV_ADDR 0x011d0d28u /* [fp + 0x1470] = active/OLD sensor bank */
+#define CP_CLK_MODE_ADDR   0x0143f690u /* ClockControl current mode (0=sleep, 1=normal, 3=4K) */
+#define CP_CLK_CUR_ADDR    0x0143f694u /* ClockControl committed clock level */
+#define CP_CLK_FLAG_ADDR   0x014f7220u /* ClockControl active flag */
+#define CP_CLK_OWNER_ADDR  0x014f7222u /* ClockControl HW owner acquired flag (0x5e5cfa/0x5e5d38) */
 
 /* Legacy 4K/5.7K OG SGC shadows (NEVER written when R356 4KFF is active; kept clear of N1WO headers/tails) */
 #define OG_SGC_SHADOW_L     0x001141c0u /* 3000 B -> 0x114d78 (legacy OG only; clear of N1WO Slot0 hdr/tail) */
@@ -169,6 +175,21 @@ static inline uint32_t og_is_og_32(uint32_t m)
 __attribute__((noinline))
 static void og_lut_cache_clear(void);
 
+__attribute__((noinline))
+static uint32_t og_cp_is_still_or_pb(void)
+{
+    /* Sony 0x00d3458c w0 bits[10:8] (checked @ 0x448cae: and r0, #0x700):
+     * 0=all 28 Movie modes (and boot-zeroed RAM), 1=StillLV, 2/3=StillCap, 7=Standby/Sleep/PB. */
+    return ((rd32_addr(CP_LIVE_MODE_ADDR) & 0x700u) != 0u) ? 1u : 0u;
+}
+
+__attribute__((noinline))
+static uint32_t og_cp_active_is_legacy_drv(void)
+{
+    /* 0x0880 (PAL) and 0x08c0 (NTSC) differ solely in bit 6 (0x40) */
+    return ((rd32_addr(CP_ACTIVE_DRV_ADDR) & ~0x40u) == DRIVE_MODE_PAL) ? 1u : 0u;
+}
+
 /* Main 7.21 / 7.24: While exiting Legacy OG (mode 1=4K OG / 2=5.7K OG) directly via MR switch, keep live
  * 0x880/0x8c0 sensor hooks serving the outgoing Legacy OG mode and hold 4K High Clock (level 3) until
  * UpdateModeState (0xa229b2 + 0x9ffcde) switches the sensor bank away from 0x880/0x8c0.
@@ -186,8 +207,7 @@ static uint32_t og_cp_live_legacy_exit(void)
     uint32_t sc = rd32_addr(CP_SHOOT_MODE_ADDR);
     if (!og_is_legacy_og(live) || (sc != CP_SHOOT_MOVIE && sc != CP_SHOOT_HD))
         return OG_MODE_OFF;
-    uint32_t drv = rd32_addr(0x011d0d28u); /* [fp + 0x1470] = active/OLD sensor bank */
-    return (drv == DRIVE_MODE_NTSC || drv == DRIVE_MODE_PAL) ? live : OG_MODE_OFF;
+    return og_cp_active_is_legacy_drv() ? live : OG_MODE_OFF;
 }
 
 /* Base gate: OG/3.5K active and R356 FF NOT active. */
@@ -223,7 +243,7 @@ __attribute__((noinline))
 uint32_t og_cp_movie_mode(void)
 {
     uint32_t m = og_cp_base_mode();
-    if (m == OG_MODE_OFF)
+    if (m == OG_MODE_OFF || og_cp_is_still_or_pb())
         return OG_MODE_OFF;
     uint32_t sc = rd32_addr(CP_SHOOT_MODE_ADDR);
     if (sc != CP_SHOOT_MOVIE && !(m >= OG_MODE_35K_S_HD && sc == CP_SHOOT_HD))
@@ -627,6 +647,9 @@ uint32_t og_cp_handle_cmd4000(const uint8_t *req)
                 /* Defer legacy 0x880/0x8c0 retirement until 0x9ffcde commits the new sensor bank! */
                 st->flags = active;
                 og_drec_cache_clear_range(og_is_35k(req_mode) ? 2u : 0u, 3u);
+            } else if (req_mode == OG_MODE_OFF && og_is_legacy_og(st->flags & 3u)) {
+                /* Main 6.10: Preserve pending deferred legacy OG retirement across repeated SET_MODE(0)
+                 * before 0x9ffcde commits the new sensor bank so 24p_differs & 4K clock hold stay intact. */
             } else {
                 st->flags = req_flags & ~3u;
                 og_drec_cache_clear_range(0u, 3u);
@@ -684,6 +707,8 @@ static void og_copy32(uint32_t dst_addr, uint32_t src_addr, uint32_t words)
 uint32_t og_cp_select_sgc(uint32_t slot)
 {
     uint32_t stock_ptr = 0x00bf5ec8u + slot * SGC_BLOB_BYTES;
+    if (rd32_addr(R356_FF_FLAG_ADDR) != 0u)
+        return stock_ptr;
     uint32_t m = og_cp_legacy_live_mode();
     if (m == OG_MODE_OFF)
         return stock_ptr;
@@ -817,12 +842,13 @@ uint32_t og_cp_memid_sc3(uint32_t base_ptr)
 
 /* Size-class 3 rec/pin WH (0x431890 -> [sl+0x45c/0x45e]):
  * 3456x2304 (exact 3:2, 128-px aligned for yccomp=2 unit=32 tcalc_isp) for 3.5K OG (modes 3..4) in Movie mode,
- * else stock [r0 + 0x80] (3840x2160). */
+ * else return 0 so og_hot_memid chains cleanly to 0x00431890 (k60_profile_prep_wh_bridge -> 5.8K->HD 1920x1080 or stock [r0+0x80]). */
 uint32_t og_cp_recwh_sc3(uint32_t base_ptr)
 {
+    (void)base_ptr;
     if (og_is_35k_og(og_cp_movie_mode()))
         return 0x09000d80u; /* 3456 x 2304 (3:2, % 32 == 0 for yccomp=2!) */
-    return rd32_addr(base_ptr + 0x80u);
+    return 0u;
 }
 
 /* Size-class 3 output WH (0x4456b4, 4K all FPS): 3840x2560 (4K OG), 5760x3840 (5.7K OG), 3456x2304 (3.5K OG), else stock [r0 + 0x88]. */
@@ -1045,7 +1071,7 @@ void og_cp_drec_build(const cp_drive_q_t *q, uint32_t a1, uint32_t a2, uint32_t 
             if (a2 == 0x00c98b28u && og_state()->is_24p != 0u && og_is_35k(og_cp_movie_mode()))
                 a2_use = (uint32_t)(uintptr_t)og_5002_24p_b0_time;
             if (out_addr == OG_SHADOW_5002_24P && stock_rec_addr != 0u) {
-                sync_stock = (a2_use != a2);
+                sync_stock = 1u; /* Main 6.10: Always keep stock q->records[5] synced when redirected to 24p shadow */
                 shad_slot = 2u;
             }
         } else if (lm != OG_MODE_OFF && (dmode == DRIVE_MODE_NTSC || dmode == DRIVE_MODE_PAL)) {
@@ -1055,7 +1081,7 @@ void og_cp_drec_build(const cp_drive_q_t *q, uint32_t a1, uint32_t a2, uint32_t 
                 shad_slot = is_ntsc ? 0u : 1u;
             }
             og_copy32((uint32_t)(uintptr_t)&q_copy, (uint32_t)(uintptr_t)q, sizeof(cp_drive_q_t) >> 2);
-            static const struct { uint32_t old_v; const uint8_t *rows; uint8_t stride; uint8_t widx; } tbl_map[5] = {
+            static const struct __attribute__((packed)) { uint32_t old_v; const uint8_t *rows; uint8_t stride; uint8_t widx; } tbl_map[5] = {
                 { 0x00c983a8u, &og_s2_rows[0][0],  20u,  5u },
                 { 0x00d96394u, &og_s7_rows[0][0],  14u,  8u },
                 { 0x00d95aacu, &og_s5_rows[0][0],  38u, 13u },
@@ -1171,20 +1197,30 @@ void og_lut_grid_dedup_6db6ea(uint32_t r0_ctx, uint32_t r1_desc)
     }
 }
 
-/* Main 7.25: Dual-point 4K High Clock (level 3/4, 533.9 MHz) guard across BOTH 0x449274
+/* Main 7.25 / 6.05: Dual-point 4K High Clock (level 3/4, 533.9 MHz) guard across BOTH 0x449274
  * (SyncTask clock encode, is_ctl=0) AND 0x44e392 (sole ClockControl 0x42f000 caller, is_ctl=1).
- * Reads real ClockControl hardware globals (0x0143f688 = active clk, 0x014f7220 = active flag)
- * directly and preserves [fp+0x11a0]=3 (4K mode), [fp+0x1198]=cur_clk, and [fp+0x1196]=cur_flag
- * while Legacy 4K/5.7K OG (0x08c0/0x0880) is live or draining, preventing premature 3->0 downclock
- * regardless of which SyncTask branch wrote [fp+0x1198], while releasing cleanly after 0x9ffcde. */
+ * Main 6.05 fix for NTSC 4K OG 24p -> Photo 20% band & post-sleep 5.7K OG ClockControl 0xe9 livelock:
+ *   1) NEVER intercept in Still Photo / Still Capture / Playback (og_cp_is_still_or_pb()) or
+ *      sleep/standby (is_ctl && a0 == 0), so NTSC 0x08c0 -> 0x5020 drops 3->0 cleanly before 0x5020!
+ *   2) ONLY hold clock 3/4 while active/OLD sensor [0x011d0d28] is ACTUALLY 0x08c0/0x0880 AND
+ *      ClockControl genuinely owns mode 3 ([0x0143f690]==3 && [0x014f7222]!=0) — guaranteeing
+ *      post-sleep wake ALWAYS runs 0x5e5cfa(3) (2013) to re-acquire HW clock owner 3!
+ *   3) Also covers 4K OG -> 5.7K OG HD park (size_class=5 while st->mode==1 & drv==0x08c0/0x0880). */
 uint32_t og_cp_clk_dispatch(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t is_ctl)
 {
     uint32_t target_clk = is_ctl ? a1 : a0;
     uint32_t fp_base = is_ctl ? 0x011cf8b8u : a2;
-    if (og_is_legacy_og(og_cp_movie_mode()) || og_cp_live_legacy_exit() != OG_MODE_OFF) {
-        uint32_t cur_clk = rd32_addr(0x0143f694u);
+    const volatile uint32_t *clk_p = (const volatile uint32_t *)CP_CLK_MODE_ADDR;
+    const volatile uint8_t *flg_p = (const volatile uint8_t *)CP_CLK_FLAG_ADDR;
+    if (!og_cp_is_still_or_pb() &&
+        (!is_ctl || a0 != 0u) &&
+        rd32_addr(fp_base + 0x11a0u) != 0u &&
+        og_cp_active_is_legacy_drv() &&
+        clk_p[0] == 3u && flg_p[2] != 0u &&
+        (og_is_legacy_og(og_cp_base_mode()) || og_cp_live_legacy_exit() != OG_MODE_OFF)) {
+        uint32_t cur_clk = clk_p[1];
         if ((cur_clk == 3u || cur_clk == 4u) && target_clk < cur_clk) {
-            uint32_t cur_flag = *(const volatile uint8_t *)0x014f7220u;
+            uint32_t cur_flag = flg_p[0];
             *(volatile uint32_t *)(uintptr_t)(fp_base + 0x11a0u) = 3u;
             *(volatile uint32_t *)(uintptr_t)(fp_base + 0x1198u) = cur_clk;
             *(volatile uint8_t *)(uintptr_t)(fp_base + 0x1196u) = (uint8_t)cur_flag;

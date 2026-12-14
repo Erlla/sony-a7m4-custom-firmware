@@ -1,9 +1,9 @@
-/* GPL-3.0. Unified 21-row MID 34 adapter (13 stock + 2 FF S/HS + 2 OG 4K/5.7K + 4 0x5002 3.5K OG/HD). */
+/* GPL-3.0. Unified 23-row MID 34 adapter (13 stock + 2 FF S/HS + 2 OG 4K/5.7K + 4 3.5K OG/HD + 2 5.8K PAL 50p). */
 #ifndef OG_NATIVE_MENU_H
 #define OG_NATIVE_MENU_H
 #include "movie_format.h"
 
-#define OG_NATIVE_EXTRA_ROWS       6u
+#define OG_NATIVE_EXTRA_ROWS       8u
 #define OG_NATIVE_ALIAS_FF_S4K     5638u
 #define OG_NATIVE_ALIAS_FF_HS4K    5639u
 #define OG_NATIVE_ALIAS_4K         5641u
@@ -12,7 +12,6 @@
 #define OG_NATIVE_ALIAS_35K_S_OG   5644u
 #define OG_NATIVE_ALIAS_35K_S_HD   5645u
 #define OG_NATIVE_ALIAS_35K_HS_HD  5646u
-#define OG_NATIVE_ALIAS_LAST       OG_NATIVE_ALIAS_35K_HS_HD
 
 /* Main 6.06: XAVC S 4K 60p/50p Recording Setting (MID 48, PRM 0x53a) expanded native bitrate rows:
  *   5647 (0x160f): 140M 4:2:2 10bit (raw=14)
@@ -22,7 +21,14 @@
 #define OG_NATIVE_ALIAS_S4K60_140M     5647u
 #define OG_NATIVE_ALIAS_S4K60_50M_10B  5648u
 #define OG_NATIVE_ALIAS_S4K60_50M_8B   5649u
-#define OG_NATIVE_CACHE_MAX_ALIAS      OG_NATIVE_ALIAS_S4K60_50M_8B
+
+/* Main 6.21: 0x0882 5.8K oversampled PAL 50p rows inside MID 34 (aliases after MID 48 5647..5649):
+ *   5650 (0x1612): XAVC HS 5.8K->4K   (mode 7, carrier XAVC HS 4K, PAL 50p, tag 0xA9)
+ *   5651 (0x1613): XAVC S-I 5.8K->HD  (mode 8, carrier XAVC S-I HD, PAL 50p, tag 0xAA) */
+#define OG_NATIVE_ALIAS_58K_4K         5650u
+#define OG_NATIVE_ALIAS_58K_HD         5651u
+#define OG_NATIVE_ALIAS_LAST           OG_NATIVE_ALIAS_58K_HD
+#define OG_NATIVE_CACHE_MAX_ALIAS      OG_NATIVE_ALIAS_58K_HD
 
 #define OG_NATIVE_RAW_4K           0x80000001u
 #define OG_NATIVE_RAW_57K          0x80000002u
@@ -30,17 +36,44 @@
 #define OG_NATIVE_RAW_35K_S_OG     0x80000004u
 #define OG_NATIVE_RAW_35K_S_HD     0x80000005u
 #define OG_NATIVE_RAW_35K_HS_HD    0x80000006u
+#define OG_NATIVE_RAW_58K_4K       0x80000007u
+#define OG_NATIVE_RAW_58K_HD       0x80000008u
 
-#define OG_NATIVE_DISABLE_INDEX       0xfffeu
-#define OG_NATIVE_DISABLE_INDEX_HD    0xfffdu
-#define OG_NATIVE_DISABLE_INDEX_FF_S  0xfffcu
-#define OG_NATIVE_DISABLE_INDEX_FF_HS 0xfffbu
+#define OG_NATIVE_DISABLE_INDEX        0xfffeu
+#define OG_NATIVE_DISABLE_INDEX_HD     0xfffdu
+#define OG_NATIVE_DISABLE_INDEX_FF_S   0xfffcu
+#define OG_NATIVE_DISABLE_INDEX_FF_HS  0xfffbu
+#define OG_NATIVE_DISABLE_INDEX_58K_4K 0xfffau
+#define OG_NATIVE_DISABLE_INDEX_58K_HD 0xfff9u
+
+static inline og_mode og_alias_to_mode(uint32_t alias)
+{
+    if (alias >= OG_NATIVE_ALIAS_4K && alias <= OG_NATIVE_ALIAS_35K_HS_HD)
+        return (og_mode)(1u + (alias - OG_NATIVE_ALIAS_4K));
+    if (alias == OG_NATIVE_ALIAS_58K_4K)
+        return OG_58K_HS_4K;
+    if (alias == OG_NATIVE_ALIAS_58K_HD)
+        return OG_58K_SI_HD;
+    return OG_OFF;
+}
+
+static inline uint32_t og_mode_to_alias(og_mode mode)
+{
+    if (mode >= OG_4K_32 && mode <= OG_35K_HS_HD)
+        return OG_NATIVE_ALIAS_4K + ((uint32_t)mode - 1u);
+    if (mode == OG_58K_HS_4K)
+        return OG_NATIVE_ALIAS_58K_4K;
+    if (mode == OG_58K_SI_HD)
+        return OG_NATIVE_ALIAS_58K_HD;
+    return 0u;
+}
 
 /* Main 6.17/6.19: Dedicated Proxy-ON OpenGate inhibit-caution override (uses InhibitCautionMgr
  * 0x019225e4/0x019222d0 with fallback ID 0x395 + dedicated shared UXC 0x0204e89b, never touching stock 0x0200a480)
  * and localized Picture Profile ON prompt in Custom Creative Look (0x0204e89a). */
 #define OG_INHIBIT_CAUTION_FALLBACK   0x0395u
 #define OG_CAUTION_PROXY_ON_SID       0x0204e89bu
+#define OG_CAUTION_58K_NTSC_SID       0x0204e89eu
 #define OG_CAUTION_EMPTY_SID          0x0200a003u
 #define OG_LUT_PP_OFF_SID             0x0204e89au
 
@@ -62,6 +95,8 @@ int og_native_menu_disabled(void);
 int og_native_menu_disabled_hd(void);
 int og_native_menu_disabled_ff_s4k(void);
 int og_native_menu_disabled_ff_hs4k(void);
+int og_native_menu_disabled_58k_4k(void);
+int og_native_menu_disabled_58k_hd(void);
 og_native_predicate og_native_option_predicate(uint32_t);
 og_native_predicate og_native_option_vis_predicate(uint32_t);
 uint32_t port_option_disabled(void *, uint32_t);

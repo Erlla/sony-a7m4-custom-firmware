@@ -33,4 +33,5 @@ Tested on an ILCE-7M4 (`1/500 s` shutter) filming a **180 Hz four-track UFO moti
 ## Build & Validation Scope
 
 - Built via the shared unified source tree and CLI builders in [`native/open-gate/README.md`](../../native/open-gate/README.md) (`build_og_cp_avcam.py`, `build_og_mpr.py`, `build_og_uxc.py`, `build_hs_hd_icon_uxc.py`).
-- On-camera verified (`7.10–6.20` slim main): true `0x5002` H.264 & H.265 10-bit 4:2:2 recording with `og_cp_ddx.c` bad-pixel correction, native album playback with `XAVC HS HD` badge, zero-crop boot/recall, Photo-mode pre-selection, `MR1/2/3` persistence, APS-C/S35 & S&Q guards, the 180 Hz UFO captures above, and the `6.20` slim AP runtime.
+- On-camera verified (`7.10–6.09` slim main): true `0x5002` H.264 & H.265 10-bit 4:2:2 recording with `og_cp_ddx.c` bad-pixel correction, native album playback with `XAVC HS HD` badge, zero-crop boot/recall, Photo-mode pre-selection, `MR1/2/3` persistence, APS-C/S35 & S&Q guards, the 180 Hz UFO captures above, and the lean AP runtime.
+- Offline verified (`6.10`): bound `rewrite_hevc_slot` `*vq` rewrites strictly to matching `*comb` cases and fixed `build_hs_hd_icon_uxc.py` UXC count decoding (`h3 & 0x1FFF`).

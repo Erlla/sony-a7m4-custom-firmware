@@ -24,6 +24,7 @@ The maintainer-owned original portions of `native/bootstrap.c`, `native/lifecycl
 - RP2040 toolchain: arduino-pico has mixed core/library notices; Pico SDK is BSD-3-Clause with bundled notices. GCC/Binutils and Arduino CLI retain their own terms. The local historical UF2/payload have not been demonstrated reproducibly identical to a clean upstream checkout.
 
 - [QAQLeonard/a7c2-fl23-research](https://github.com/QAQLeonard/a7c2-fl23-research): A7C II research reference and historical0.1.0 recipe comparison. Its newly authored code is MIT. Native helper matches and their upstream attribution are recorded in the [historical helper notice](no-fastboot-install/software/HISTORICAL-LICENSE.md). Its Sony firmware, colour data and separately supplied profiles follow their respective rights.
+- [xcsilent/a7iv-video-extensions](https://github.com/xcsilent/a7iv-video-extensions): Upstream Apache-2.0 source ported and adapted into `native/open-gate/` (`src/ap/ap_lut_uipc.c`, `cp_ext_boot.S`, `vfx_mlut.c`, `vfx_mlut_hooks.S`, `hs58k_catalog.c/.h`, `hs58k_hooks.S`, `hs58k_splitee.c/.h`, `hs58k_pipeline.c`, `hs58k_pipeline_hooks.S`) for Native 17³ VFX MLUT 3D-LUT and `0x0882` 5.8K oversampled PAL 50p video modes, with unified-main adaptations and bug fixes retaining upstream attribution and Apache-2.0 notices.
 
 ## Python distributions
 

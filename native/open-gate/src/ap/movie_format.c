@@ -11,6 +11,8 @@ static const og_movie_profile profiles[OG_MODE_COUNT - 1u] = {
     { OG_35K_S_OG,  3456, 2304 },
     { OG_35K_S_HD,  1920, 1080 },
     { OG_35K_HS_HD, 1920, 1080 },
+    { OG_58K_HS_4K, 3840, 2160 },
+    { OG_58K_SI_HD, 1920, 1080 },
 };
 
 const og_movie_profile *og_movie_profile_for(og_mode mode)
@@ -40,19 +42,25 @@ static int matches_tv_carrier(const og_native_values *native, const og_movie_con
         return config->format == native->xavc_s_4k && og_fps_matches_tv(config->frame_rate, ntsc);
     if (og_mode_is_35k_hd(config->mode))
         return config->format == 8u && og_fps_matches_tv(config->frame_rate, ntsc);
+    if (config->mode == OG_58K_HS_4K)
+        return !ntsc && config->format == 6u && config->frame_rate == 1u;
+    if (config->mode == OG_58K_SI_HD)
+        return !ntsc && config->format == 10u && config->frame_rate == 1u;
     return 0;
 }
 
 static int readout_ok_for(og_mode mode, og_readout readout, int allow_forced)
 {
     if (readout == OG_READOUT_FULL) return 1;
-    if ((allow_forced || og_mode_is_35k(mode)) && readout == OG_READOUT_FORCED_CROP) return 1;
+    if ((allow_forced || og_mode_is_35k(mode) || og_mode_is_58k(mode)) &&
+        readout == OG_READOUT_FORCED_CROP)
+        return 1;
     return 0;
 }
 
 static int proxy_ok_for(og_mode mode, int proxy)
 {
-    if (og_mode_is_35k_hd(mode)) return 1;
+    if (og_mode_is_35k_hd(mode) || og_mode_is_58k(mode)) return 1;
     return !proxy;
 }
 
@@ -108,6 +116,12 @@ og_switch_result og_movie_target_for(const og_native_values *native, og_mode mod
         uint32_t qual = (ordinary && og_valid_legacy_og_quality(ordinary->quality, ntsc))
                             ? ordinary->quality : def_qual;
         *out = (og_movie_config){ mode, native->xavc_s_4k, fps, qual, profile->width, profile->height };
+        return OG_SWITCH_OK;
+    }
+    if (og_mode_is_58k(mode)) {
+        if (ntsc) return OG_SWITCH_UNSUPPORTED;
+        uint32_t fmt = (mode == OG_58K_HS_4K) ? 6u : 10u;
+        *out = (og_movie_config){ mode, fmt, 1u, 0u, profile->width, profile->height };
         return OG_SWITCH_OK;
     }
     uint32_t fmt = og_mode_is_35k_hd(mode) ? 8u : native->xavc_s_4k;

@@ -1,7 +1,7 @@
 {
   "schema": 2,
   "feature": "uncropped-full-frame-4k60-50p",
-  "target": "Sony ILCE-7M4 (A7 IV) 6.02-derived layout (R333-R359 + Unified Main 6.03-6.20: 140M/50M AVC, Native CP SRC2 Proxy, Slow-Shutter Fix, DDX, Lineage Reclaim)",
+  "target": "Sony ILCE-7M4 (A7 IV) 6.02-derived layout (R333-R359 + Unified Main 6.03-6.10: 140M/50M AVC, Native CP SRC2 Proxy, Slow-Shutter < 1/25s CP Guard & DMM Fix, DDX, Lineage Reclaim)",
   "menu_uxc": {
     "banks": 34,
     "pattern": "share/app/string_*_f.uxc",
@@ -91,6 +91,8 @@
       "imyco1_margin_gate": "0xa20582",
       "sgc_5002_selector": "0x255a74",
       "stage0_recstop_skip": "0x43967e",
+      "r320_failed_slowshutter_guard_hook": "0x10e66c",
+      "r324_completed_failure_guard_stub": "0x10ff40",
       "active_eis_upm_sites": ["0xa25020", "0x457e56"]
     },
     "crc_patches": [

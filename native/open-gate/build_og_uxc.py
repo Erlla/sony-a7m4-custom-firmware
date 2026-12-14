@@ -1,4 +1,4 @@
-"""Extend 34 common string_*.uxc language banks with OpenGate, 3.5K OG/HD & UI caution strings (0x0204E890..0x0204E89B).
+"""Extend 34 common string_*.uxc language banks with OpenGate, 3.5K/5.8K & UI caution strings (0x0204E890..0x0204E89E).
 
 Works on locally supplied common UXC banks (both Sony indexed uxc\\x07 banks and legacy synthetic
 UXC\\0 banks that already contain the 50 LUT UI language entries ending at 0x0204E88F, i.e. 2192
@@ -26,6 +26,9 @@ TRANSLATIONS = [
     ("XAVC HS 3.5K HD", "XAVC HS 3.5K HD", "XAVC HS 3.5K HD"),
     ("已开启图片配置文件，自定义创意外观不会生效", "已開啟相片設定檔，自訂風格外觀不會生效", "Picture Profile On: Look inactive"),
     ("代理录制开启后无法使用片门全开功能", "代理錄製開啟後無法使用片門全開功能", "Cannot use Open Gate when\nProxy Recording is On."),
+    ("XAVC HS 5.8K->4K", "XAVC HS 5.8K->4K", "XAVC HS 5.8K->4K"),
+    ("XAVC S-I 5.8K->HD", "XAVC S-I 5.8K->HD", "XAVC S-I 5.8K->HD"),
+    ("当前为NTSC制式，请切换至PAL制式以使用5.8K超采功能", "當前為NTSC制式，請切換至PAL制式以使用5.8K超採功能", "5.8K oversampling requires PAL.\nSwitch NTSC/PAL Selector to PAL."),
 ]
 EXPECTED_START_RID = 0x0204E890
 
@@ -112,6 +115,9 @@ def extend_shared_uxc(raw: bytes, filename: str, *, allow_any_start: bool = Fals
         9: "XAVC HS 3.5K HD",
         10: TRANSLATIONS[10][lang],
         11: TRANSLATIONS[11][lang],
+        12: "XAVC HS 5.8K->4K",
+        13: "XAVC S-I 5.8K->HD",
+        14: TRANSLATIONS[14][lang],
     }
     for off, label in expected_tail.items():
         if after.get(rid + off) != label:
@@ -121,7 +127,7 @@ def extend_shared_uxc(raw: bytes, filename: str, *, allow_any_start: bool = Fals
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Append OpenGate, 3.5K OG/HD & UI caution strings (0x0204E890..0x0204E89B) to 34 common UXC banks."
+        description="Append OpenGate, 3.5K/5.8K & UI caution strings (0x0204E890..0x0204E89E) to 34 common UXC banks."
     )
     parser.add_argument("--input-dir", required=True, type=Path, help="Directory with common string_<lang>.uxc banks")
     parser.add_argument("--output-dir", required=True, type=Path, help="Output directory")

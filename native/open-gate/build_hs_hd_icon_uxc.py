@@ -139,7 +139,7 @@ def ldec_encode(raw: bytes) -> bytes:
 
 def patch_image_uxc_hs_hd(raw: bytes, filename: str = "image_01_23_IPSX.uxc") -> tuple[bytes, dict]:
     """Patch unused 0x020024DC (XAVC HS 8K) in-place with a stitched 'XAVC HS HD' 96x32 RGBA4444 icon."""
-    count = struct.unpack_from("<I", raw, 12)[0] // 0x1001
+    count = struct.unpack_from("<I", raw, 12)[0] & 0x1FFF
     base = (16 + 2 * count + 3) & ~3
 
     def read_entry(idx: int):

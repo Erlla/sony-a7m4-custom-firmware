@@ -255,16 +255,16 @@ og_hot_base:
     .global og_hot_cmd4000_main
     .thumb_func
 og_hot_cmd4000_main:
-    push    {r0, r1, r2, r3, lr}
+    push    {r0, r1, r2, r3, ip, lr}
     bl      og_cp_is_ogcp_req
     cbz     r0, .Lcmd4000_main_stock
     ldr     r0, [sp, #0]
     bl      og_cp_handle_cmd4000
 .Lret_pop16:
     add     sp, sp, #16
-    pop     {pc}
+    pop     {ip, pc}
 .Lcmd4000_main_stock:
-    pop     {r0, r1, r2, r3, lr}
+    pop     {r0, r1, r2, r3, ip, lr}
     push    {r4, r5, r6, r7, lr}
     add     r7, sp, #0xc
     b.w     cp_ret_3042ec
@@ -273,13 +273,13 @@ og_hot_cmd4000_main:
     .global og_hot_cmd4000_pre
     .thumb_func
 og_hot_cmd4000_pre:
-    push    {r0, r1, r2, r3, lr}
+    push    {r0, r1, r2, r3, ip, lr}
     bl      og_cp_is_ogcp_req
     cbz     r0, .Lcmd4000_pre_stock
     movs    r0, #0
     b       .Lret_pop16
 .Lcmd4000_pre_stock:
-    pop     {r0, r1, r2, r3, lr}
+    pop     {r0, r1, r2, r3, ip, lr}
     push    {r4, r5, r6, r7, lr}
     add     r7, sp, #0xc
     b.w     cp_ret_30c418
@@ -344,21 +344,21 @@ og_hot_s0_b:
     .global og_hot_s4_a
     .thumb_func
 og_hot_s4_a:
-    push    {r0, r1, r3, ip, lr}
+    push    {r0, r1, r3, r4, ip, lr}
     mov     r0, r2
     bl      og_cp_select_s4
     mov     r2, r0
-    pop     {r0, r1, r3, ip, lr}
+    pop     {r0, r1, r3, r4, ip, lr}
     b.w     cp_ret_86fc0e
 
 /* ---- 4b. S4 table site B (0x87154e) ---- */
     .global og_hot_s4_b
     .thumb_func
 og_hot_s4_b:
-    push    {r1, r2, r3, ip, lr}
+    push    {r1, r2, r3, r4, ip, lr}
     ldr     r0, [r0, #0x18]
     bl      og_cp_select_s4
-    pop     {r1, r2, r3, ip, lr}
+    pop     {r1, r2, r3, r4, ip, lr}
     add.w   r1, r1, r1, lsl #1
     b.w     cp_ret_871554
 
@@ -423,33 +423,33 @@ og_hot_vdf_fit:
     .global og_hot_af0
     .thumb_func
 og_hot_af0:
-    push    {r0, r1, r3, ip, lr}
+    push    {r0, r1, r3, r4, ip, lr}
     movs    r0, #0
     bl      og_cp_select_lcdfill
     mov     r2, r0
-    pop     {r0, r1, r3, ip, lr}
+    pop     {r0, r1, r3, r4, ip, lr}
     add.w   r0, r0, r0, lsl #2
     b.w     cp_ret_128564
 
     .global og_hot_af1
     .thumb_func
 og_hot_af1:
-    push    {r0, r1, r3, ip, lr}
+    push    {r0, r1, r3, r4, ip, lr}
     movs    r0, #1
     bl      og_cp_select_lcdfill
     mov     r2, r0
-    pop     {r0, r1, r3, ip, lr}
+    pop     {r0, r1, r3, r4, ip, lr}
     orr.w   r1, r1, r1, lsl #2
     b.w     cp_ret_128e34
 
     .global og_hot_af2
     .thumb_func
 og_hot_af2:
-    push    {r0, r1, r3, ip, lr}
+    push    {r0, r1, r3, r4, ip, lr}
     movs    r0, #2
     bl      og_cp_select_lcdfill
     mov     r2, r0
-    pop     {r0, r1, r3, ip, lr}
+    pop     {r0, r1, r3, r4, ip, lr}
     add.w   r1, r5, r5, lsl #2
     b.w     cp_ret_129956
 
@@ -457,11 +457,11 @@ og_hot_af2:
     .global og_hot_split
     .thumb_func
 og_hot_split:
-    push    {r0, r1, r3, ip, lr}
+    push    {r0, r1, r3, r4, ip, lr}
     mov     r0, r5
     bl      og_cp_split_override
     mov     r2, r0
-    pop     {r0, r1, r3, ip, lr}
+    pop     {r0, r1, r3, r4, ip, lr}
     b.w     cp_ret_430dac
 
 /* ---- 9. Size class 3 memid (0x431888) + rec/pin WH (0x431890 -> [sl+0x45c/0x45e]) ---- */
@@ -474,6 +474,11 @@ og_hot_memid:
     str.w   r4, [sl, #0x178]
     ldr     r0, [sp, #0]
     bl      og_cp_recwh_sc3
+    cbnz    r0, 1f
+    mov     r1, r4
+    pop     {r0, r2, r3, r4, ip, lr}
+    b.w     cp_ret_431890
+1:
     mov     r1, r4
     add     sp, sp, #4
     pop     {r2, r3, r4, ip, lr}
@@ -483,9 +488,9 @@ og_hot_memid:
     .global og_hot_outwh
     .thumb_func
 og_hot_outwh:
-    push    {r1, r2, r3, ip, lr}
+    push    {r1, r2, r3, r4, ip, lr}
     bl      og_cp_outwh_sc3
-    pop     {r1, r2, r3, ip, lr}
+    pop     {r1, r2, r3, r4, ip, lr}
     b.w     cp_ret_4456b8
 
 /* ---- 10b. R356 0x44b8e0 hot slot wrapper (0x446d7c):
@@ -653,30 +658,30 @@ og_hot_lut_dedup:
     .global og_hot_aspect_55a4
     .thumb_func
 og_hot_aspect_55a4:
-    push    {r1, r2, r3, ip, lr}
+    push    {r1, r2, r3, r4, ip, lr}
     mov     r0, r6
     bl      og_cp_aspect_35k_og
-    pop     {r1, r2, r3, ip, lr}
+    pop     {r1, r2, r3, r4, ip, lr}
     cmp     r0, #7
     b.w     cp_ret_4458f6
 
     .global og_hot_aspect_a38a
     .thumb_func
 og_hot_aspect_a38a:
-    push    {r0, r1, r2, ip, lr}
+    push    {r0, r1, r2, r4, ip, lr}
     mov     r0, sl
     bl      og_cp_aspect_35k_og
     mov     r3, r0
-    pop     {r0, r1, r2, ip, lr}
+    pop     {r0, r1, r2, r4, ip, lr}
     b.w     cp_ret_445dea
 
     .global og_hot_aspect_a38b
     .thumb_func
 og_hot_aspect_a38b:
-    push    {r1, r2, r3, ip, lr}
+    push    {r1, r2, r3, r4, ip, lr}
     mov     r0, sl
     bl      og_cp_aspect_35k_og
-    pop     {r1, r2, r3, ip, lr}
+    pop     {r1, r2, r3, r4, ip, lr}
     b.w     cp_ret_445e76
 
 /* ---- 19. Main 7.15: 24p<->30p/60p compat break (0xa1e49a, 0xa1e51e) & NEW->OLD commit (0x9ffcde) ---- */

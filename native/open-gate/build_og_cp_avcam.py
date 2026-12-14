@@ -1,4 +1,4 @@
-"""Build pure firmware-branch OpenGate + 3.5K OG/HD DmmCfg.bin, av-cam.bin and cpapp-b.bin.
+"""Build pure firmware-branch OpenGate + 3.5K/5.8K + Native 17^3 VFX MLUT 3D-LUT DmmCfg.bin, av-cam.bin and cpapp-b.bin.
 
 All inputs are supplied explicitly via CLI from your own local firmware backup;
 no Sony firmware binaries are bundled in this repository.
@@ -61,6 +61,13 @@ def arm64_branch(pc: int, target: int, link: bool = False) -> bytes:
     return struct.pack("<I", op | ((delta // 4) & 0x03FFFFFF))
 
 
+def arm_branch(pc: int, target: int, link: bool = True) -> bytes:
+    disp = target - (pc + 8)
+    assert disp % 4 == 0 and -(1 << 25) <= disp < (1 << 25), (hex(pc), hex(target))
+    imm24 = (disp >> 2) & 0x00FFFFFF
+    return struct.pack("<I", (0xEB000000 if link else 0xEA000000) | imm24)
+
+
 def thumb_branch(pc: int, target: int, link: bool = False) -> bytes:
     delta = (target & ~1) - (pc + 4)
     assert delta % 2 == 0 and -(1 << 24) <= delta < (1 << 24), (hex(pc), hex(target), hex(delta))
@@ -86,32 +93,117 @@ def emit_asm_bytes(lines: list[str], sym: str, data: bytes, align: int = 4):
 
 
 def build_dmmcfg(input_dmm: Path, output_dmm: Path) -> dict:
-    """Apply dmmwb4688_v1 (if stock) + 2 static row-241 words (0xa18c=0x43f, 0xa194=0x5f2)."""
+    """Apply dmmwb4688_v1 (if stock) + dedicated Pool 0xaa (8 x 28.875 MB on parent 0x712) for 5.7K OG 0x43f."""
     raw = input_dmm.read_bytes()
     assert len(raw) == 42976, f"Unexpected DmmCfg.bin size: {len(raw)}"
-    out = bytearray(raw)
+    work = bytearray(raw)
 
     dmm_design = read_json(DESIGNS / "dmmwb4688_v1.json")
-    for p in dmm_design["patches"]:
-        off = int(p["file_off"], 16)
+    for p in dmm_design["sites"]:
+        off = int(p["file_offset_of_the_same_field"], 16)
         old_b = bytes.fromhex(p["old"])
         new_b = bytes.fromhex(p["new"])
-        cur = bytes(out[off:off + len(old_b)])
+        cur = bytes(work[off:off + len(old_b)])
         if cur == old_b:
-            out[off:off + len(new_b)] = new_b
+            work[off:off + len(new_b)] = new_b
         elif cur != new_b:
             raise ValueError(f"DmmCfg.bin mismatch at {hex(off)}: {cur.hex()}")
 
-    assert struct.unpack_from("<I", out, 0xA18C)[0] == 0x00000446
-    assert struct.unpack_from("<I", out, 0xA194)[0] == 0x00000587
-    assert struct.unpack_from("<I", out, 0xA33C)[0] == 0x00000498
-    assert struct.unpack_from("<I", out, 0xA344)[0] == 0x000005F2
-    struct.pack_into("<I", out, 0xA18C, 0x0000043F)
-    struct.pack_into("<I", out, 0xA194, 0x000005F2)
+    assert struct.unpack_from("<I", work, 0xA18C)[0] == 0x00000446
+    assert struct.unpack_from("<I", work, 0xA194)[0] == 0x00000587
+    assert struct.unpack_from("<I", work, 0xA33C)[0] == 0x00000498
+    assert struct.unpack_from("<I", work, 0xA344)[0] == 0x000005F2
+
+    pos = 0x190
+    all_pool_keys: set[int] = set()
+    pool_count = 0
+    while True:
+        _, _, parent, _ = struct.unpack_from("<4I", work, pos)
+        if parent == 0xFFFFFFFF:
+            end_pools_off = pos
+            break
+        pool_count += 1
+        cur = pos + 80
+        while True:
+            _, _, ek, _, _ = struct.unpack_from("<5I", work, cur)
+            cur += 20
+            if ek == 0xFFFFFFFF:
+                break
+            all_pool_keys.add(ek)
+        pos = cur
+    assert end_pools_off == 0x922C and pool_count == 169
+    assert 0x8FF not in all_pool_keys
+
+    # Dedicated Pool 0xaa (pid=170, parent=0x712=231.00 MB DDR Ch0, mb=ALL 1, key=0x8ff):
+    # 8 x 0x01ce0000 (28.875 MB, sum = 231.00 MB) prevents 5.7K OG S-Log3 / 3D LUT 0xffff8026 DMM starvation.
+    pool_aa = bytearray()
+    pool_aa += struct.pack("<4I", 0, 0, 0x712, 0xAA)
+    pool_aa += bytes([1] * 64)
+    for _ in range(8):
+        pool_aa += struct.pack("<5I", 0, 7, 0x8FF, 0x01CE0000, 0x10F)
+    pool_aa += struct.pack("<5I", 0, 4, 0xFFFFFFFF, 0xFFFFFFFF, 0x10F)
+    assert len(pool_aa) == 260
+
+    cur = 0x927C
+    units: list[tuple[int, int, list[int]]] = []
+    while True:
+        m, pad = struct.unpack_from("<2I", work, cur)
+        cur += 8
+        if m == 0xFFFFFFFF:
+            ver_off = cur
+            break
+        ks: list[int] = []
+        while True:
+            k = struct.unpack_from("<I", work, cur)[0]
+            cur += 4
+            if k == 0xFFFFFFFF:
+                break
+            ks.append(k)
+        units.append((m, pad, ks))
+    assert len(units) == 339 and ver_off == 0xA7B4
+    ver_info = bytes(work[ver_off:ver_off + 0x2C])
+    assert len(ver_info) == 0x2C and ver_info.startswith(b"for ilc8")
+
+    dead_indices = [
+        i for i, (m, _, ks) in enumerate(units)
+        if len(ks) == 1 and ks[0] not in all_pool_keys and m != 0x446
+    ]
+    assert len(dead_indices) >= 17
+    drop_set = set(dead_indices[:17])
+
+    new_units = bytearray()
+    remapped_43f = False
+    for i, (m, pad, ks) in enumerate(units):
+        if i in drop_set:
+            continue
+        if m == 0x446:
+            m = 0x43F
+            ks = [0x8FF]
+            remapped_43f = True
+        new_units += struct.pack("<2I", m, pad)
+        for k in ks:
+            new_units += struct.pack("<I", k)
+        new_units += struct.pack("<I", 0xFFFFFFFF)
+    assert remapped_43f
+    new_units += struct.pack("<2I", 0xFFFFFFFF, 0)
+
+    out = bytearray()
+    out += work[:end_pools_off]
+    out += pool_aa
+    out += work[end_pools_off:0x927C]
+    out += new_units
+    out += ver_info
+    out += bytes(12)
+    assert len(out) == 42976, f"Unexpected rebuilt DmmCfg.bin size: {len(out)}"
 
     output_dmm.parent.mkdir(parents=True, exist_ok=True)
     output_dmm.write_bytes(out)
-    return {"input_sha256": sha_bytes(raw), "output_sha256": sha_bytes(bytes(out)), "bytes": len(out)}
+    return {
+        "input_sha256": sha_bytes(raw),
+        "output_sha256": sha_bytes(bytes(out)),
+        "bytes": len(out),
+        "pool_0xaa": {"pid": 0xAA, "parent": "0x712", "key": "0x8ff", "count": 8, "unit_bytes": 0x01CE0000},
+    }
 
 
 def build_avcam(input_av: Path, output_av: Path, zig: str, *, include_ff_proxy_hooks: bool = True) -> dict:
@@ -341,7 +433,13 @@ def build_avcam(input_av: Path, output_av: Path, zig: str, *, include_ff_proxy_h
     }
 
 
-def build_cp(input_cp: Path, output_cp: Path, zig: str, include_gamma_endpoints: bool = True) -> dict:
+def build_cp(
+    input_cp: Path,
+    output_cp: Path,
+    zig: str,
+    include_gamma_endpoints: bool = True,
+    include_cp_ext: bool = True,
+) -> dict:
     raw = input_cp.read_bytes()
     assert not any(raw[CP_RX_LO - CP_BASE:CP_RX_HI - CP_BASE]), "CP RX cave 0x10a000..0x10d000 not zero"
     assert not any(raw[CP_GATE_LO - CP_BASE:CP_GATE_HI - CP_BASE]), "CP gate cave 0xba33e0..0xba35f0 not zero"
@@ -475,7 +573,7 @@ def build_cp(input_cp: Path, output_cp: Path, zig: str, include_gamma_endpoints:
             "cp_ret_1e4da4": 0x001E4DA5, "cp_ret_5b08b6": 0x005B08B7,
             "cp_ret_128564": 0x00128565, "cp_ret_128e34": 0x00128E35,
             "cp_ret_129956": 0x00129957, "cp_ret_430dac": 0x00430DAD,
-            "cp_ret_43188c": 0x0043188D, "cp_ret_4319f2": 0x004319F3,
+            "cp_ret_43188c": 0x0043188D, "cp_ret_431890": 0x00431891, "cp_ret_4319f2": 0x004319F3,
             "cp_ret_4456b8": 0x004456B9, "cp_fn_110180": 0x00110181,
             "cp_fn_446d7c": 0x00446D7D, "cp_fn_113b48": 0x00113B49,
             "cp_fn_464ce8": 0x00464CE9, "cp_fn_44b8d8": 0x0044B8D9,
@@ -535,8 +633,8 @@ def build_cp(input_cp: Path, output_cp: Path, zig: str, include_gamma_endpoints:
         ]
         cp_elf = work / "og_cp.elf"
         run_cmd([
-            zig, "cc", "-target", "thumb-freestanding-eabihf", "-mcpu=cortex_a9",
-            "-mthumb", "-Oz", "-g", "-ffreestanding", "-fno-builtin", "-fno-stack-protector",
+            zig, "cc", "-target", "thumb-freestanding-eabi", "-mcpu=cortex_a9-neon-vfp3",
+            "-mfloat-abi=soft", "-mthumb", "-Oz", "-g", "-ffreestanding", "-fno-builtin", "-fno-stack-protector",
             "-nostdlib", "-Wall", "-Wextra", "-Werror",
             "-Wl,--build-id=none,-e,og_hot_cmd4000_main",
             *(f"-Wl,-u,{s}" for s in gate_syms),
@@ -557,6 +655,138 @@ def build_cp(input_cp: Path, output_cp: Path, zig: str, include_gamma_endpoints:
         run_cmd([zig, "cc", "-target", "thumb-freestanding-eabihf", "-mcpu=cortex_a9", "-mthumb", "-c", str(boot_ins_S), "-o", str(boot_ins_o)])
         b_code = ELFFile(io.BytesIO(boot_ins_o.read_bytes())).get_section_by_name(".text").data()
         mov_r1_6000, mov_r2_6000 = b_code[:4], b_code[4:8]
+
+        # 4K FF slow-shutter (< 1/25s) guard in .r324 RX tail (0x10ff40..0x10ff68)
+        GUARD_VA = 0x0010FF40
+        r324_guard_S = work / "r324_completed_failure_guard.S"
+        r324_guard_S.write_text(
+            ".syntax unified\n.thumb\n.cpu cortex-a9\n"
+            '.section .r324_guard,"ax",%progbits\n.balign 4\n'
+            ".global og_cp_r324_completed_failure_guard\n.thumb_func\n"
+            "og_cp_r324_completed_failure_guard:\n"
+            "    movw    r1, #0xf724\n    movt    r1, #0x0143\n"
+            "    subs    r1, r0, r1\n    blo     .Lskip\n"
+            "    movw    r2, #0x0860\n    movt    r2, #0x0001\n"
+            "    cmp     r1, r2\n    bhs     .Lskip\n"
+            "    movw    r1, #0x11f6\n    ldrb.w  r1, [r0, r1]\n"
+            "    cbz     r1, .Lskip\n    b.w     r324_completed_failure\n"
+            ".Lskip:\n    bx      lr\n",
+            encoding="ascii",
+        )
+        r324_guard_ld = work / "r324_completed_failure_guard.ld"
+        r324_guard_ld.write_text(
+            "r324_completed_failure = 0x0010fc51;\nSECTIONS {\n"
+            f"  .r324_guard {GUARD_VA:#x} : {{ KEEP(*(.r324_guard)) }}\n"
+            '  ASSERT(. <= 0x00110000, "r324_guard overflow")\n'
+            "  /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.note*) *(.comment*) }\n}\n",
+            encoding="ascii",
+        )
+        r324_guard_elf = work / "r324_completed_failure_guard.elf"
+        run_cmd([
+            zig, "cc", "-target", "thumb-freestanding-eabi", "-mcpu=cortex_a9-neon-vfp3", "-mfloat-abi=soft", "-mthumb",
+            "-ffreestanding", "-nostdlib", "-Wl,--build-id=none,-e,og_cp_r324_completed_failure_guard",
+            "-Wl,-T," + str(r324_guard_ld), str(r324_guard_S), "-o", str(r324_guard_elf),
+        ])
+        guard_code = ELFFile(io.BytesIO(r324_guard_elf.read_bytes())).get_section_by_name(".r324_guard").data()
+        assert len(guard_code) <= 0x40 and len(guard_code) % 2 == 0
+
+        # Optional Unified CP Extension: Native 17^3 VFX MLUT 3D-LUT + 5.8K PAL 50p (0x0882)
+        EXT_HELPER_VA = 0x01045670
+        EXT_TEXT_VA = 0x010457A0
+        EXT_TEXT_HI = 0x01046000
+        EXT_PAYLOAD = 0x01048000
+        EXT_STREAM_VA = 0x02AF8000
+        EXT_STREAM_SZ = 0x00008000
+        EXT_BSS_VA = 0x01566000
+        ext_bundle: dict | None = None
+        if include_cp_ext:
+            ext_boot_ld = work / "cp_ext_boot.ld"
+            ext_boot_ld.write_text(
+                f"SECTIONS {{\n  .boot_entry 0x001086d4 : {{ *(.boot_entry) }}\n"
+                f"  .boot_helper {EXT_HELPER_VA:#x} : {{ *(.boot_helper) }}\n"
+                f'  ASSERT(. <= {EXT_TEXT_VA:#x}, "cp_ext_boot_helper overflow")\n'
+                f"  /DISCARD/ : {{ *(.ARM.attributes) *(.note*) *(.comment*) }}\n}}\n",
+                encoding="ascii",
+            )
+            ext_boot_elf_path = work / "cp_ext_boot.elf"
+            run_cmd([
+                zig, "cc", "-target", "arm-freestanding-eabi", "-mcpu=cortex_a9-neon-vfp3", "-marm",
+                "-nostdlib", "-Wl,--build-id=none", "-Wl,-T," + str(ext_boot_ld),
+                str(HERE / "cp_ext_boot.S"), "-o", str(ext_boot_elf_path),
+            ])
+            eb_elf = ELFFile(io.BytesIO(ext_boot_elf_path.read_bytes()))
+            eb_syms = {s.name: int(s["st_value"]) for s in eb_elf.get_section_by_name(".symtab").iter_symbols() if s.name}
+            eb_entry = eb_elf.get_section_by_name(".boot_entry").data()
+            eb_helper = eb_elf.get_section_by_name(".boot_helper").data()
+            post_mmu_va = eb_syms["cp_ext_post_mmu_init"]
+            assert len(eb_entry) == 16 and EXT_HELPER_VA + len(eb_helper) <= EXT_TEXT_VA and (post_mmu_va & 3) == 0
+
+            ext_roots = [
+                "k60_mlut_boot_bridge", "k60_mlut_pre_bridge", "k60_mlut_lookname_bridge",
+                "k60_mlut_ei_gain_bridge", "k60_mlut_user_lut_bridge", "k60_mlut_off_bridge",
+                "k60_mlut_frame_bridge", "k60_mlut_preserve_bridge", "k60_mlut_preserve_e8e_bridge",
+                "k60_mlut_uipc_bridge",
+                "k58_slvsec_policy_bridge", "k58_arfocus_window_bridge", "k58_upm_mode_bridge",
+                "k58_upm_check_bridge", "k58_zpd_range_bridge", "k58_zaf_table_bridge",
+                "k58_defaults_bridge", "k58_main_descriptor_bridge", "k58_log_index_bridge",
+                "k58_stage_bytes", "k58_tune",
+                "k60_stream_query", "k60_stream_select_bridge", "k60_rc_prepare_call_bridge",
+                "k60_preflight_channel_bridge", "k60_terminal_active_call_bridge",
+                "k60_sink_local_bridge", "k60_sink_global_bridge", "k60_sink_extra_bridge",
+                "k60_full_format_begin_bridge", "k60_full_format_end_bridge",
+                "k60_full_format_copy1_bridge", "k60_full_format_copy2_bridge",
+                "k60_full_rc_size_call_bridge", "k60_full_prep_size_call_bridge",
+                "k60_profile_prep_wh_bridge", "k60_profile_rc_wh_bridge",
+                "k60_mode_plans_eq_bridge",
+                "k60_stream_bridge_geometry", "k60_stream_bridge_nrv", "k60_stream_bridge_ipl0",
+                "k60_stream_bridge_coefficients", "k60_stream_bridge_receiver",
+                "k60_stream_bridge_ipl0key", "k60_stream_bridge_ipl1key", "k60_stream_bridge_ipl2key",
+                "k60_stream_bridge_subout", "k60_pfr_read_group_row_bridge",
+                "k58_ddx_load_call_bridge", "k58_ddx_upd_call_bridge", "k58_ddx_clr_call_bridge",
+            ]
+            ext_res_ld = work / "cp_ext_res.ld"
+            ext_res_ld.write_text(
+                f"og_gate_outwh_sym    = {(syms['og_gate_outwh'] | 1):#x};\n"
+                f"og_gate_ddx_load_sym = {(syms['og_gate_ddx_load'] | 1):#x};\n"
+                f"og_gate_ddx_upd_sym  = {(syms['og_gate_ddx_update'] | 1):#x};\n"
+                f"og_gate_ddx_clr_sym  = {(syms['og_gate_ddx_clear_user'] | 1):#x};\n"
+                f"SECTIONS {{\n  .text {EXT_TEXT_VA:#x} : {{\n"
+                f"    *(.text.vfx_mlut_bridges)\n    *(.text.k58_hooks)\n    *(.text.k58_bridges)\n  }}\n"
+                f'  ASSERT(. <= {EXT_TEXT_HI:#x}, "cp_ext .text bridge overflow")\n'
+                f"  .stream {EXT_STREAM_VA:#x} : {{ *(.text*) *(.rodata*) }}\n"
+                f'  ASSERT(SIZEOF(.stream) <= {EXT_STREAM_SZ:#x}, "cp_ext .stream overflow")\n'
+                f"  .bss {EXT_BSS_VA:#x} (NOLOAD) : {{ *(.bss.bound) *(.bss*) *(COMMON) }}\n"
+                f'  ASSERT(SIZEOF(.bss) == 16 && ADDR(.bss) == {EXT_BSS_VA:#x}, "cp_ext .bss contract")\n'
+                f'  .data : {{ *(.data*) }}\n  ASSERT(SIZEOF(.data) == 0, "cp_ext .data must be empty")\n'
+                f"  /DISCARD/ : {{ *(.ARM.attributes) *(.note*) *(.comment*) }}\n}}\n",
+                encoding="ascii",
+            )
+            ext_res_elf_path = work / "cp_ext_res.elf"
+            run_cmd([
+                zig, "cc", "-target", "thumb-freestanding-eabi", "-mcpu=cortex_a9-neon-vfp3",
+                "-mfloat-abi=soft", "-Oz", "-g", "-ffreestanding", "-fno-builtin", "-fno-stack-protector",
+                "-fno-unwind-tables", "-fno-asynchronous-unwind-tables", "-fno-jump-tables",
+                "-ffunction-sections", "-fdata-sections", "-Wall", "-Wextra", "-Werror",
+                "-I", str(HERE), "-nostdlib", "-Wl,--gc-sections", "-Wl,--build-id=none",
+                *(f"-Wl,-u,{s}" for s in ext_roots),
+                "-Wl,-T," + str(ext_res_ld),
+                str(HERE / "vfx_mlut.c"), str(HERE / "vfx_mlut_hooks.S"),
+                str(HERE / "hs58k_catalog.c"), str(HERE / "hs58k_hooks.S"),
+                str(HERE / "hs58k_splitee.c"), str(HERE / "hs58k_pipeline.c"), str(HERE / "hs58k_pipeline_hooks.S"),
+                "-o", str(ext_res_elf_path),
+            ])
+            er_elf = ELFFile(io.BytesIO(ext_res_elf_path.read_bytes()))
+            er_syms = {s.name: int(s["st_value"]) for s in er_elf.get_section_by_name(".symtab").iter_symbols() if s.name}
+            er_undef = [s.name for s in er_elf.get_section_by_name(".symtab").iter_symbols() if s.name and s["st_shndx"] == "SHN_UNDEF"]
+            assert not er_undef, f"Undefined CP ext symbols: {er_undef}"
+            er_text = er_elf.get_section_by_name(".text").data()
+            er_stream = er_elf.get_section_by_name(".stream").data()
+            assert er_syms["k60_stream_bound"] == EXT_BSS_VA
+            assert EXT_TEXT_VA + len(er_text) <= EXT_TEXT_HI and len(er_stream) <= EXT_STREAM_SZ
+            ext_bundle = {
+                "eb_entry": eb_entry, "eb_helper": eb_helper, "post_mmu_va": post_mmu_va,
+                "er_syms": er_syms, "er_text": er_text, "er_stream": er_stream,
+            }
 
         gamma_slot_writes: list[tuple[int, int, bytes, dict]] = []
         if include_gamma_endpoints:
@@ -610,6 +840,12 @@ def build_cp(input_cp: Path, output_cp: Path, zig: str, include_gamma_endpoints:
     cp_out[CP_GATE_LO - CP_BASE:CP_GATE_LO - CP_BASE + len(gate_data)] = gate_data
     cp_out[CP_GATE2_LO - CP_BASE:CP_GATE2_LO - CP_BASE + len(gate2_data)] = gate2_data
     cp_out[CP_GATE3_LO - CP_BASE:CP_GATE3_LO - CP_BASE + len(gate3_data)] = gate3_data
+
+    # 4K FF slow-shutter (< 1/25s) guard inside 0x10a000..0x110000 BEFORE combined_rx_crc
+    assert not any(cp_out[GUARD_VA - CP_BASE:GUARD_VA - CP_BASE + len(guard_code)]), "r324 guard cave not zero"
+    cp_out[GUARD_VA - CP_BASE:GUARD_VA - CP_BASE + len(guard_code)] = guard_code
+    assert cp_out[0x10E66C - CP_BASE:0x10E670 - CP_BASE] == bytes.fromhex("01f0f0ba")
+    cp_out[0x10E66C - CP_BASE:0x10E670 - CP_BASE] = thumb_branch(0x10E66C, GUARD_VA | 1, link=False)
 
     # Direct RX hooks inside 0x10a000..0x110000 BEFORE computing combined_rx_crc (R356-derived CP)
     for va, expect_hex, sym_name, link in (
@@ -711,6 +947,104 @@ def build_cp(input_cp: Path, output_cp: Path, zig: str, include_gamma_endpoints:
     for lo, hi, padded, _ in gamma_slot_writes:
         cp_out[lo - CP_BASE:hi - CP_BASE] = padded
 
+    # Unified CP Extension (Native 17^3 VFX MLUT 3D-LUT + 5.8K PAL 50p SplitEE)
+    if ext_bundle is not None:
+        er_syms = ext_bundle["er_syms"]
+        post_mmu_va = ext_bundle["post_mmu_va"]
+        assert not any(raw[EXT_HELPER_VA - CP_BASE:EXT_TEXT_HI - CP_BASE]), "CP .data tail 0x01045670..0x01046000 not zero"
+        assert not any(raw[EXT_PAYLOAD - CP_BASE:EXT_PAYLOAD + EXT_STREAM_SZ - CP_BASE]), "CP ROM payload gap not zero"
+
+        def put_ext(va: int, expect_hex: str, new_b: bytes):
+            off = va - CP_BASE
+            expect = bytes.fromhex(expect_hex)
+            assert cp_out[off:off + len(expect)] == expect, (hex(va), cp_out[off:off + len(expect)].hex(), expect_hex)
+            cp_out[off:off + len(new_b)] = new_b
+
+        put_ext(0x001086D4, "0000a0e300f020e3706194e5011ba0e3", ext_bundle["eb_entry"])
+        put_ext(0x00574D30, "e60e00eb", arm_branch(0x00574D30, post_mmu_va, link=True))
+        put_ext(0x00D6EEB4, "00809d02", struct.pack("<I", 0x029D0000))
+        put_ext(0x0012814C, "f4ff5100", struct.pack("<I", 0x00522000))
+        put_ext(0x001083EC, "ff1f04e3", struct.pack("<I", 0xE3031FFF))
+        put_ext(0x00574CE4, "f43f05e3", struct.pack("<I", 0xE3063040))
+        cp_out[EXT_HELPER_VA - CP_BASE:EXT_HELPER_VA - CP_BASE + len(ext_bundle["eb_helper"])] = ext_bundle["eb_helper"]
+        cp_out[EXT_TEXT_VA - CP_BASE:EXT_TEXT_VA - CP_BASE + len(ext_bundle["er_text"])] = ext_bundle["er_text"]
+        cp_out[EXT_PAYLOAD - CP_BASE:EXT_PAYLOAD - CP_BASE + len(ext_bundle["er_stream"])] = ext_bundle["er_stream"]
+
+        for sym_name, va, is_bl, old_hex in (
+            ("k60_mlut_boot_bridge",         0x0150A66, True,  "86f19edb"),
+            ("k60_mlut_pre_bridge",          0x0A94A0C, False, "80b56f46"),
+            ("k60_mlut_lookname_bridge",     0x0A94A32, False, "80b56f46"),
+            ("k60_mlut_ei_gain_bridge",      0x0A94A58, False, "80b56f46"),
+            ("k60_mlut_user_lut_bridge",     0x0A94A7E, False, "80b56f46"),
+            ("k60_mlut_off_bridge",          0x0A94AA4, False, "80b56f46"),
+            ("k60_mlut_frame_bridge",        0x0A9520A, True,  "fef7f0fd"),
+            ("k60_mlut_preserve_bridge",     0x0A97E7A, True,  "faf7c0fd"),
+            ("k60_mlut_preserve_e8e_bridge", 0x0A97EA0, True,  "fbf79efd"),
+            ("k60_mlut_uipc_bridge",         0x0A64ACA, True,  "00f01bf8"),
+        ):
+            put_ext(va, old_hex, thumb_branch(va, er_syms[sym_name], link=is_bl))
+
+        for sym_name, va, old_hex in (
+            ("k58_slvsec_policy_bridge",   0x3459BC, "53f14ef6"),
+            ("k58_arfocus_window_bridge",  0x9452C4, "f0b503af"),
+            ("k58_upm_mode_bridge",        0x457C9C, "f0b503af"),
+            ("k58_upm_check_bridge",       0xA24E68, "f0b503af"),
+            ("k58_zpd_range_bridge",       0x93D37A, "f0b503af"),
+            ("k58_zaf_table_bridge",       0x255FE4, "016845f21f02"),
+            ("k58_defaults_bridge",        0x2562E4, "45f22001"),
+            ("k58_main_descriptor_bridge", 0x255988, "016845f22002"),
+            ("k58_log_index_bridge",       0x89B9EA, "4cf2b061c0f20411"),
+        ):
+            n_nops = (len(bytes.fromhex(old_hex)) - 4) // 2
+            put_ext(va, old_hex, thumb_branch(va, er_syms[sym_name], link=False) + nop2 * n_nops)
+        put_ext(0x00C98314, "87aa8900", struct.pack("<I", er_syms["k58_stage_bytes"] | 1))
+
+        for sym_name, va, is_bl, old_hex in (
+            ("k60_stream_select_bridge",        0x0A1E48E, True,  "11f611f5"),
+            ("k60_rc_prepare_call_bridge",      0x044A5A0, True,  "fbf700f8"),
+            ("k60_preflight_channel_bridge",    0x044A5AE, True,  "01f08ff9"),
+            ("k60_terminal_active_call_bridge", 0x0439990, True,  "e1f11ff6"),
+            ("k60_sink_local_bridge",           0x0A20550, True,  "eff6eedb"),
+            ("k60_sink_global_bridge",          0x0A20582, True,  "eff6dcdb"),
+            ("k60_sink_extra_bridge",           0x0A2073C, True,  "25f6e6f7"),
+            ("k60_full_format_begin_bridge",    0x030448A, True,  "c8e90a15"),
+            ("k60_full_format_end_bridge",      0x03044F8, True,  "c8f85c00"),
+            ("k60_full_format_copy1_bridge",    0x07D50FA, True,  "d0f380fd"),
+            ("k60_full_format_copy2_bridge",    0x0A21E3A, True,  "83f14cff"),
+            ("k60_full_rc_size_call_bridge",    0x0445664, True,  "706f0c28"),
+            ("k60_full_prep_size_call_bridge",  0x04312A2, True,  "dbf87400"),
+            ("k60_profile_prep_wh_bridge",      0x0431890, True,  "d0f88000"),
+            ("k60_mode_plans_eq_bridge",        0x0449902, True,  "d4f1caf5"),
+            ("k60_stream_bridge_geometry",      0x0441200, True,  "85f211f8"),
+            ("k60_stream_bridge_geometry",      0x0454952, True,  "71f268fc"),
+            ("k60_stream_bridge_nrv",           0x04539AC, True,  "72f2eefb"),
+            ("k60_stream_bridge_ipl0",          0x012DE94, True,  "aaf169f1"),
+            ("k60_stream_bridge_coefficients",  0x06D86A8, False, "40f04781"),
+            ("k60_stream_bridge_subout",        0x0453384, False, "0aae00e0"),
+            ("k60_pfr_read_group_row_bridge",   0x0AFF302, True,  "fdf73cf9"),
+        ):
+            put_ext(va, old_hex, thumb_branch(va, er_syms[sym_name], link=is_bl))
+
+        for sym_name, va, is_bl, prev_sym in (
+            ("k60_profile_rc_wh_bridge",  0x04456B4, False, "og_gate_outwh"),
+            ("k58_ddx_load_call_bridge",  0x07D9EA6, True,  "og_gate_ddx_load"),
+            ("k58_ddx_upd_call_bridge",   0x07DDA94, False, "og_gate_ddx_update"),
+            ("k58_ddx_clr_call_bridge",   0x07DA8B2, True,  "og_gate_ddx_clear_user"),
+        ):
+            prev_ins = thumb_branch(va, syms[prev_sym], link=is_bl)
+            put_ext(va, prev_ins.hex(), thumb_branch(va, er_syms[sym_name], link=is_bl))
+
+        for sym_name, va, off_b in (
+            ("k60_stream_bridge_receiver", 0x02411B8, 0xE8),
+            ("k60_stream_bridge_ipl0key",  0x02412B8, 0xDC),
+            ("k60_stream_bridge_ipl1key",  0x02415FC, 0xE0),
+            ("k60_stream_bridge_ipl2key",  0x0241934, 0xE4),
+        ):
+            put_ext(va, "286ac4f8" + f"{off_b:02x}00", thumb_branch(va, er_syms[sym_name], link=False) + nop2)
+
+        for va in (0x00BF27FC, 0x00BF28B0):
+            put_ext(va, "45916c00", struct.pack("<I", er_syms["k60_stream_query"] | 1))
+
     # Recompute 3 CP CRCs + R356 HEAD payload/header CRCs @ 0x110018
     for crc_va, lo, hi in ((0xBA5A14, 0x120000, 0x128000), (0x11AFDC, 0x110020, 0x111000), (0xBA5A10, 0x118000, 0x11E000)):
         struct.pack_into("<I", cp_out, crc_va - CP_BASE, zlib.crc32(cp_out[lo - CP_BASE:hi - CP_BASE]))
@@ -720,8 +1054,14 @@ def build_cp(input_cp: Path, output_cp: Path, zig: str, include_gamma_endpoints:
         hdr_list[7] = zlib.crc32(struct.pack("<7I", *hdr_list[:7]))
         struct.pack_into("<2I", cp_out, 0x110018 - CP_BASE, hdr_list[6], hdr_list[7])
 
-    assert cp_out[CP_DATA_LO - CP_BASE:CP_DATA_HI - CP_BASE] == raw[CP_DATA_LO - CP_BASE:CP_DATA_HI - CP_BASE]
-    assert cp_out[0:CP_RX_LO - CP_BASE] == raw[0:CP_RX_LO - CP_BASE]
+    if ext_bundle is not None:
+        assert cp_out[CP_DATA_LO - CP_BASE:EXT_HELPER_VA - CP_BASE] == raw[CP_DATA_LO - CP_BASE:EXT_HELPER_VA - CP_BASE]
+        assert cp_out[0:0x1083EC - CP_BASE] == raw[0:0x1083EC - CP_BASE]
+        assert cp_out[0x1083F0 - CP_BASE:0x1086D4 - CP_BASE] == raw[0x1083F0 - CP_BASE:0x1086D4 - CP_BASE]
+        assert cp_out[0x1086E4 - CP_BASE:CP_RX_LO - CP_BASE] == raw[0x1086E4 - CP_BASE:CP_RX_LO - CP_BASE]
+    else:
+        assert cp_out[CP_DATA_LO - CP_BASE:CP_DATA_HI - CP_BASE] == raw[CP_DATA_LO - CP_BASE:CP_DATA_HI - CP_BASE]
+        assert cp_out[0:CP_RX_LO - CP_BASE] == raw[0:CP_RX_LO - CP_BASE]
     assert cp_out[CP_LUT_RW_LO - CP_BASE:CP_LUT_RW_HI - CP_BASE] == raw[CP_LUT_RW_LO - CP_BASE:CP_LUT_RW_HI - CP_BASE]
 
     output_cp.parent.mkdir(parents=True, exist_ok=True)
@@ -733,6 +1073,8 @@ def build_cp(input_cp: Path, output_cp: Path, zig: str, include_gamma_endpoints:
         "gate_bytes": len(gate_data),
         "gate2_bytes": len(gate2_data),
         "gate3_bytes": len(gate3_data),
+        "r324_slowshutter_guard_bytes": len(guard_code),
+        "cp_ext_stream_bytes": len(ext_bundle["er_stream"]) if ext_bundle is not None else 0,
         "gamma_endpoint_slots": [meta for _, _, _, meta in gamma_slot_writes],
     }
 
@@ -746,6 +1088,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--zig", default=shutil.which("zig") or "zig", help="Path to zig executable")
     parser.add_argument("--no-ff-proxy-hooks", action="store_true", help="Omit FF 4K60/50P Real Proxy SRC0 hooks on av-cam.bin")
     parser.add_argument("--no-gamma-endpoints", action="store_true", help="Omit variable LUT Gamma endpoint in-place replacement on cpapp-b.bin")
+    parser.add_argument("--no-cp-ext", action="store_true", help="Omit Native 17^3 VFX MLUT 3D-LUT & 5.8K PAL 50p CP extension on cpapp-b.bin")
     args = parser.parse_args(argv)
 
     summary = {}
@@ -754,7 +1097,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.input_av:
         summary["avcam"] = build_avcam(args.input_av, args.out_dir / "av-cam.bin", args.zig, include_ff_proxy_hooks=not args.no_ff_proxy_hooks)
     if args.input_cp:
-        summary["cp"] = build_cp(args.input_cp, args.out_dir / "cpapp-b.bin", args.zig, include_gamma_endpoints=not args.no_gamma_endpoints)
+        summary["cp"] = build_cp(
+            args.input_cp,
+            args.out_dir / "cpapp-b.bin",
+            args.zig,
+            include_gamma_endpoints=not args.no_gamma_endpoints,
+            include_cp_ext=not args.no_cp_ext,
+        )
     if not summary:
         parser.error("Provide at least one of --input-dmm, --input-av, or --input-cp")
     print(json.dumps(summary, ensure_ascii=False, indent=2))

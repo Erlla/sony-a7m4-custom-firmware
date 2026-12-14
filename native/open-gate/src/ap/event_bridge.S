@@ -707,3 +707,225 @@ port_lut_ui_bind_label:
     mov w8,#-1
     b lut_ui_bind_label_cont
     .size port_lut_ui_bind_label,.-port_lut_ui_bind_label
+
+/* Main 6.21: Native 17^3 VFX MLUT 3D-LUT HAITA availability & PP12..15 clamp stubs
+ * (linked into unified PT_LOAD[26] RX, 100% ASLR-safe via .rela.dyn R_AARCH64_RELATIVE). */
+    .global ap_lut_avail_lt_2
+    .type ap_lut_avail_lt_2,%function
+ap_lut_avail_lt_2:
+    cmp w0,#2
+    cset w0,lo
+    ret
+    .size ap_lut_avail_lt_2,.-ap_lut_avail_lt_2
+
+    .global ap_lut_avail_lt_3
+    .type ap_lut_avail_lt_3,%function
+ap_lut_avail_lt_3:
+    cmp w0,#3
+    cset w0,lo
+    ret
+    .size ap_lut_avail_lt_3,.-ap_lut_avail_lt_3
+
+    .global ap_lut_avail_lt_19
+    .type ap_lut_avail_lt_19,%function
+ap_lut_avail_lt_19:
+    cmp w0,#19
+    cset w0,lo
+    ret
+    .size ap_lut_avail_lt_19,.-ap_lut_avail_lt_19
+
+    .global ap_lut_pp_clamp
+    .type ap_lut_pp_clamp,%function
+ap_lut_pp_clamp:
+    ldr w0,[x0,#4]
+    cmp w0,#0xb
+    csel w0,wzr,w0,hi
+    ret
+    .size ap_lut_pp_clamp,.-ap_lut_pp_clamp
+
+    .global ap_lut_pp_clamp4063
+    .type ap_lut_pp_clamp4063,%function
+ap_lut_pp_clamp4063:
+    ldr w0,[x19,#0x104]
+    cmp w0,#0xb
+    csel w0,wzr,w0,hi
+    ret
+    .size ap_lut_pp_clamp4063,.-ap_lut_pp_clamp4063
+
+/* Main 6.21: 0x0882 5.8K PAL 50p wire hooks (strictly passive when og_58k_wire_active() == 0,
+ * leaving Stock / R359 4KFF / Legacy OG / 3.5K OG & HD 100% untouched):
+ *   1) port_58k_format_input @ 0x359F2CC (replaces `stp x29, x30, [sp, #-0x20]!`):
+ *      rewrites req[1..7] = {4, 2, 18, 1, 0, "FULL", 0} when 5.8K PAL 50p is active.
+ *   2) port_58k_format_wire  @ 0x35F8DF8 (replaces `ldrh w0, [x29, #0x3a]`):
+ *      writes message[19] (FP+0x4B) = 0xA9 (5.8K->4K) or 0xAA (5.8K->HD) for "FULL" 4K packets.
+ *   3) port_58k_apsc_wire    @ 0x35E5474 (replaces `cmp w0, #1`):
+ *      forces APS-C wire w0=2 (Full Frame) when 5.8K PAL 50p is active.
+ *   4) port_58k_frame_size_wire @ 0x35F2DE0 (replaces `ldr w0, [x0, #8]`):
+ *      forces frame_size wire w0=0 (Full Frame) when 5.8K PAL 50p is active. */
+    .global port_58k_format_input
+    .type port_58k_format_input,%function
+port_58k_format_input:
+    stp x29,x30,[sp,#-32]!
+    stp x0,x1,[sp,#16]
+    bl og_58k_prepare_format_input
+    ldp x0,x1,[sp,#16]
+    ldp x29,x30,[sp],#32
+    stp x29,x30,[sp,#-0x20]!
+    b native_58k_format_input_cont
+    .size port_58k_format_input,.-port_58k_format_input
+
+    .global port_58k_format_wire
+    .type port_58k_format_wire,%function
+port_58k_format_wire:
+    ldr w8,[x19,#4]
+    cmp w8,#4
+    b.ne 1f
+    ldr w8,[x19,#0x18]
+    mov w9,#0x4655
+    movk w9,#0x4c4c,lsl #16
+    cmp w8,w9
+    b.ne 1f
+    str x30,[sp,#-16]!
+    bl og_58k_wire_active
+    ldr x30,[sp],#16
+    cmp w0,#7
+    b.eq 2f
+    cmp w0,#8
+    b.ne 1f
+    mov w8,#0xaa
+    strb w8,[x29,#0x4b]
+    b 1f
+2:
+    mov w8,#0xa9
+    strb w8,[x29,#0x4b]
+1:
+    ldrh w0,[x29,#0x3a]
+    b native_58k_format_wire_cont
+    .size port_58k_format_wire,.-port_58k_format_wire
+
+    .global port_58k_apsc_wire
+    .type port_58k_apsc_wire,%function
+port_58k_apsc_wire:
+    stp x0,x1,[sp,#-32]!
+    stp x2,x30,[sp,#16]
+    bl og_58k_wire_active
+    mov w9,w0
+    ldp x2,x30,[sp,#16]
+    ldp x0,x1,[sp],#32
+    cbz w9,1f
+    mov w0,#2
+1:
+    cmp w0,#1
+    b native_58k_apsc_wire_cont
+    .size port_58k_apsc_wire,.-port_58k_apsc_wire
+
+    .global port_58k_frame_size_wire
+    .type port_58k_frame_size_wire,%function
+port_58k_frame_size_wire:
+    ldr w0,[x0,#8]
+    stp x0,x1,[sp,#-32]!
+    stp x2,x30,[sp,#16]
+    bl og_58k_wire_active
+    mov w9,w0
+    ldp x2,x30,[sp,#16]
+    ldp x0,x1,[sp],#32
+    cbz w9,1f
+    mov w0,#0
+1:
+    b native_58k_frame_size_wire_cont
+    .size port_58k_frame_size_wire,.-port_58k_frame_size_wire
+
+/* Main 6.04: Disable Custom Creative Look (MID 1589 = 0x635) & suppress its CP color whenever
+ * Log Shooting is active in Movie/S&Q (ap_lut_log_shooting_active() != 0), 100% ASLR-safe:
+ *   1) port_lut_n6_effective_pp @ 0x09005a60 (replaces `blr x8` inside n6_capture):
+ *      calls stock PP getter x8 (0x1c6345c); if 0 and Log Shooting is active, returns 0x100 so
+ *      n6_capture forces domain_ok=0 and Native DCP ctl sends P3G_OFF to unload CP LUT.
+ *   2) port_custcl_cache_flag @ 0x01c1ee98 (replaces `ldr x5, [x2, #0xb0]`):
+ *      marks cache[0x635]+1 = 1 (has_disable_b0) at boot.
+ *   3) port_custcl_cached_disable_fn @ 0x01c1ed84 (replaces `ldr x0, [x21, #0xb0]`):
+ *      returns &port_custcl_is_disabled when leaf* == &CustCL_635 (0x08f60000).
+ *   4) port_custcl_direct_disable_fn @ 0x01c07634 (replaces `ldr x0, [x0, #0xb0]`):
+ *      returns &port_custcl_is_disabled when leaf* == &CustCL_635 (0x08f60000). */
+    .global port_lut_n6_effective_pp
+    .type port_lut_n6_effective_pp,%function
+port_lut_n6_effective_pp:
+    stp x29,x30,[sp,#-16]!
+    mov x29,sp
+    blr x8
+    cbnz w0,1f
+    bl ap_lut_log_shooting_active
+    cbz w0,1f
+    mov w0,#0x100
+1:
+    ldp x29,x30,[sp],#16
+    ret
+    .size port_lut_n6_effective_pp,.-port_lut_n6_effective_pp
+
+    .global port_custcl_is_disabled
+    .type port_custcl_is_disabled,%function
+port_custcl_is_disabled:
+    b ap_custcl_menu_disabled
+    .size port_custcl_is_disabled,.-port_custcl_is_disabled
+
+    .global port_custcl_cache_flag
+    .type port_custcl_cache_flag,%function
+port_custcl_cache_flag:
+    cmp w1,#0x635
+    b.ne 1f
+    mov x5,#1
+    b custcl_cache_flag_cont
+1:
+    ldr x5,[x2,#0xb0]
+    b custcl_cache_flag_cont
+    .size port_custcl_cache_flag,.-port_custcl_cache_flag
+
+    .global port_custcl_cached_disable_fn
+    .type port_custcl_cached_disable_fn,%function
+port_custcl_cached_disable_fn:
+    adrp x0,custcl_leaf_635_sym
+    add x0,x0,:lo12:custcl_leaf_635_sym
+    cmp x21,x0
+    b.ne 1f
+    adrp x0,port_custcl_is_disabled
+    add x0,x0,:lo12:port_custcl_is_disabled
+    b custcl_cached_disable_cont
+1:
+    ldr x0,[x21,#0xb0]
+    b custcl_cached_disable_cont
+    .size port_custcl_cached_disable_fn,.-port_custcl_cached_disable_fn
+
+    .global port_custcl_direct_disable_fn
+    .type port_custcl_direct_disable_fn,%function
+port_custcl_direct_disable_fn:
+    adrp x1,custcl_leaf_635_sym
+    add x1,x1,:lo12:custcl_leaf_635_sym
+    cmp x0,x1
+    b.ne 1f
+    adrp x0,port_custcl_is_disabled
+    add x0,x0,:lo12:port_custcl_is_disabled
+    b custcl_direct_disable_cont
+1:
+    ldr x0,[x0,#0xb0]
+    b custcl_direct_disable_cont
+    .size port_custcl_direct_disable_fn,.-port_custcl_direct_disable_fn
+
+    /* Main 6.09: MenuFacade::showDisabledItemCaution @ 0x01c0ec78 (replaces `ldr x0, [x1, #0x80]`):
+     * CustCL_0x635 (0x8f60000) has +0x80 == 0 and +0xb8 == 0x4e21, so stock 0x01c0ec7c fell into
+     * hardcoded 0x3b98 -> generic "This function is currently disabled" (caution 0x395).
+     * Redirect x1 to stock CreativeLook_0x1f2 (0x5923b08) at 0x01c0ec80 so CustCL executes the
+     * exact stock InhibitCautionMgr::vt[0](mgr, &(0x5923b08+0x64)=&0x0690) path (caution 0x2b5:
+     * "Cannot perform this operation or setting... Picture Profile: On" / Log Shooting: On). */
+    .global port_custcl_disabled_caution
+    .type port_custcl_disabled_caution,%function
+port_custcl_disabled_caution:
+    adrp x0,custcl_leaf_635_sym
+    add x0,x0,:lo12:custcl_leaf_635_sym
+    cmp x1,x0
+    b.ne 1f
+    adrp x1,cl_leaf_1f2_sym
+    add x1,x1,:lo12:cl_leaf_1f2_sym
+    b custcl_caution_vt0_path
+1:
+    ldr x0,[x1,#0x80]
+    b custcl_caution_cbz_path
+    .size port_custcl_disabled_caution,.-port_custcl_disabled_caution

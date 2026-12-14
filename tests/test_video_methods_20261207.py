@@ -121,24 +121,27 @@ def test_og_uxc_extends_all_languages_and_preserves_existing(tmp_path: Path):
     mod = _load_module("build_og_uxc", OG_DIR / "build_og_uxc.py")
     raw = _make_synthetic_common_uxc(count=10, first_rid=0x0204E886)
 
-    for fname, expected_title, expected_pp, expected_proxy in (
+    for fname, expected_title, expected_pp, expected_proxy, expected_58k_ntsc in (
         (
             "string_simplifiedchinese.uxc",
             "片门全开",
             "已开启图片配置文件，自定义创意外观不会生效",
             "代理录制开启后无法使用片门全开功能",
+            "当前为NTSC制式，请切换至PAL制式以使用5.8K超采功能",
         ),
         (
             "string_traditionalchinese.uxc",
             "片門全開",
             "已開啟相片設定檔，自訂風格外觀不會生效",
             "代理錄製開啟後無法使用片門全開功能",
+            "當前為NTSC制式，請切換至PAL制式以使用5.8K超採功能",
         ),
         (
             "string_english.uxc",
             "Open Gate",
             "Picture Profile On: Look inactive",
             "Cannot use Open Gate when\nProxy Recording is On.",
+            "5.8K oversampling requires PAL.\nSwitch NTSC/PAL Selector to PAL.",
         ),
     ):
         rid, patched = mod.extend_shared_uxc(raw, fname)
@@ -156,18 +159,25 @@ def test_og_uxc_extends_all_languages_and_preserves_existing(tmp_path: Path):
         assert parsed[0x0204E899] == "XAVC HS 3.5K HD"
         assert parsed[0x0204E89A] == expected_pp
         assert parsed[0x0204E89B] == expected_proxy
+        assert parsed[0x0204E89C] == "XAVC HS 5.8K->4K"
+        assert parsed[0x0204E89D] == "XAVC S-I 5.8K->HD"
+        assert parsed[0x0204E89E] == expected_58k_ntsc
 
-    # Regression check: odd entry count must produce Sony libObj.so's exact aligned data_base.
+    # Regression check: odd total count (10 + 15 = 25) and even total count (9 + 15 = 24) both compute exact data_base.
+    odd_total_count, odd_total_base, _ = mod.uxc_layout(patched)
+    assert odd_total_count == 25
+    assert odd_total_base == 68
     raw_odd = _make_synthetic_common_uxc(count=9, first_rid=0x0204E887, magic=b"UXC\x00")
     rid_odd, patched_odd = mod.extend_shared_uxc(raw_odd, "string_english.uxc")
     assert rid_odd == 0x0204E890
-    odd_count, odd_base, _ = mod.uxc_layout(patched_odd)
-    assert odd_count == 21
-    assert odd_base == 60
+    even_total_count, even_total_base, _ = mod.uxc_layout(patched_odd)
+    assert even_total_count == 24
+    assert even_total_base == 64
     parsed_odd = mod.parse_uxc(patched_odd)
     assert parsed_odd[0x0204E887] == "entry_0"
     assert parsed_odd[0x0204E88F] == "entry_8"
     assert parsed_odd[0x0204E89B] == "Cannot use Open Gate when\nProxy Recording is On."
+    assert parsed_odd[0x0204E89E] == "5.8K oversampling requires PAL.\nSwitch NTSC/PAL Selector to PAL."
 
     wrong = _make_synthetic_common_uxc(count=4, first_rid=0x0204E800)
     with pytest.raises(ValueError, match="expected 0x204e890"):
@@ -237,13 +247,16 @@ def test_open_gate_manifest_designs_and_builders():
     manifest = json.loads((OG_DIR / "reference-layout.json").read_text("utf-8"))
     assert manifest["pure_firmware_branch"] is True
     assert manifest["runtime_injection_eliminated"] is True
-    assert manifest["ap"]["menu"]["rows"] == 21
+    assert manifest["ap"]["menu"]["rows"] == 23
     assert manifest["ap"]["menu"]["alias_4k_32"] == 5641
     assert manifest["ap"]["menu"]["alias_35k_hs_og"] == 5643
     assert manifest["ap"]["menu"]["alias_35k_hs_hd"] == 5646
+    assert manifest["ap"]["menu"]["alias_58k_hs_4k"] == 5650
+    assert manifest["ap"]["menu"]["alias_58k_si_hd"] == 5651
     assert manifest["ap"]["menu"]["mr_slots_persistence"] == "/setting/og_mr_slots.dat"
     assert "0x5973f28" in manifest["ap"]["fps_lock_rela_hooks"]
     assert "0x596feb8" in manifest["ap"]["fps_lock_rela_hooks"]
+    assert "0x5977088" in manifest["ap"]["fps_lock_rela_hooks"]
     assert set(manifest["ap"]["apsc_exclusion_rela_hooks"].keys()) == {
         "0x5916030", "0x510e5e0", "0x510e5e8", "0x510e5f0"
     }
@@ -255,12 +268,25 @@ def test_open_gate_manifest_designs_and_builders():
     assert manifest["ap"]["native_bindings"]["previous_set_super_35mm"] == "0x25c9f90"
     assert manifest["ap"]["menu"]["uxc_pp_lut_inactive_id"] == "0x0204e89a"
     assert manifest["ap"]["menu"]["uxc_proxy_og_caution_id"] == "0x0204e89b"
+    assert manifest["ap"]["menu"]["uxc_58k_hs_4k_label_id"] == "0x0204e89c"
+    assert manifest["ap"]["menu"]["uxc_58k_si_hd_label_id"] == "0x0204e89d"
+    assert manifest["ap"]["menu"]["uxc_58k_ntsc_caution_id"] == "0x0204e89e"
     assert manifest["ap"]["menu"]["photo_mode_selection_enabled"] is True
+    assert (ROOT / manifest["ap"]["native_3d_lut_uipc_and_menu"]["source"]).exists()
+    assert manifest["ap"]["native_3d_lut_uipc_and_menu"]["haita_prmid_count"] == 11
+    assert manifest["ap"]["native_3d_lut_uipc_and_menu"]["custcl_inhibit_and_caution_hooks"]["0x01c0ec78"] == "port_custcl_disabled_caution"
+    assert manifest["ap"]["hs58k_pal50p_wire_hooks"]["ntsc_caution_uxc_id"] == "0x0204e89e"
     assert manifest["ap"]["slim_runtime"]["event_log_writer_removed"] is True
     assert manifest["ap"]["slim_runtime"]["tick_hz"] == 50
     assert (ROOT / manifest["ap"]["slim_runtime"]["tick_worker_source"]).exists()
     assert (ROOT / manifest["ap"]["lineage_reclaim_hooks"]["source"]).exists()
     assert (ROOT / manifest["cp"]["ddx_bad_pixel_correction"]["source"]).exists()
+    assert manifest["cp"]["r324_slowshutter_guard"]["hook_va"] == "0x0010e66c"
+    assert manifest["cp"]["cp_ext_vfx_mlut_and_58k"]["mlut_hooks_count"] == 10
+    for rel in manifest["cp"]["cp_ext_vfx_mlut_and_58k"]["sources"]:
+        assert (ROOT / rel).exists(), f"Missing CP ext source: {rel}"
+    assert manifest["dmmcfg"]["pool_0xaa"]["buffers"] == 8
+    assert manifest["dmmcfg"]["pool_0xaa"]["parent"] == "0x712"
     assert manifest["cp"]["hooks_count"] == 50
     assert manifest["cp"]["xn_protected_range"] == "0x0011c000..0x0011e000"
     assert "0x449274" in manifest["cp"]["clock_control_guard_hooks"]

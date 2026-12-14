@@ -116,10 +116,15 @@ og_mode og_record_load(void)
     return OG_OFF;
 }
 
+static volatile uint32_t og_record_io_lock;
+
 og_status og_record_save(og_mode mode)
 {
     og_record_file r = { OG_RECORD_MAGIC, OG_RECORD_SCHEMA, (uint32_t)mode, ~(uint32_t)mode };
-    return atomic_write_setting_file(temporary_path, record_path, &r, sizeof r);
+    while (__atomic_exchange_n(&og_record_io_lock, 1u, __ATOMIC_ACQUIRE)) {}
+    og_status s = atomic_write_setting_file(temporary_path, record_path, &r, sizeof r);
+    __atomic_store_n(&og_record_io_lock, 0u, __ATOMIC_RELEASE);
+    return s;
 }
 
 void og_mr_table_load(og_mr_table *out)
@@ -194,13 +199,20 @@ static uint32_t rd32_le(const uint8_t *p)
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
+static inline og_mode og_fw_wire_mode(og_mode mode)
+{
+    /* 0x0882 5.8K PAL 50p modes (7..8) drive CP via CMD 0x4000 wire tags 0xA9/0xAA
+     * while keeping CP 'OGCP' & libmpr.so in stock mode 0. */
+    return (mode >= OG_58K_HS_4K) ? OG_OFF : mode;
+}
+
 og_status og_fw_mpr_set_mode(og_mode mode, int ntsc)
 {
     if ((unsigned)mode >= OG_MODE_COUNT) return OG_FOREIGN;
     og_mpr_api_fn api = resolve_mpr_api();
     if (!api) return OG_NOT_READY;
     uint32_t seq = __atomic_add_fetch(&og_mpr_seq, 1u, __ATOMIC_ACQ_REL);
-    int32_t rc = api(OG_MPR_OP_SET_MODE, (uintptr_t)mode, (uintptr_t)(ntsc ? 0u : 1u), (uintptr_t)seq);
+    int32_t rc = api(OG_MPR_OP_SET_MODE, (uintptr_t)og_fw_wire_mode(mode), (uintptr_t)(ntsc ? 0u : 1u), (uintptr_t)seq);
     return (rc == 1) ? OG_OK : OG_IO;
 }
 
@@ -250,11 +262,12 @@ static int cp_ogcp_rpc(uint8_t op, uint8_t mode, uint8_t family, uint32_t *out_w
 og_status og_fw_cp_set_mode(og_mode mode, int ntsc)
 {
     if ((unsigned)mode >= OG_MODE_COUNT) return OG_FOREIGN;
+    og_mode wire = og_fw_wire_mode(mode);
     uint32_t rep_w = 0u;
-    if (cp_ogcp_rpc(OG_CP_OP_SET_MODE, (uint8_t)mode, (uint8_t)(ntsc ? 0u : 1u), &rep_w) != 0)
+    if (cp_ogcp_rpc(OG_CP_OP_SET_MODE, (uint8_t)wire, (uint8_t)(ntsc ? 0u : 1u), &rep_w) != 0)
         return OG_IO;
     uint32_t active = (rep_w >> 16) & 0xffu;
-    return (active == (uint32_t)mode) ? OG_OK : OG_IO;
+    return (active == (uint32_t)wire) ? OG_OK : OG_IO;
 }
 
 int og_fw_cp_get_mode(uint32_t *out_mode)

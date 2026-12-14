@@ -55,6 +55,7 @@ extern void previous_toggle_super_35mm(void *ctx);
 extern void previous_set_super_35mm(void *ctx, uint32_t val);
 extern int previous_hs_fps_leaf_disabled(void);
 extern int previous_s4k_fps_leaf_disabled(void);
+extern int previous_sihd_fps_leaf_disabled(void);
 extern void stock_set_media_transfer_rate_impl(void *impl, uint32_t slot, uint32_t rate, uint32_t media_type);
 extern void stock_eval_movie_media_rate(void *in_req, void *out_buf);
 extern void previous_fn_grid_req(void *pres, const uint32_t *s1, const uint32_t *s2, const uint32_t *s3);
@@ -86,6 +87,8 @@ extern void previous_vdf_set_yuv_layout_ipc(uint32_t ch, const uint8_t *req, uin
                                             uint8_t *rep, uint32_t rep_len);
 extern void previous_vdf_set_yuv_mute(const uint8_t *req, uint32_t *rep);
 extern void previous_rec_start_entry(void *ctx);
+extern void ap_lut_sync_custcl_domain(void);
+extern void ap_lut_sync_after_mr_load(void);
 extern void previous_rec_start_entry_alt(void);
 extern void previous_rec_start_43(uint64_t mgr, uint32_t id, uint64_t data, uint32_t flags);
 extern void previous_rec_start_44(uint64_t mgr, uint32_t id, uint64_t data, uint32_t flags);
@@ -99,6 +102,7 @@ extern int og_r358_commit_ff(uint32_t alias);
 extern void port_ensure_event_runtime(void);
 
 enum {
+    ALIAS_XAVC_HS_4K = 136u,
     ALIAS_XAVC_S_4K = 137u,
     ALIAS_XAVC_S_HD = 138u,
     ALIAS_XAVC_S_I_HD = 140u,
@@ -216,10 +220,13 @@ static uint32_t ad_mr_pre_applied_valid;
 static int32_t ad_mr_pre_applied_slot;
 static uint32_t ad_mr_pre_applied_mode;
 static og_mr_table ad_mr_table;
-static uint32_t ad_proxy_og_caution_active;
+static uint32_t ad_proxy_og_caution_active; /* 0=none, 1=Proxy ON on OG(5641..5644), 2=NTSC on 5.8K(5650..5651) */
 static uint32_t ad_stale_fw_clear;
 static const uint32_t og_proxy_caution_strings[4] = {
     OG_CAUTION_PROXY_ON_SID, OG_CAUTION_EMPTY_SID, OG_CAUTION_EMPTY_SID, OG_CAUTION_EMPTY_SID
+};
+static const uint32_t og_58k_ntsc_caution_strings[4] = {
+    OG_CAUTION_58K_NTSC_SID, OG_CAUTION_EMPTY_SID, OG_CAUTION_EMPTY_SID, OG_CAUTION_EMPTY_SID
 };
 
 static int read_raw_observation(og_movie_observation *out, og_mode mode_hint);
@@ -239,7 +246,8 @@ enum {
     OG_MASK_LEGACY     = (1u << OG_4K_32) | (1u << OG_57K_32),
     OG_MASK_OG32       = OG_MASK_LEGACY | (1u << OG_35K_HS_OG) | (1u << OG_35K_S_OG),
     OG_MASK_35K_HD     = (1u << OG_35K_S_HD) | (1u << OG_35K_HS_HD),
-    OG_MASK_ALL_CUSTOM = OG_MASK_OG32 | OG_MASK_35K_HD
+    OG_MASK_58K        = (1u << OG_58K_HS_4K) | (1u << OG_58K_SI_HD),
+    OG_MASK_ALL_CUSTOM = OG_MASK_OG32 | OG_MASK_35K_HD | OG_MASK_58K
 };
 
 static int is_ntsc_system(void)
@@ -330,6 +338,22 @@ static void set_s4k_fps_and_quality(uint32_t fps, uint32_t quality, int ntsc)
     }
 }
 
+static uint32_t mode_to_carrier_alias(og_mode mode)
+{
+    if (mode == OG_58K_HS_4K) return ALIAS_XAVC_HS_4K;
+    if (mode == OG_58K_SI_HD) return ALIAS_XAVC_S_I_HD;
+    if (og_mode_is_35k_hd(mode)) return ALIAS_XAVC_S_HD;
+    return ALIAS_XAVC_S_4K;
+}
+
+static uint32_t mode_to_carrier_raw(og_mode mode)
+{
+    if (mode == OG_58K_HS_4K) return RAW_XAVC_HS_4K;
+    if (mode == OG_58K_SI_HD) return RAW_XAVC_S_I_HD;
+    if (og_mode_is_35k_hd(mode)) return RAW_XAVC_S_HD;
+    return RAW_XAVC_S_4K;
+}
+
 static void apply_target_carrier_params(const og_movie_config *cfg, int ntsc,
                                         int include_ordinary_non_hd, uint32_t alias)
 {
@@ -342,6 +366,14 @@ static void apply_target_carrier_params(const og_movie_config *cfg, int ntsc,
         const volatile uint32_t *shd_p = native_shd_frame_get();
         if (!shd_p || *shd_p != cfg->frame_rate)
             native_shd_frame_set(cfg->frame_rate);
+    } else if (cfg->mode == OG_58K_HS_4K) {
+        const volatile uint32_t *hs_p = native_hs_frame_get();
+        if (!hs_p || *hs_p != 1u)
+            native_hs_frame_set(1u);
+    } else if (cfg->mode == OG_58K_SI_HD) {
+        const volatile uint32_t *sihd_p = native_sihd_frame_get();
+        if (!sihd_p || *sihd_p != 1u)
+            native_sihd_frame_set(1u);
     } else if (include_ordinary_non_hd && cfg->mode == OG_OFF &&
                !is_ff_alias(alias) && cfg->format != RAW_XAVC_S_HD) {
         set_s4k_fps_and_quality(cfg->frame_rate, cfg->quality, ntsc);
@@ -386,6 +418,14 @@ void og_build_ordinary_hint(const og_native_values *native, og_mode mode,
         const volatile uint32_t *fp = native_frame_get();
         out->format = native->xavc_s_4k;
         out->frame_rate = fp ? *fp : (obs->ntsc ? 0u : 1u);
+        out->quality = 0u;
+    } else if (mode == OG_58K_HS_4K) {
+        out->format = RAW_XAVC_HS_4K;
+        out->frame_rate = 1u;
+        out->quality = 0u;
+    } else if (mode == OG_58K_SI_HD) {
+        out->format = RAW_XAVC_S_I_HD;
+        out->frame_rate = 1u;
         out->quality = 0u;
     } else {
         const volatile uint32_t *fp = native_shd_frame_get();
@@ -750,7 +790,7 @@ void port_og_mr_cp_pre(uint8_t *ctx)
      * (including Legacy 4K/5.7K OG -> 3.5K S/HS HD & 3.5K OG) now that CP Main 7.23
      * og_cp_clk_guard holds 4K High Clock (level 3) until 0x9ffcde commits the new sensor bank! */
     if (slot_idx >= 0 && desired_og != OG_OFF && desired_ff == OG_MR_FF_NONE) {
-        uint32_t exp_fmt = og_mode_is_35k_hd(desired_og) ? RAW_XAVC_S_HD : RAW_XAVC_S_4K;
+        uint32_t exp_fmt = mode_to_carrier_raw(desired_og);
         og_movie_observation obs;
         if (in_fmt == exp_fmt && read_raw_observation(&obs, desired_og) == 0 &&
             obs.movie && !obs.recording && !obs.writer_busy &&
@@ -826,6 +866,7 @@ void port_35k_set_setting_load(const og_load_req *in, uint32_t *out)
             if (hit)
                 send_35k_ff_crop_pair(in->id);
             __atomic_store_n(&ad_mr_loading, 0u, __ATOMIC_RELEASE);
+            ap_lut_sync_after_mr_load();
             return;
         }
     }
@@ -878,6 +919,7 @@ void port_35k_set_setting_load(const og_load_req *in, uint32_t *out)
         if (__atomic_load_n(&ad_vdf_blank_active, __ATOMIC_ACQUIRE))
             __atomic_store_n(&ad_vdf_blank_mr_done, 1u, __ATOMIC_RELEASE);
         __atomic_store_n(&ad_mr_loading, 0u, __ATOMIC_RELEASE);
+        ap_lut_sync_after_mr_load();
         return;
     }
 
@@ -889,6 +931,7 @@ void port_35k_set_setting_load(const og_load_req *in, uint32_t *out)
     previous_r355_set_setting_load(in, out);
     if (hit)
         send_35k_ff_crop_pair(in->id);
+    ap_lut_sync_after_mr_load();
 }
 
 int port_proxy_leaf_disabled(void)
@@ -918,17 +961,26 @@ int port_proxy_opt_on_disabled(void)
  *   on popup dismissal so subsequent regular disabled-menu cautions stay 100% stock. */
 void port_option_disabled_caution(void *ctx, uint32_t alias)
 {
-    if (alias >= OG_NATIVE_ALIAS_4K && alias <= OG_NATIVE_ALIAS_35K_S_OG &&
-        !og_sq_mode_active()) {
-        const volatile uint32_t *pr = native_proxy_get();
-        if (pr && *pr == 0u) {
-            void *mgr = native_caution_mgr_ptr;
-            if (mgr) {
-                uint16_t cid = (uint16_t)OG_INHIBIT_CAUTION_FALLBACK;
-                __atomic_store_n(&ad_proxy_og_caution_active, 1u, __ATOMIC_RELEASE);
-                native_inhibit_caution_set(mgr, &cid);
-                return;
-            }
+    uint32_t custom_kind = 0u;
+    if (!og_sq_mode_active()) {
+        if (alias >= OG_NATIVE_ALIAS_4K && alias <= OG_NATIVE_ALIAS_35K_S_OG) {
+            const volatile uint32_t *pr = native_proxy_get();
+            if (pr && *pr == 0u)
+                custom_kind = 1u;
+        } else if (alias == OG_NATIVE_ALIAS_58K_4K || alias == OG_NATIVE_ALIAS_58K_HD) {
+            if (is_ntsc_system())
+                custom_kind = 2u;
+        }
+    }
+    if (custom_kind) {
+        void *mgr = native_caution_mgr_ptr;
+        if (mgr) {
+            uint16_t cid = (uint16_t)OG_INHIBIT_CAUTION_FALLBACK;
+            if (*(const uint16_t *)((const uint8_t *)mgr + 0x18u) == cid)
+                stock_inhibit_caution_clear(mgr, (uint32_t)cid);
+            __atomic_store_n(&ad_proxy_og_caution_active, custom_kind, __ATOMIC_RELEASE);
+            native_inhibit_caution_set(mgr, &cid);
+            return;
         }
     }
     __atomic_store_n(&ad_proxy_og_caution_active, 0u, __ATOMIC_RELEASE);
@@ -938,11 +990,12 @@ void port_option_disabled_caution(void *ctx, uint32_t alias)
 void port_inhibit_caution_get_data(void *mgr, void *arg1, void *out_buf)
 {
     stock_inhibit_caution_get_data(mgr, arg1, out_buf);
-    if (!__atomic_load_n(&ad_proxy_og_caution_active, __ATOMIC_ACQUIRE) || !mgr || !out_buf)
+    uint32_t kind = __atomic_load_n(&ad_proxy_og_caution_active, __ATOMIC_ACQUIRE);
+    if (!kind || !mgr || !out_buf)
         return;
     uint16_t cur = *(const uint16_t *)((const uint8_t *)mgr + 0x18u);
     if (cur == (uint16_t)OG_INHIBIT_CAUTION_FALLBACK) {
-        *(const uint32_t **)out_buf = og_proxy_caution_strings;
+        *(const uint32_t **)out_buf = (kind == 2u) ? og_58k_ntsc_caution_strings : og_proxy_caution_strings;
     } else {
         __atomic_store_n(&ad_proxy_og_caution_active, 0u, __ATOMIC_RELEASE);
     }
@@ -950,7 +1003,10 @@ void port_inhibit_caution_get_data(void *mgr, void *arg1, void *out_buf)
 
 void port_inhibit_caution_clear(void *mgr, uint32_t id)
 {
-    __atomic_store_n(&ad_proxy_og_caution_active, 0u, __ATOMIC_RELEASE);
+    /* Main 6.10: Only clear ad_proxy_og_caution_active when clearing fallback caution 0x0395,
+     * preventing unrelated caution clears from wiping an active Proxy/5.8K message early. */
+    if ((uint16_t)id == (uint16_t)OG_INHIBIT_CAUTION_FALLBACK)
+        __atomic_store_n(&ad_proxy_og_caution_active, 0u, __ATOMIC_RELEASE);
     stock_inhibit_caution_clear(mgr, id);
 }
 
@@ -1034,10 +1090,20 @@ int og_35k_hd_active(void)
 
 int og_fps_lock_hs4k_active(void)
 {
-    if (!og_movie_dial_active() || !r358_ff_active())
+    if (!og_movie_dial_active())
         return 0;
-    const volatile uint32_t *fmt = native_format_get();
-    return (fmt && *fmt == RAW_XAVC_HS_4K) ? 1 : 0;
+    if (r358_ff_active()) {
+        const volatile uint32_t *fmt = native_format_get();
+        return (fmt && *fmt == RAW_XAVC_HS_4K) ? 1 : 0;
+    }
+    return any_active_mode_in_mask(1u << OG_58K_HS_4K);
+}
+
+int og_fps_lock_sihd_active(void)
+{
+    if (!og_movie_dial_active() || r358_ff_active())
+        return 0;
+    return any_active_mode_in_mask(1u << OG_58K_SI_HD);
 }
 
 int og_fps_lock_s4k_kind(void)
@@ -1063,6 +1129,92 @@ int port_s4k_fps_leaf_disabled(void)
     if (og_fps_lock_s4k_kind() != 0)
         return 1;
     return previous_s4k_fps_leaf_disabled();
+}
+
+int port_sihd_fps_leaf_disabled(void)
+{
+    if (og_fps_lock_sihd_active())
+        return 1;
+    return previous_sihd_fps_leaf_disabled();
+}
+
+/* Main 6.21: Lock-free 0x0882 5.8K PAL 50p wire query (returns 7=0xA9, 8=0xAA, or 0).
+ * Safe to invoke from 0x359F2CC, 0x35F8DF8, 0x35E5474, and 0x35F2DE0 in any thread/lock context. */
+uint32_t og_58k_wire_active(void)
+{
+    const volatile uint32_t *dial = native_mode();
+    /* Main 6.10: Require live Movie dial so Still Photo / Direct Rec transitions never get 5.8K wire overrides! */
+    if (!dial || *dial != OG_DIAL_MOVIE || !og_movie_dial_active() ||
+        og_sq_mode_active() || r358_ff_active() || is_ntsc_system())
+        return 0u;
+    uint32_t phase = __atomic_load_n(&ad_phase, __ATOMIC_ACQUIRE);
+    if (phase == AD_WAIT_HD_SEQ || phase == AD_WAIT_HD_SETTLE)
+        return 0u;
+    og_mode mode = (og_mode)__atomic_load_n(&ad_applied_mode, __ATOMIC_ACQUIRE);
+    if (!og_mode_is_58k(mode)) {
+        /* Lock-free in-memory hint for 0x40A2/0x40A3 arriving on boot/resume right before 0x359F2CC. */
+        if (phase == AD_IDLE && !__atomic_load_n(&ad_mr_loading, __ATOMIC_ACQUIRE) &&
+            __atomic_load_n(&ad_need_cp_verify, __ATOMIC_ACQUIRE) &&
+            __atomic_load_n(&ad_saved_loaded, __ATOMIC_ACQUIRE)) {
+            og_mode saved = (og_mode)__atomic_load_n(&ad_saved_mode, __ATOMIC_ACQUIRE);
+            if (og_mode_is_58k(saved))
+                mode = saved;
+            else
+                return 0u;
+        } else {
+            return 0u;
+        }
+    }
+    const volatile uint32_t *fmt = native_format_get();
+    if (!fmt)
+        return 0u;
+    if (mode == OG_58K_HS_4K) {
+        const volatile uint32_t *fp = native_hs_frame_get();
+        if ((*fmt != RAW_XAVC_HS_4K && phase != AD_WAIT_TARGET_SEQ) || (fp && *fp != 1u))
+            return 0u;
+        return (uint32_t)OG_58K_HS_4K;
+    }
+    const volatile uint32_t *fp = native_sihd_frame_get();
+    if ((*fmt != RAW_XAVC_S_I_HD && phase != AD_WAIT_TARGET_SEQ) || (fp && *fp != 1u))
+        return 0u;
+    return (uint32_t)OG_58K_SI_HD;
+}
+
+/* Hooked at 0x359F2CC (single entry covering all 5 CP format_input callers):
+ * Promotes saved 5.8K mode synchronously on boot/STR/Photo->Movie/Playback->Movie so CMD 0x4000
+ * carries 4K/HEVC/PAL50p/"FULL" + message[19]=0xA9/0xAA on the very first pass with zero bounce. */
+void og_58k_prepare_format_input(uint32_t *req)
+{
+    const volatile uint32_t *dial = native_mode();
+    if (!req || !dial || *dial != OG_DIAL_MOVIE || !og_movie_dial_active() ||
+        og_sq_mode_active() || r358_ff_active() || is_ntsc_system())
+        return;
+    uint32_t phase = __atomic_load_n(&ad_phase, __ATOMIC_ACQUIRE);
+    if (phase == AD_IDLE && !__atomic_load_n(&ad_mr_loading, __ATOMIC_ACQUIRE) &&
+        __atomic_load_n(&ad_need_cp_verify, __ATOMIC_ACQUIRE)) {
+        og_mode want = ensure_saved_mode();
+        if (og_mode_is_58k(want)) {
+            og_movie_observation obs;
+            if (read_raw_observation(&obs, want) == 0 &&
+                obs.movie && !obs.recording && !obs.writer_busy &&
+                carrier_ok_for(&obs, want)) {
+                clear_stale_fw_if_needed();
+                __atomic_store_n(&ad_applied_mode, (uint32_t)want, __ATOMIC_RELEASE);
+                __atomic_store_n(&ad_mr_recall_pending, 0u, __ATOMIC_RELEASE);
+                __atomic_store_n(&ad_auto_faulted, 0u, __ATOMIC_RELEASE);
+                ad_context_id++;
+            }
+        }
+    }
+    if (!og_58k_wire_active())
+        return;
+    req[1] = 4u;          /* 4K size -> CP message[8]=3 */
+    req[2] = 2u;          /* HEVC/HS codec family */
+    req[3] = 18u;         /* PAL 50p -> CP message[9]=1 */
+    req[4] = 1u;
+    req[5] = 0u;
+    req[6] = 0x4c4c4655u; /* "FULL" wire marker */
+    req[7] = 0u;          /* 10-bit DCE50% YC from CP */
 }
 
 /* Main 7.28/7.29: Authoritative lock-free S&Q + Timelapse detection matching Sony's 0x2e28e20 (is_sq)
@@ -1194,9 +1346,9 @@ int og_movie_adapter_commit_deferred(uint32_t alias)
     int is_ff = (alias == ALIAS_FF_S4K || alias == ALIAS_FF_HS4K) ? 1 : 0;
     og_mode mode = OG_OFF;
     if (!is_ff) {
-        if (alias < OG_NATIVE_ALIAS_4K || alias > OG_NATIVE_ALIAS_LAST)
+        mode = og_alias_to_mode(alias);
+        if (mode == OG_OFF)
             return OG_SWITCH_INVALID;
-        mode = (og_mode)(1u + (alias - OG_NATIVE_ALIAS_4K));
     }
 
     og_movie_observation obs;
@@ -1209,12 +1361,20 @@ int og_movie_adapter_commit_deferred(uint32_t alias)
             return OG_SWITCH_UNSUPPORTED;
     } else {
         if ((og_mode_is_og32(mode) && obs.proxy) ||
+            (og_mode_is_58k(mode) && obs.ntsc) ||
             (obs.readout != OG_READOUT_FULL && obs.readout != OG_READOUT_FORCED_CROP))
             return OG_SWITCH_UNSUPPORTED;
     }
 
     port_ensure_event_runtime();
     abort_active_phase(0);
+    /* Main 6.10: Reset adapter_engine.phase alongside abort_active_phase(0) so AD_DEFERRED_COMPLETE
+     * cannot leave adapter_engine wedged in OG_SWITCH_WAITING. */
+    if (__atomic_load_n(&ad_inited, __ATOMIC_ACQUIRE) &&
+        adapter_engine.phase != OG_SWITCH_IDLE) {
+        adapter_engine.phase = OG_SWITCH_IDLE;
+        adapter_engine.result = OG_SWITCH_OK;
+    }
 
     int slot_idx = current_mr_slot_idx();
     uint32_t persist_slot0 = (slot_idx <= 0) ? 1u : 0u;
@@ -1255,7 +1415,7 @@ int og_movie_adapter_commit_deferred(uint32_t alias)
 
     apply_target_carrier_params(&target, obs.ntsc, 0, alias);
 
-    uint32_t carrier_alias = og_mode_is_35k_hd(mode) ? ALIAS_XAVC_S_HD : ALIAS_XAVC_S_4K;
+    uint32_t carrier_alias = mode_to_carrier_alias(mode);
     (void)og_native_menu_stock_commit(carrier_alias);
 
     mark_deferred_off_state();
@@ -1616,6 +1776,7 @@ static void maybe_trigger_lcd_refresh(void)
         if ((e1 & 1u) == 0u) {
             for (unsigned i = 0u; i < VDF_YUV_LAYOUT_LEN; i++)
                 pkt[i] = ad_yuv_pkt[i];
+            __atomic_thread_fence(__ATOMIC_ACQUIRE);
             uint32_t e2 = __atomic_load_n(&ad_yuv_epoch, __ATOMIC_ACQUIRE);
             if (e1 == e2)
                 captured = 1;
@@ -1691,6 +1852,16 @@ static int carrier_ok_for(const og_movie_observation *obs, og_mode mode)
                (obs->readout == OG_READOUT_FULL || obs->readout == OG_READOUT_FORCED_CROP) &&
                og_fps_matches_tv(obs->config.frame_rate, obs->ntsc);
     }
+    if (mode == OG_58K_HS_4K) {
+        return !obs->ntsc && obs->config.format == RAW_XAVC_HS_4K &&
+               obs->config.frame_rate == 1u &&
+               (obs->readout == OG_READOUT_FULL || obs->readout == OG_READOUT_FORCED_CROP);
+    }
+    if (mode == OG_58K_SI_HD) {
+        return !obs->ntsc && obs->config.format == RAW_XAVC_S_I_HD &&
+               obs->config.frame_rate == 1u &&
+               (obs->readout == OG_READOUT_FULL || obs->readout == OG_READOUT_FORCED_CROP);
+    }
     return 0;
 }
 
@@ -1714,6 +1885,7 @@ static int read_raw_observation(og_movie_observation *out, og_mode mode_hint)
     const volatile uint32_t *fps_p = native_frame_get();
     const volatile uint32_t *hs_fps_p = native_hs_frame_get();
     const volatile uint32_t *shd_fps_p = native_shd_frame_get();
+    const volatile uint32_t *sihd_fps_p = native_sihd_frame_get();
     const volatile uint32_t *qual24_p = native_quality_get();
     const volatile uint32_t *qual25_p = native_s4k25_quality_get();
     const volatile uint32_t *ntsc_p = native_ntsc_get();
@@ -1736,8 +1908,10 @@ static int read_raw_observation(og_movie_observation *out, og_mode mode_hint)
 
     uint32_t fmt = *fmt_p;
     int ntsc = (*ntsc_p == 0u) ? 1 : 0;      /* 0=NTSC, 1=PAL */
-    uint32_t fps = og_mode_is_35k_hd(mode_hint) ? (shd_fps_p ? *shd_fps_p : 0u) : *fps_p;
-    uint32_t qual = og_mode_is_35k(mode_hint) ? 0u : (ntsc ? *qual24_p : *qual25_p);
+    uint32_t fps = og_mode_is_35k_hd(mode_hint) ? (shd_fps_p ? *shd_fps_p : 0u) :
+                   (mode_hint == OG_58K_HS_4K) ? (hs_fps_p ? *hs_fps_p : 0u) :
+                   (mode_hint == OG_58K_SI_HD) ? (sihd_fps_p ? *sihd_fps_p : 0u) : *fps_p;
+    uint32_t qual = (og_mode_is_35k(mode_hint) || og_mode_is_58k(mode_hint)) ? 0u : (ntsc ? *qual24_p : *qual25_p);
     /* Bidirectional Proxy <-> OpenGate mutual exclusion (Direction A: Proxy ON -> OG greyed out):
      * PRM 0x5a7 (0x28f5218 -> 0x7fec8b0), proven by convert2proxyParams (0x3605b38) & live 6.99/7.00 dumps:
      * 0 = PROXY_RECORDING_ON, 1 = PROXY_RECORDING_OFF, 2 = INVALID. */
@@ -1815,7 +1989,7 @@ static int adapter_submit(void *unused, uint64_t request_id, const og_movie_conf
         return -1;
     uint32_t alias = (target->mode == OG_OFF)
                          ? raw_to_alias(target->format)
-                         : (og_mode_is_35k_hd(target->mode) ? ALIAS_XAVC_S_HD : ALIAS_XAVC_S_4K);
+                         : mode_to_carrier_alias(target->mode);
     if (!alias) return -2;
 
     port_ensure_event_runtime();
@@ -2031,6 +2205,11 @@ static int adapter_observe(og_movie_observation *out)
                 adapter_engine.active.quality = out->config.quality;
             }
         }
+    } else if (phase == AD_IDLE && !out->movie &&
+               __atomic_load_n(&ad_inited, __ATOMIC_ACQUIRE) &&
+               adapter_engine.phase == OG_SWITCH_FAULT) {
+        adapter_engine.phase = OG_SWITCH_IDLE;
+        adapter_engine.result = OG_SWITCH_OK;
     }
     return 0;
 }
@@ -2143,17 +2322,22 @@ int proxy_observe_disconnect(proxy_reply *rep, uint32_t n, uint32_t reply_id, co
     return rc;
 }
 
-static int proxy_routes_down(void)
+static int proxy_routes_idle(void)
 {
-    uint32_t state = __atomic_load_n(&ad_proxy_disconnects, __ATOMIC_ACQUIRE);
-    if ((state & 3u) != 3u) return 0;
     uint32_t found = 0;
     for (unsigned i = 0; i < 50; ++i) {
         uint32_t bit = proxy_pin_bit(native_pin_routes[i].src);
         if (bit && native_pin_routes[i].connected != 0u) return 0;
         found |= bit;
     }
-    return found == 3u && state == __atomic_load_n(&ad_proxy_disconnects, __ATOMIC_ACQUIRE);
+    return found == 3u;
+}
+
+static int proxy_routes_down(void)
+{
+    uint32_t state = __atomic_load_n(&ad_proxy_disconnects, __ATOMIC_ACQUIRE);
+    if ((state & 3u) != 3u) return 0;
+    return proxy_routes_idle() && state == __atomic_load_n(&ad_proxy_disconnects, __ATOMIC_ACQUIRE);
 }
 
 static void invalidate_proxy(void)
@@ -2185,7 +2369,12 @@ static void sync_cp_proxy_mode(int rebuilding)
     uint32_t epoch = __atomic_load_n(&ad_proxy_epoch, __ATOMIC_ACQUIRE);
     uint32_t target = (uint32_t)want + 1u;
     uint32_t requested = __atomic_load_n(&ad_proxy_requested, __ATOMIC_ACQUIRE);
-    if (want == OG_PROXY_OFF && requested != target && !proxy_routes_down()) goto done;
+    /* Main 6.10: On graph rebuild (before_cp_format after Photo/Playback/MR), allow SET_PROXY(OFF)
+     * whenever all proxy pins are already disconnected (proxy_routes_idle), preventing CP 0x117194
+     * from staying permanently stuck ON after disabling Proxy outside Live Movie. */
+    if (want == OG_PROXY_OFF && requested != target &&
+        !(rebuilding ? proxy_routes_idle() : proxy_routes_down()))
+        goto done;
     uint64_t now = r359_monotonic_ms();
     if (requested == target) {
         if (rebuilding || !r358_ff_active()) goto done;
@@ -2233,7 +2422,7 @@ void og_movie_adapter_on_power_on(void)
     og_mode applied = (og_mode)__atomic_load_n(&ad_applied_mode, __ATOMIC_ACQUIRE);
     if (applied != OG_OFF && !r358_ff_active()) {
         int ntsc = is_ntsc_system();
-        if (og_sq_mode_active()) {
+        if (!og_movie_dial_active()) {
             (void)og_fw_mpr_set_mode(OG_OFF, ntsc);
             __atomic_store_n(&ad_applied_mode, (uint32_t)OG_OFF, __ATOMIC_RELEASE);
             __atomic_store_n(&og_35k_size_advanced, 0u, __ATOMIC_RELEASE);
@@ -2310,12 +2499,17 @@ void og_movie_adapter_on_exit_rec(int32_t result)
 int og_movie_adapter_before_cp_format(uint8_t size, uint8_t sysfr)
 {
     sync_cp_proxy_mode(1);
-    if (og_sq_mode_active()) {
-        /* Main 7.28: NEVER carry over or pre-apply custom OG/3.5K/FF state into S&Q/Timelapse
-         * (prevents CP/MPR 0x5002 mismatch -> FATAL GetInfo.cpp:1891 / BizBB watchdog reboot).
-         * Retire live CP/MPR/FF state cleanly WITHOUT touching saved Movie MR/M slots! */
-        (void)retire_applied_og_mode(0, 1);
-        if (r358_ff_active())
+    if (!og_movie_dial_active()) {
+        /* Main 7.28 / 6.06:
+         * - In S&Q/Timelapse (og_sq_mode_active()): retire live CP/MPR/FF immediately.
+         * - In Still Photo: Sony invokes before_cp_format() ~236 ms AFTER CP 0x2038 (0x0880/0x08c0 -> 0x5020)
+         *   and ~400 ms AFTER MPR 0x1031 (ad_mpr_standby==0). Gate Photo retirement on !ad_mpr_standby so we
+         *   NEVER tear a live 4K/5.7K OG stream mid-frame while still retiring CP/MPR cleanly once 0x5020 is live. */
+        if (!__atomic_load_n(&ad_rec_active, __ATOMIC_ACQUIRE) &&
+            !__atomic_load_n(&ad_writer_busy, __ATOMIC_ACQUIRE) &&
+            (og_sq_mode_active() || !__atomic_load_n(&ad_mpr_standby, __ATOMIC_ACQUIRE)))
+            (void)retire_applied_og_mode(0, 1);
+        if (og_sq_mode_active() && r358_ff_active())
             (void)og_mr_sync_ff(0u, 0u);
         return 0;
     }
@@ -2355,7 +2549,7 @@ int og_movie_adapter_before_cp_format(uint8_t size, uint8_t sysfr)
         uint8_t exp_sysfr = obs.ntsc ? (uint8_t)CP_SYSFR_24P : (uint8_t)CP_SYSFR_25P;
         if (size != (uint8_t)CP_SIZE_4K || sysfr != exp_sysfr)
             return 0;
-    } else if (og_mode_is_35k_og(want)) {
+    } else if (og_mode_is_35k_og(want) || og_mode_is_58k(want)) {
         if (size != (uint8_t)CP_SIZE_4K)
             return 0;
     } else if (og_mode_is_35k_hd(want)) {
@@ -2426,12 +2620,13 @@ static void fail_current_switch(int native_err)
 
 static int fw_mode_matches(og_mode expected)
 {
+    uint32_t wire = og_mode_is_58k(expected) ? (uint32_t)OG_OFF : (uint32_t)expected;
     uint32_t cp_mode = 0u, mpr_mode = 0u;
     if (og_fw_cp_get_mode(&cp_mode) != 0)
         return -1;
     if (og_fw_mpr_get_mode(&mpr_mode) != 0)
         return -1;
-    return (cp_mode == (uint32_t)expected && mpr_mode == (uint32_t)expected) ? 1 : 0;
+    return (cp_mode == wire && mpr_mode == wire) ? 1 : 0;
 }
 
 static void sync_slot0_ff_state(void)
@@ -2645,6 +2840,7 @@ void og_movie_adapter_tick(void)
     if (__atomic_load_n(&ad_mr_loading, __ATOMIC_ACQUIRE))
         return;
     vdf_blank_tick();
+    ap_lut_sync_custcl_domain();
     uint32_t phase = __atomic_load_n(&ad_phase, __ATOMIC_ACQUIRE);
     if (phase == AD_IDLE) {
         og_native_menu_tick_cleanup();
@@ -2831,7 +3027,7 @@ void og_movie_adapter_tick(void)
                 mode_ok = ok &&
                           __atomic_load_n(&ad_cp_size, __ATOMIC_ACQUIRE) == CP_SIZE_4K &&
                           __atomic_load_n(&ad_cp_sysfr, __ATOMIC_ACQUIRE) == exp_sysfr;
-            } else if (og_mode_is_35k_og(ad_target_cfg.mode)) {
+            } else if (og_mode_is_35k_og(ad_target_cfg.mode) || og_mode_is_58k(ad_target_cfg.mode)) {
                 mode_ok = ok && __atomic_load_n(&ad_cp_size, __ATOMIC_ACQUIRE) == CP_SIZE_4K;
             } else {
                 mode_ok = ok && __atomic_load_n(&ad_cp_size, __ATOMIC_ACQUIRE) == CP_SIZE_HD;

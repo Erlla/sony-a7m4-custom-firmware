@@ -29,6 +29,14 @@ static int custom_option_disabled(uint32_t alias, uint32_t *out)
         *out = (uint32_t)og_native_menu_disabled_hd();
         return 1;
     }
+    if (alias == OG_NATIVE_ALIAS_58K_4K) {
+        *out = (uint32_t)og_native_menu_disabled_58k_4k();
+        return 1;
+    }
+    if (alias == OG_NATIVE_ALIAS_58K_HD) {
+        *out = (uint32_t)og_native_menu_disabled_58k_hd();
+        return 1;
+    }
     if (alias == OG_NATIVE_ALIAS_FF_S4K || alias == OG_NATIVE_ALIAS_FF_HS4K) {
         if (!og_movie_or_still_menu_allowed() || og_manual_apsc_crop_active()) {
             *out = 1u;
@@ -75,6 +83,8 @@ void og_movie_register(enum og_menu_registry kind, void *map)
         OG_TITLE_NATIVE_35K_S_OG,
         OG_TITLE_NATIVE_35K_S_HD,
         OG_TITLE_NATIVE_35K_HS_HD,
+        OG_TITLE_NATIVE_58K_4K,
+        OG_TITLE_NATIVE_58K_HD,
     };
     installed = og_native_menu_install(native_file_format_leaf, maps[OG_REG_leaf],
         maps[OG_REG_option], maps[OG_REG_parent], maps[OG_REG_secondary],

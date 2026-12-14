@@ -1,0 +1,599 @@
+/*
+ * Native VFX MLUT (17x17x17 3D-LUT + Built-in Look + EI Gain) engine for ILCE-7M4.
+ * Ported from xcsilent/a7iv-video-extensions (Apache-2.0, commit 32c744a) onto
+ * unified main CP extension space (.stream @ 0x01566010..0x01568000, bridges @ 0x01045720+).
+ *
+ * Freestanding Thumb-2 C: no .data, no .bss, no libgcc division helpers.
+ */
+#include <stdint.h>
+
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef int32_t  s32;
+
+typedef s32  (*fn_act_tsk_t)(s32 tskid);
+typedef s32  (*fn_clr_int_t)(s32 intno);
+typedef s32  (*fn_ena_int_t)(u32 intno);
+typedef s32  (*fn_dmac_open_t)(u32 ch);
+typedef s32  (*fn_vfx_handle_ch_t)(s32 type, u32 handle, u32 *ch);
+typedef u32  (*fn_mlut_apply_desc_t)(u32 ch, const u32 *desc);
+typedef s32  (*fn_uipc_alloc_t)(u32 qid, void **msg, u32 sz, u32 flg);
+typedef void (*fn_uipc_set_src_t)(void *msg, u32 qid);
+typedef s32  (*fn_uipc_send_t)(u32 qid, void *msg);
+typedef s32  (*fn_uipc_free_t)(u32 qid, void *msg);
+typedef s32  (*fn_mtx_t)(s32 mtxid);
+typedef u32  (*fn_get_lookname_t)(u32 a1, u32 a2, u32 a3, u32 a4, u32 a5);
+typedef s32  (*fn_mlut_exec_cmd_t)(const u32 *msg);
+
+#define CP_ACT_TSK         ((fn_act_tsk_t)0x005567D8u)
+#define CP_CLR_INT         ((fn_clr_int_t)0x00576EFCu)
+#define CP_ENA_INT         ((fn_ena_int_t)0x0054C984u)
+#define CP_DMAC_OPEN       ((fn_dmac_open_t)0x00AD71FDu)
+#define CP_VFX_HANDLE_CH   ((fn_vfx_handle_ch_t)0x004B56A1u)
+#define CP_MLUT_APPLY_DESC ((fn_mlut_apply_desc_t)0x00A64A3Bu)
+#define CP_UIPC_ALLOC      ((fn_uipc_alloc_t)0x004CC3ADu)
+#define CP_UIPC_SET_SRC    ((fn_uipc_set_src_t)0x00ACC4D3u)
+#define CP_UIPC_SEND       ((fn_uipc_send_t)0x004CBCE1u)
+#define CP_UIPC_FREE       ((fn_uipc_free_t)0x004CC4A9u)
+#define CP_LOCK_MTX        ((fn_mtx_t)0x00549F50u)
+#define CP_UNLOCK_MTX      ((fn_mtx_t)0x00549908u)
+#define CP_GET_LOOKNAME    ((fn_get_lookname_t)0x00458D69u)
+
+#define MLUT_TASK_ID       160
+#define MLUT_DMAC_CH       5u
+#define MLUT_DMAC_IRQ      0x17Fu
+#define MLUT_UIPC_QID      0x02AE085Au
+#define MLUT_USER_BYTES    0xBB80u
+#define MLUT_USER_WORDS    0x2EE0u
+#define MLUT_CONFIG_WORDS  31u
+#define MLUT_CONFIG_ENABLE 0x4C334443u
+#define MLUT_DMA_CHAIN     0x01FFCC44u
+#define CP_DESIRED_STATE_G 0x010FE5D0u
+#define CP_DESIRED_MTX_ID  30
+#define MLUT_FW_STATE      ((volatile u32 *)0x01451B0Cu)
+#define MLUT_FW_LOOK       ((volatile u32 *)0x01451B10u)
+#define MLUT_FW_TAG        ((volatile u32 *)0x01451B20u)
+#define MLUT_DMA_PENDING   ((volatile uint8_t *)0x014F727Eu)
+/* Zero-initialized CP BSS tail (0x01566000..0x01566040, auto-zeroed by native 0x574CE0). */
+#define MLUT_DMA_SENT      ((volatile u32 *)0x01566010u)
+#define MLUT_DMA_DONE      ((volatile u32 *)0x01566014u)
+#define MLUT_PRE_HANDLE    ((volatile u32 *)0x01566018u)
+#define MLUT_DISPLAY_OFF   ((volatile u32 *)0x0156601Cu)
+#define MLUT_DIAG          ((volatile u32 *)0x01566020u) /* [0..6] = 0x20..0x3B */
+#define MLUT_DMA_ORIG_CB   ((volatile u32 *)0x0156603Cu)
+
+#define VFX_BASE_TBL       ((const u32 *)0x00D54FECu)
+#define VFX_SH1100_TBL     ((volatile u32 *)0x01464600u)
+#define VFX_SH_DUMMY       ((volatile u32 *)0x014645ECu)
+#define MLUT_DUMMY_RB      ((volatile u32 *)0x0145C5C8u)
+#define MLUT_DBG_OVERRIDE  ((volatile uint8_t *)0x0143C9F5u)
+#define MLUT_ON_DESC_TBL   0x0145EDC8u
+
+struct ddr_map_entry {
+    u64 cp_base;
+    u64 cp_alias;
+    u64 ap_base;
+    u64 size;
+};
+#define CP_DDR_MAP_TBL     ((const struct ddr_map_entry *)0x00B9B5B0u)
+
+static inline void dsb_sy(void) {
+    __asm__ volatile ("dsb sy" ::: "memory");
+}
+
+static inline volatile u32 *mlut_reg(u32 ch, u32 off) {
+    return (volatile u32 *)(0xF4009000u + (ch << 20) + off);
+}
+
+static void mlut_wr(u32 ch, u32 off, u32 val) {
+    volatile u32 *p = mlut_reg(ch, off);
+    *p = val;
+    *MLUT_DUMMY_RB = *p;
+    dsb_sy();
+}
+
+static void mlut_or(u32 ch, u32 off, u32 mask) {
+    volatile u32 *p = mlut_reg(ch, off);
+    *p = *p | mask;
+    *MLUT_DUMMY_RB = *p;
+    dsb_sy();
+}
+
+static void mlut_clkrst_init(u32 ch) {
+    static const uint8_t offs[4] = { 0x04u, 0x0Cu, 0x08u, 0x00u };
+    for (u32 i = 0; i < 4u; ++i) {
+        volatile u32 *p = mlut_reg(ch, offs[i]);
+        *p = *p | 1u;
+        *p = *p | 0x10000u;
+        *MLUT_DUMMY_RB = (*p >> 16) & 1u;
+        dsb_sy();
+    }
+}
+
+static void mlut_clkrst_start(u32 ch) {
+    mlut_or(ch, 0x04u, 1u);
+    mlut_or(ch, 0x0Cu, 1u);
+    mlut_or(ch, 0x08u, 1u);
+    mlut_or(ch, 0x00u, 1u);
+}
+
+static void mlut_clkrst_stop(u32 ch) {
+    mlut_or(ch, 0x04u, 1u);
+    mlut_or(ch, 0x0Cu, 1u);
+}
+
+static s32 ch_to_range(u32 ch, u32 *lo, u32 *hi) {
+    if (ch <= 3u) { *lo = ch; *hi = ch; return 0; }
+    if (ch == 4u) { *lo = 0u; *hi = 3u; return 0; }
+    if (ch == 5u) { *lo = 0u; *hi = 1u; return 0; }
+    if (ch == 6u) { *lo = 2u; *hi = 3u; return 0; }
+    return 1;
+}
+
+static void vfx_set_sh1100_bit(u32 ch, u32 bit, u32 val) {
+    u32 lo = 0, hi = 0;
+    u32 mask = 1u << bit;
+    if (ch_to_range(ch, &lo, &hi) != 0)
+        return;
+    for (u32 i = lo; i <= hi; ++i) {
+        u32 cur = VFX_SH1100_TBL[i];
+        u32 next = val ? (cur | mask) : (cur & ~mask);
+        volatile u32 *reg = (volatile u32 *)(VFX_BASE_TBL[i] + 0x1100u);
+        *reg = next;
+        VFX_SH1100_TBL[i] = next;
+        *VFX_SH_DUMMY = *reg;
+        dsb_sy();
+    }
+}
+
+static u32 vfx_all_bit21_set(u32 ch) {
+    u32 lo = 0, hi = 0;
+    if (ch_to_range(ch, &lo, &hi) != 0)
+        return 0u;
+    for (u32 i = lo; i <= hi; ++i) {
+        if (((VFX_SH1100_TBL[i] >> 21) & 1u) == 0u)
+            return 0u;
+    }
+    return 1u;
+}
+
+static s32 resolve_handle(const u32 *handle_ptr, u32 *ch_out) {
+    if (!handle_ptr)
+        return 1;
+    u32 handle = *handle_ptr;
+    if (CP_VFX_HANDLE_CH(0, handle, ch_out) == 0)
+        return 0;
+    return CP_VFX_HANDLE_CH(1, handle, ch_out);
+}
+
+static void mlut_zero_subblock(u32 ch, u32 desc_id) {
+    static const u32 zeros[4] = { 0u, 0u, 0u, 0u };
+    for (u32 idx = 0; idx < 19u; ++idx) {
+        const u32 *slot = (const u32 *)(MLUT_ON_DESC_TBL + idx * 0x90u);
+        if (slot[0] == desc_id) {
+            u32 desc[3];
+            desc[0] = slot[1];
+            desc[1] = (u32)(uintptr_t)zeros;
+            desc[2] = slot[3];
+            if (desc[2] <= 4u)
+                CP_MLUT_APPLY_DESC(ch, desc);
+            return;
+        }
+    }
+}
+
+static s32 mlut_uipc_post(u32 w0, u32 w1, u32 w2, u32 w3, u32 w5, u32 w6, u32 l3d_on) {
+    void *buf = 0;
+    s32 rc = CP_UIPC_ALLOC(MLUT_UIPC_QID, &buf, 0x38u, 0u);
+    MLUT_DIAG[2] = (u32)rc;
+    if (rc != 0 || !buf)
+        return 1;
+    CP_UIPC_SET_SRC(buf, MLUT_UIPC_QID);
+    volatile u32 *dst = (volatile u32 *)buf;
+    dst[0] = w0;
+    dst[1] = w1;
+    dst[2] = w2;
+    dst[3] = w3;
+    dst[4] = MLUT_UIPC_QID;
+    dst[5] = w5;
+    dst[6] = w6;
+    for (u32 i = 7u; i < 13u; ++i)
+        dst[i] = l3d_on;
+    dst[13] = 0u;
+    rc = CP_UIPC_SEND(MLUT_UIPC_QID, buf);
+    MLUT_DIAG[3] = (u32)rc;
+    if (rc != 0) {
+        CP_UIPC_FREE(MLUT_UIPC_QID, buf);
+        return 1;
+    }
+    return 0;
+}
+
+static u32 ap_phys_to_cp(u64 ap_phys) {
+    for (u32 i = 0; i < 4u; ++i) {
+        u64 ab = CP_DDR_MAP_TBL[i].ap_base;
+        u64 sz = CP_DDR_MAP_TBL[i].size;
+        if (ap_phys >= ab && (ap_phys - ab) < sz)
+            return (u32)((ap_phys - ab) + CP_DDR_MAP_TBL[i].cp_base);
+    }
+    if (ap_phys >= 0x80000000ULL && ap_phys < 0xFE000000ULL)
+        return (u32)ap_phys;
+    return 0u;
+}
+
+static u32 udiv32(u32 num, u32 den) {
+    u32 q = 0u, rem = 0u;
+    if (den == 0u)
+        return 0u;
+    for (s32 i = 31; i >= 0; --i) {
+        rem = (rem << 1) | ((num >> i) & 1u);
+        if (rem >= den) {
+            rem -= den;
+            q |= (1u << i);
+        }
+    }
+    return q;
+}
+
+static void k60_mlut_dma_done(s32 rc) {
+    /* Task 160 is the SOLE writer of MLUT_DMA_DONE (monotonic +1 per completed job);
+     * SyncTask is the SOLE writer of MLUT_DMA_SENT -> zero shared-writer race & exact pipelined counting. */
+    u32 cb = *MLUT_DMA_ORIG_CB;
+    *MLUT_DMA_DONE = *MLUT_DMA_DONE + 1u;
+    dsb_sy();
+    if (cb)
+        ((void (*)(s32))(uintptr_t)cb)(rc);
+}
+
+void k60_mlut_boot_init(void) {
+    *MLUT_DMA_SENT = 0u;
+    *MLUT_DMA_DONE = 0u;
+    *MLUT_PRE_HANDLE = 0u;
+    *MLUT_DISPLAY_OFF = 0u;
+    *MLUT_DMA_ORIG_CB = 0u;
+    *MLUT_DBG_OVERRIDE = 0u;
+    (void)CP_ACT_TSK(MLUT_TASK_ID);
+    (void)CP_CLR_INT((s32)MLUT_DMAC_IRQ);
+    (void)CP_ENA_INT(MLUT_DMAC_IRQ);
+    (void)CP_DMAC_OPEN(MLUT_DMAC_CH);
+}
+
+static u32 vfx_all_10fc_bypassed(u32 ch) {
+    u32 lo = 0, hi = 0;
+    if (ch_to_range(ch, &lo, &hi) != 0)
+        return 1u;
+    for (u32 i = lo; i <= hi; ++i) {
+        u32 mux = *(volatile u32 *)(VFX_BASE_TBL[i] + 0x10FCu);
+        if ((mux & 0x3u) == 0u || (mux & 0x10u) == 0u ||
+            (mux & 0x100u) == 0u || (mux & 0x1000u) == 0u)
+            return 0u;
+    }
+    return 1u;
+}
+
+s32 k60_mlut_pre(u32 *handle_ptr) {
+    u32 ch = 8u;
+    if (resolve_handle(handle_ptr, &ch) != 0 || ch >= 7u)
+        return 1;
+    MLUT_DIAG[0] = MLUT_DIAG[0] + 1u;
+    if (!vfx_all_bit21_set(ch)) {
+        vfx_set_sh1100_bit(ch, 21u, 1u);
+        mlut_clkrst_init(ch);
+    } else if (vfx_all_10fc_bypassed(ch)) {
+        mlut_or(ch, 0x08u, 1u);
+        mlut_clkrst_start(ch);
+    }
+    vfx_set_sh1100_bit(ch, 28u, 0u);
+    static const uint8_t ids[6] = { 3u, 4u, 5u, 11u, 12u, 13u };
+    for (u32 i = 0; i < 6u; ++i)
+        mlut_zero_subblock(ch, ids[i]);
+    *MLUT_PRE_HANDLE = *handle_ptr;
+    return 0;
+}
+
+s32 k60_mlut_lookname(u32 lookname, u32 cb, u32 *handle_ptr) {
+    u32 ch = 8u;
+    if (resolve_handle(handle_ptr, &ch) != 0 || ch >= 7u)
+        return 1;
+    s32 rc;
+    if (lookname == 0u || lookname >= 30u) {
+        rc = 1;
+    } else if (!vfx_all_bit21_set(ch)) {
+        rc = 8;
+    } else {
+        MLUT_DIAG[1] = MLUT_DIAG[1] + 1u;
+        u32 prev_sent = *MLUT_DMA_SENT;
+        u32 wrap_cb = 0u;
+        if (cb) {
+            *MLUT_DMA_ORIG_CB = cb;
+            *MLUT_DMA_SENT = prev_sent + 1u;
+            dsb_sy();
+            wrap_cb = (u32)(uintptr_t)k60_mlut_dma_done | 1u;
+        }
+        if (mlut_uipc_post(0u, lookname, ch, wrap_cb, 0u, 0u, 0u) != 0) {
+            if (cb)
+                *MLUT_DMA_SENT = prev_sent;
+            rc = 1;
+        } else {
+            vfx_set_sh1100_bit(ch, 28u, 1u);
+            *MLUT_PRE_HANDLE = 0u;
+            rc = 0;
+        }
+    }
+    MLUT_DIAG[4] = (lookname << 16) | ((u32)rc & 0xFFu);
+    return rc;
+}
+
+s32 k60_mlut_ei_gain(u32 ei, u32 base_iso, u32 *handle_ptr) {
+    u32 ch = 8u;
+    if (resolve_handle(handle_ptr, &ch) != 0 || ch >= 7u || ei == 0u || base_iso == 0u)
+        return 1;
+    if (!vfx_all_bit21_set(ch))
+        return 8;
+    u32 g = udiv32(ei << 9, base_iso) & 0xFFFFu;
+    u32 shift = 0u;
+    while (g >= 0x2000u) {
+        g >>= 1;
+        ++shift;
+    }
+    if (shift > 12u)
+        shift = 12u;
+    u32 s = (shift + 3u) & 0xFu;
+    u32 s_pack = s | (s << 8) | (s << 16);
+    u32 g13 = g & 0x1FFFu;
+    mlut_wr(ch, 0x300u, 0u);
+    mlut_wr(ch, 0x304u, s_pack);
+    mlut_wr(ch, 0x308u, 0u);
+    mlut_wr(ch, 0x30Cu, 0u);
+    mlut_wr(ch, 0x310u, 0u);
+    mlut_wr(ch, 0x314u, g13 | (g13 << 16));
+    mlut_wr(ch, 0x318u, g13);
+    mlut_wr(ch, 0x31Cu, 0u);
+    mlut_wr(ch, 0x320u, 0u);
+    mlut_wr(ch, 0x324u, 0u);
+    mlut_wr(ch, 0x300u, 1u);
+    return 0;
+}
+
+void k60_mlut_config_enable(u32 *msg) {
+    u32 descriptor[3] = { msg[5], 0x400u, MLUT_CONFIG_WORDS };
+    u32 job[3] = { msg[2], 1u, (u32)(uintptr_t)descriptor };
+    typedef void (*chain_build_t)(u32 *, u32);
+    typedef s32 (*chain_run_t)(u32, u32);
+    s32 rc = -13;
+    if (msg[2] < 7u && msg[5] && !(msg[5] & 3u) && msg[6] == MLUT_CONFIG_WORDS) {
+        ((chain_build_t)0x0049BE95u)(job, MLUT_DMA_CHAIN);
+        rc = ((chain_run_t)0x00A64CA9u)(MLUT_DMA_CHAIN, 0u);
+    }
+    if (rc) {
+        if (msg[3])
+            ((void (*)(s32))(uintptr_t)msg[3])(rc);
+        return;
+    }
+    msg[0] = 2u;
+    ((fn_mlut_exec_cmd_t)0x00A64B05u)(msg);
+}
+
+s32 k60_mlut_user_lut(const u32 *lut_info, u32 lookname, u32 cb, u32 *handle_ptr) {
+    u32 ch = 8u;
+    if (!lut_info || resolve_handle(handle_ptr, &ch) != 0 || ch >= 7u)
+        return 1;
+    u64 ap_phys = ((u64)lut_info[1] << 32) | (u64)lut_info[0];
+    u32 size_bytes = lut_info[2];
+    s32 rc = 1;
+    if (lookname != 0u && lookname < 30u) {
+        if (!vfx_all_bit21_set(ch)) {
+            rc = 8;
+        } else {
+            MLUT_DIAG[1] = MLUT_DIAG[1] + 1u;
+            u32 cp_addr = ap_phys_to_cp(ap_phys);
+            if (size_bytes == MLUT_USER_BYTES && cp_addr && !(cp_addr & 3u) &&
+                cp_addr <= UINT32_MAX - MLUT_USER_BYTES - 124u &&
+                ap_phys_to_cp(ap_phys + MLUT_USER_BYTES + 123u) == cp_addr + MLUT_USER_BYTES + 123u &&
+                mlut_uipc_post(1u, 0u, ch, 0u, cp_addr, MLUT_USER_WORDS, 0u) == 0 &&
+                mlut_uipc_post(0u, lookname, ch, 0u, 0u, 0u, 0u) == 0) {
+                u32 prev_sent = *MLUT_DMA_SENT;
+                u32 wrap_cb = 0u;
+                if (cb) {
+                    *MLUT_DMA_ORIG_CB = cb;
+                    *MLUT_DMA_SENT = prev_sent + 1u;
+                    dsb_sy();
+                    wrap_cb = (u32)(uintptr_t)k60_mlut_dma_done | 1u;
+                }
+                if (mlut_uipc_post(MLUT_CONFIG_ENABLE, 0u, ch, wrap_cb, cp_addr + MLUT_USER_BYTES,
+                                   MLUT_CONFIG_WORDS, 1u) == 0) {
+                    vfx_set_sh1100_bit(ch, 28u, 1u);
+                    *MLUT_PRE_HANDLE = 0u;
+                    rc = 0;
+                } else if (cb) {
+                    *MLUT_DMA_SENT = prev_sent;
+                }
+            }
+        }
+    }
+    MLUT_DIAG[4] = (lookname << 16) | (10u << 8) | ((u32)rc & 0xFFu);
+    return rc;
+}
+
+static u32 mlut_desired_lookname(u32 *out_eff_look, u32 *out_tag) {
+    const volatile u32 *g = (const volatile u32 *)CP_DESIRED_STATE_G;
+    u32 g_look  = g[0xB94u / 4u];
+    u32 g_apply = g[0xB98u / 4u];
+    u32 g_arg3  = g[0xB9Cu / 4u];
+    u32 g_arg2  = g[0xBA0u / 4u];
+    u32 g_arg5  = g[0xBA4u / 4u];
+    u32 g_size  = g[0x70u / 4u];
+    u32 eff_look = (g_look == 10u && g_size != MLUT_USER_BYTES) ? 0u : g_look;
+    if (out_eff_look) *out_eff_look = eff_look;
+    if (out_tag)      *out_tag = g[0x94u / 4u];
+    uint8_t dbg_ov = *MLUT_DBG_OVERRIDE;
+    if (dbg_ov == 0xFFu)
+        return 0u;
+    if (dbg_ov != 0u)
+        return (u32)dbg_ov;
+    if (*MLUT_DISPLAY_OFF == 0u && g_apply <= 1u && (g_look >= 7u && g_look <= 10u))
+        return CP_GET_LOOKNAME(g_apply, eff_look, g_arg2, g_arg3, g_arg5);
+    return 0u;
+}
+
+s32 k60_mlut_off(u32 *handle_ptr) {
+    u32 ch = 8u;
+    if (resolve_handle(handle_ptr, &ch) != 0 || ch >= 7u)
+        return 1;
+    if (mlut_desired_lookname(0, 0) != 0u)
+        return 0;
+    if (!vfx_all_10fc_bypassed(ch))
+        return 8;
+    mlut_clkrst_stop(ch);
+    vfx_set_sh1100_bit(ch, 28u, 1u);
+    *MLUT_PRE_HANDLE = 0u;
+    *MLUT_FW_STATE = 0u;
+    return 0;
+}
+
+void k60_mlut_frame_apply(u32 *v13, u32 ch, const u32 *a1) {
+    if (ch >= 4u || !v13 || !a1)
+        return;
+    const volatile u32 *g = (const volatile u32 *)CP_DESIRED_STATE_G;
+    u32 eff_look = 0u, g_tag = 0u;
+    u32 want_lookname = mlut_desired_lookname(&eff_look, &g_tag);
+    u32 sh = VFX_SH1100_TBL[ch];
+    if (*MLUT_DMA_PENDING != 0u && *MLUT_DMA_SENT != 0u && *MLUT_DMA_DONE == *MLUT_DMA_SENT) {
+        *MLUT_DMA_PENDING = 0u;
+        dsb_sy();
+    }
+    u32 dma_clear = (*MLUT_DMA_PENDING == 0u && *MLUT_DMA_DONE == *MLUT_DMA_SENT) ? 1u : 0u;
+    u32 hw_ready = (*MLUT_FW_STATE == 2u &&
+                    dma_clear &&
+                    ((sh >> 21) & 1u) != 0u &&
+                    ((sh >> 28) & 1u) != 0u) ? 1u : 0u;
+    if (!hw_ready) {
+        MLUT_DIAG[6] = (MLUT_DIAG[6] + 1u) & 0x7FFFFFFFu;
+        return;
+    }
+    u32 cur_mux = *(volatile u32 *)(VFX_BASE_TBL[ch] + 0x10FCu);
+    u32 all_bypassed = ((cur_mux & 0x3u) != 0u && (cur_mux & 0x10u) != 0u &&
+                        (cur_mux & 0x100u) != 0u && (cur_mux & 0x1000u) != 0u) ? 1u : 0u;
+    u32 ready_on = (want_lookname != 0u &&
+                    *MLUT_FW_LOOK == want_lookname &&
+                    (eff_look != 10u || *MLUT_FW_TAG == g_tag)) ? 1u : 0u;
+    u32 drain_hold = (!ready_on &&
+                      want_lookname == 0u &&
+                      *MLUT_FW_LOOK != 0u &&
+                      !all_bypassed &&
+                      *MLUT_DBG_OVERRIDE != 0xFFu &&
+                      (g[0xB94u / 4u] == 11u || g[0x200u / 4u] == 0u)) ? 1u : 0u;
+    if (!ready_on && !drain_hold) {
+        MLUT_DIAG[6] = (MLUT_DIAG[6] + 1u) & 0x7FFFFFFFu;
+        return;
+    }
+    u32 g_apply = g[0xB98u / 4u];
+    u32 any = 0u;
+    for (u32 i = 0; i < 4u; ++i) {
+        u32 base_idx = (0x150u / 4u) + i * (0x70u / 4u);
+        if (a1[base_idx] == 0u)
+            continue;
+        if (ready_on ? (g_apply == 0u || i >= 1u) : (a1[base_idx + 27u] != 0u)) {
+            v13[i] = 0u;
+            any = 1u;
+        }
+    }
+    if (!any) {
+        MLUT_DIAG[6] = (MLUT_DIAG[6] + 1u) & 0x7FFFFFFFu;
+        return;
+    }
+    if (all_bypassed) {
+        mlut_or(ch, 0x04u, 1u);
+        mlut_or(ch, 0x0Cu, 1u);
+        mlut_or(ch, 0x08u, 1u);
+        mlut_clkrst_start(ch);
+    }
+    u32 w = a1[0x20u / 4u] & 0x7FFFu;
+    u32 h = a1[0x24u / 4u] & 0x7FFFu;
+    if (w != 0u && h != 0u) {
+        mlut_wr(ch, 0x50u, w);
+        mlut_wr(ch, 0x54u, h);
+    }
+    MLUT_DIAG[6] = ((MLUT_DIAG[6] + 1u) & 0x7FFFFFFFu) | 0x80000000u;
+}
+
+void k60_mlut_preserve_bits(u32 *a1, u32 ch) {
+    if (ch < 4u && a1) {
+        u32 sh = VFX_SH1100_TBL[ch];
+        a1[0x2B8u / 4u] = (sh >> 21) & 1u;
+        a1[0x2CCu / 4u] = (sh >> 28) & 1u;
+    }
+}
+
+void k60_mlut_preserve_bits_sub(u32 *s612, u32 ch) {
+    if (ch < 4u && s612) {
+        u32 sh = VFX_SH1100_TBL[ch];
+        s612[0x54u / 4u] = (sh >> 21) & 1u;
+        s612[0x68u / 4u] = (sh >> 28) & 1u;
+    }
+}
+
+void k60_mlut_uipc_ctl(const u32 *msg) {
+    if (!msg)
+        return;
+    u32 op = msg[1];
+    MLUT_DIAG[5] = (op << 24) | ((MLUT_DIAG[5] + 1u) & 0xFFFFFFu);
+    if (op >= 1u && op <= 3u) {
+        if (CP_LOCK_MTX(CP_DESIRED_MTX_ID) != 0)
+            return;
+        volatile u32 *g = (volatile u32 *)CP_DESIRED_STATE_G;
+        if (op == 1u) {
+            u32 sel      = msg[2];
+            u32 exist    = msg[3];
+            u32 pp       = msg[5];
+            u32 log_mode = msg[6];
+            u32 u_gamut  = msg[8];
+            u32 r_gamut  = msg[9];
+            u32 en       = msg[11];
+            u32 is_pp    = msg[12];
+            u32 smode    = msg[13];
+            u32 look;
+            if (sel == 0u)      look = 11u;
+            else if (sel == 1u) look = 7u;
+            else if (sel == 2u) look = 8u;
+            else                look = (exist == 1u) ? 10u : 11u;
+            if (en == 0u) {
+                look = 11u;
+            } else if (log_mode == 0u && (pp - 12u) > 3u) {
+                if (is_pp != 0u || (smode - 6u) > 15u)
+                    look = 11u;
+            }
+            u32 pplut_active = (en != 0u && log_mode == 0u && (pp - 12u) < 4u) ? 1u : 0u;
+            g[0xB94u / 4u] = look;
+            g[0xB9Cu / 4u] = (u_gamut == 1u) ? 1u : 0u;
+            g[0xBA0u / 4u] = (pplut_active || r_gamut == 0u) ? 1u : 0u;
+            g[0xBA4u / 4u] = 0u;
+            if (pplut_active)
+                g[0x60u / 4u] = 0x01010101u;
+            else if (en != 0u && log_mode != 0u)
+                g[0x60u / 4u] = 0x01010100u;
+            else
+                g[0x60u / 4u] = 0x00000000u;
+        } else if (op == 2u) {
+            u32 mode = msg[2];
+            /* Main 6.10: Keep g[0xB98] strictly binary (0=PPLUT, 1=Log Shooting) so stock CP_GET_LOOKNAME
+             * never misclassifies Display LUT OFF (mode==2) as PPLUT (lookname 8/5 vs 6/12)! Track Display
+             * LUT OFF separately in MLUT_DISPLAY_OFF so OFF->ON toggles activate on the next VD. */
+            *MLUT_DISPLAY_OFF = (mode == 2u) ? 1u : 0u;
+            g[0xB98u / 4u] = (mode == 0u) ? 0u : 1u;
+            if (mode == 0u)
+                g[0x60u / 4u] = 0x01010101u;
+            else if (mode == 1u)
+                g[0x60u / 4u] = 0x01010100u;
+            else if (g[0x60u / 4u] == 0x01010101u)
+                g[0x60u / 4u] = 0x00000000u;
+        } else if (op == 3u) {
+            g[0x68u / 4u] = msg[2];
+            g[0x6Cu / 4u] = msg[3];
+            g[0x70u / 4u] = msg[4];
+            g[0x94u / 4u] = g[0x94u / 4u] + 1u;
+        }
+        dsb_sy();
+        (void)CP_UNLOCK_MTX(CP_DESIRED_MTX_ID);
+    }
+}

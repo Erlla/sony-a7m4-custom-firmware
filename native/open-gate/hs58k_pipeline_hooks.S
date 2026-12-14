@@ -1,0 +1,469 @@
+/*
+ * Unified Thumb-2 bridges for 5.8K oversampled PAL 50p (mode 0x0882) on main CP.
+ * Placed in .text.k58_bridges (0x01045720..0x01046000) so all ROM hooks reach them
+ * within +/-16 MB Thumb-2 BL/B.W range, then tail-call into .stream (0x01566010+).
+ *
+ * All shared hooks cleanly chain to existing main CP / R356 handlers:
+ *   - 0x07D50FA -> chains to 0xBA5BFF (R356/LUT copy1)
+ *   - 0x0A21E3A -> chains to 0xBA5CD7 (R356/LUT copy2)
+ *   - 0x044A5AE -> chains to 0x44B8D1 (og_hot_wrap_446d7c) inside k60_preflight_channels
+ *   - 0x0A20550 -> chains to 0x10FD31 (R356 sink_local)
+ *   - 0x0A20582 -> chains to 0x10FD3F (R356 sink_global)
+ *   - 0x04456B4 -> chains to og_gate_outwh (main OG/3.5K outwh)
+ *   - 0x07D9EA6 -> chains to og_gate_ddx_load
+ *   - 0x07DDA94 -> chains to og_gate_ddx_upd
+ *   - 0x07DA8B2 -> chains to og_gate_ddx_clr
+ */
+.syntax unified
+.arch armv7-a
+.thumb
+
+/* ---- Low-address ROM-reachable bridges (0x01045720..0x01046000) ---- */
+.section .text.k58_bridges,"ax",%progbits
+
+.macro bridge name,target
+.global \name
+.type \name,%function
+.thumb_func
+\name:
+    ldr.w pc,1f
+    .balign 4
+1:  .word \target
+.size \name,.-\name
+.endm
+
+bridge k60_stream_select_bridge,          k60_stream_select
+bridge k60_rc_prepare_call_bridge,        k60_rc_prepare_call
+bridge k60_preflight_channel_bridge,      k60_preflight_channels
+bridge k60_terminal_active_call_bridge,   k60_terminal_active_bridge
+bridge k60_sink_local_bridge,             k60_sink_local
+bridge k60_sink_global_bridge,            k60_sink_global
+bridge k60_sink_extra_bridge,             k60_sink_extra
+bridge k60_full_format_begin_bridge,      k60_full_format_begin
+bridge k60_full_format_end_bridge,        k60_full_format_end
+bridge k60_full_format_copy1_bridge,      k60_full_format_copy_1
+bridge k60_full_format_copy2_bridge,      k60_full_format_copy_2
+bridge k60_full_rc_size_call_bridge,      k60_full_rc_size_bridge
+bridge k60_full_prep_size_call_bridge,    k60_full_prepared_size_bridge
+bridge k60_profile_prep_wh_bridge,        k60_profile_prepared_wh
+bridge k60_profile_rc_wh_bridge,          k60_profile_rc_wh
+bridge k60_mode_plans_eq_bridge,          k60_mode_plans_equivalent_impl
+bridge k60_stream_bridge_geometry,        k60_stream_prepare_geometry
+bridge k60_stream_bridge_nrv,             k60_preview_nrv_query
+bridge k60_stream_bridge_ipl0,            k60_preview_ipl0_words
+bridge k60_stream_bridge_coefficients,    k60_preview_ipl0_coefficients
+bridge k60_stream_bridge_receiver,        k60_preview_key_receiver
+bridge k60_stream_bridge_ipl0key,         k60_preview_key_ipl0
+bridge k60_stream_bridge_ipl1key,         k60_preview_key_ipl1
+bridge k60_stream_bridge_ipl2key,         k60_preview_key_ipl2
+bridge k60_stream_bridge_subout,          k60_stream_subout_gate
+bridge k60_pfr_read_group_row_bridge,     k60_pfr_read_group_row
+bridge k58_ddx_load_call_bridge,          k58_ddx_load_bridge
+bridge k58_ddx_upd_call_bridge,           k58_ddx_upd_bridge
+bridge k58_ddx_clr_call_bridge,           k58_ddx_clr_bridge
+
+/* ---- .stream implementations (0x01566010..0x01567FC0) ---- */
+.section .text.k58_stream_asm,"ax",%progbits
+
+/* 1. Format selection (0x30448A, 0x3044F8, 0x7D50FA, 0xA21E3A) */
+.global k60_full_format_begin
+.type k60_full_format_begin,%function
+.thumb_func
+k60_full_format_begin:
+    push {r0,r2,r3,lr}
+    mrs r2,apsr
+    ldr r0,=k60_full_format_desired
+    ldr r3,[r0]
+    bic r3,r3,#7
+    add r3,r3,#9
+    str r3,[r0]
+    dmb ish
+    strd r1,r5,[r8,#0x28]
+    msr apsr_nzcvq,r2
+    pop {r0,r2,r3,pc}
+
+.global k60_full_format_end
+.type k60_full_format_end,%function
+.thumb_func
+k60_full_format_end:
+    str.w r0,[r8,#0x5c]
+    push.w {r0-r3,r12,lr}
+    mov r0,r6
+    bl k60_full_format_commit
+    pop.w {r0-r3,r12,pc}
+
+.macro fmt_copy name,target
+.global \name
+.type \name,%function
+.thumb_func
+\name:
+    push {r4-r6,lr}
+    ldr r4,=k60_full_format_desired
+    ldr r5,[r4]
+    dmb ish
+    mov r6,r0
+    ldr r12,=\target
+    blx r12
+    ldr r12,=0x11cf8b8
+    cmp r6,r12
+    bne 2f
+    ldr r6,[r4]
+    dmb ish
+    cmp r5,r6
+    it ne
+    movne r5,#0
+    and r6,r5,#7
+    sub r6,r6,#5
+    cmp r6,#1
+    it hi
+    movhi r5,#0
+    dmb ish
+    ldr r12,=k60_full_format_snapshot
+    str r5,[r12]
+2:  pop {r4-r6,pc}
+.endm
+fmt_copy k60_full_format_copy_1, 0x00ba5bff
+fmt_copy k60_full_format_copy_2, 0x00ba5cd7
+
+/* 2. UHD selector=3 & profile WH hooks (0x445664, 0x4312A2, 0x431890, 0x4456B4) */
+.global k60_full_rc_size_bridge
+.type k60_full_rc_size_bridge,%function
+.thumb_func
+k60_full_rc_size_bridge:
+    push {r1-r3,r12,lr}
+    sub sp,sp,#4
+    mov r0,r6
+    bl k60_full_output_selector
+    add sp,sp,#4
+    pop.w {r1-r3,r12,lr}
+    cmp r0,#12
+    bx lr
+
+.global k60_full_prepared_size_bridge
+.type k60_full_prepared_size_bridge,%function
+.thumb_func
+k60_full_prepared_size_bridge:
+    push {r1-r3,r12,lr}
+    mrs r1,apsr
+    push {r1}
+    mov r0,r11
+    bl k60_full_output_selector
+    pop {r1}
+    msr apsr_nzcvqg,r1
+    pop.w {r1-r3,r12,pc}
+
+.global k60_profile_prepared_wh
+.type k60_profile_prepared_wh,%function
+.thumb_func
+k60_profile_prepared_wh:
+    push.w {r1-r4,r12,lr}
+    mrs r4,apsr
+    mov r2,r0
+    mov r0,r11
+    mov r1,#0x80
+    bl k60_profile_output_wh
+    msr apsr_nzcvqg,r4
+    pop.w {r1-r4,r12,pc}
+
+/* 0x4456B4 (B.W replacing B.W og_gate_outwh): if 0x0882 return wh to 0x4456B9, else chain og_gate_outwh! */
+.global k60_profile_rc_wh
+.type k60_profile_rc_wh,%function
+.thumb_func
+k60_profile_rc_wh:
+    push.w {r0-r5,r12,lr}
+    mrs r4,apsr
+    mov r0,r6
+    bl k60_profile_plan_wh
+    cbz r0,1f
+    str r0,[sp]
+    msr apsr_nzcvqg,r4
+    pop.w {r0-r5,r12,lr}
+    ldr pc,=0x004456b9
+1:  msr apsr_nzcvqg,r4
+    pop.w {r0-r5,r12,lr}
+    ldr pc,=og_gate_outwh_sym
+
+/* 3. SplitEE active binding (0x439990) */
+.global k60_terminal_active_bridge
+.type k60_terminal_active_bridge,%function
+.thumb_func
+k60_terminal_active_bridge:
+    ldr r12,=0x00a1b5d3
+    blx r12
+    push.w {r0-r3,r12,lr}
+    mrs r12,apsr
+    push {r12,lr}
+    mov r0,r11
+    bl k60_terminal_active
+    cmp r0,#0
+    bne 1f
+    pop {r12,lr}
+    msr apsr_nzcvqg,r12
+    pop.w {r0-r3,r12,lr}
+    ldr pc,=0x00439995
+1:  add sp,sp,#32
+    movs r4,#5
+    ldr pc,=0x00439657
+
+/* 4. RC preflight Q (0x44A5A0) */
+.global k60_rc_prepare_call
+.type k60_rc_prepare_call,%function
+.thumb_func
+k60_rc_prepare_call:
+    push.w {r0-r3,r12,lr}
+    mrs r12,apsr
+    push {r12,lr}
+    bl k60_rc_prepare_target
+    cmp r0,#0
+    bne 1f
+    pop {r12,lr}
+    msr apsr_nzcvqg,r12
+    pop.w {r0-r3,r12,lr}
+    ldr pc,=0x004455a5
+1:  ldr r0,[sp,#8]
+    ldr r1,[sp,#12]
+    bl k60_rc_prepare_bound
+    cmp r0,#0
+    bne 2f
+    add sp,sp,#8
+    pop.w {r0-r3,r12,lr}
+    movs r0,#0
+    bx lr
+2:  add sp,sp,#8
+    pop.w {r0-r3,r12,lr}
+    ldr pc,=0x0044a5b3
+
+/* 5. Private 16 KB stack trampoline */
+.global k60_stage2_family_on_stack
+.type k60_stage2_family_on_stack,%function
+.thumb_func
+k60_stage2_family_on_stack:
+    push {r4,lr}
+    mov r4,sp
+    bic r2,r2,#7
+    mov sp,r2
+    push {r4,lr}
+    bl k60_family_build
+    pop {r4,lr}
+    mov sp,r4
+    pop {r4,pc}
+
+/* 6. PFR DMM pair extent sizing (0xAFF302) */
+.global k60_pfr_read_group_row
+.type k60_pfr_read_group_row,%function
+.thumb_func
+k60_pfr_read_group_row:
+    push {r4,lr}
+    mov r4,r0
+    ldr r12,=0x00afc57f
+    blx r12
+    cbnz r0,2f
+    ldr r1,=0x01472adc
+    ldr r1,[r1]
+    movw r2,#0x3f0c
+    cmp r1,r2
+    bne 2f
+    ldr r3,=1f
+    sub.w r1,r4,#20
+    movs r2,#10
+0:  ldr r12,[r1],#4
+    ldr lr,[r3],#4
+    cmp r12,lr
+    bne 2f
+    subs r2,#1
+    bne 0b
+    ldr r2,=0x303600
+    str r2,[r4,#12]
+    str r2,[r4,#-8]
+2:  pop {r4,pc}
+.balign 4
+1:  .word 0,7,1578,0x25b480,271
+    .word 0,7,1578,0x25b480,271
+
+/* 7. Sensor / NRV / IPL0 / cache-key / coefficients hooks (0x0882-only) */
+.global k60_preview_nrv_query
+.type k60_preview_nrv_query,%function
+.thumb_func
+k60_preview_nrv_query:
+    push {r4,lr}
+    sub sp,sp,#8
+    ldr r4,[sp,#16]
+    str r4,[sp]
+    str r8,[sp,#4]
+    bl k60_preview_nrv_geometry
+    add sp,sp,#8
+    pop {r4,pc}
+
+.global k60_preview_ipl0_words
+.type k60_preview_ipl0_words,%function
+.thumb_func
+k60_preview_ipl0_words:
+    push {r4,r5,r7,lr}
+    add r7,sp,#8
+    mov r4,r1
+    mov r5,r0
+    mov r1,r8
+    bl k60_preview_ipl0_source
+    cbz r0,2f
+    mov r1,r0
+    ldr r0,[r5,#4]
+    addw r0,r0,#0x95c
+    ldr pc,=0x006d81ab
+2:  mov r0,r5
+    mov r1,r4
+    pop.w {r4,r5,r7,lr}
+    ldr pc,=0x006d816b
+
+.macro cache_key name,offset,resume
+.global k60_preview_key_\name
+.type k60_preview_key_\name,%function
+.thumb_func
+k60_preview_key_\name:
+    push.w {r1-r3,r12,lr}
+    mrs r12,apsr
+    push {r12}
+    mov r0,r5
+    mov r1,r4
+    bl k60_preview_cache_key
+    pop {r12}
+    msr apsr_nzcvqg,r12
+    pop.w {r1-r3,r12,lr}
+    str.w r0,[r4,#\offset]
+    ldr pc,=\resume+1
+.endm
+cache_key receiver,0xe8,0x2411be
+cache_key ipl0,0xdc,0x2412be
+cache_key ipl1,0xe0,0x241602
+cache_key ipl2,0xe4,0x24193a
+
+.global k60_preview_ipl0_coefficients
+.type k60_preview_ipl0_coefficients,%function
+.thumb_func
+k60_preview_ipl0_coefficients:
+    beq 4f
+    push.w {r0-r3,r12,lr}
+    mrs r12,apsr
+    push {r12,lr}
+    ldr r0,[sp,#28]
+    ldr r1,=0x0012debb
+    cmp r0,r1
+    bne 3f
+    mov r0,r4
+    mov r1,r8
+    bl k60_preview_ipl0_source
+    cbz r0,3f
+    ldr r6,[r4,#4]
+    pop {r12,lr}
+    msr apsr_nzcvqg,r12
+    pop.w {r0-r3,r12,lr}
+    ldr pc,=0x006d86af
+3:  pop {r12,lr}
+    msr apsr_nzcvqg,r12
+    pop.w {r0-r3,r12,lr}
+    ldr pc,=0x006d893b
+4:  ldr pc,=0x006d86ad
+
+/* 8. SubOut2 / FOPD sync22 isolation gate (0x453384) & master timing tail */
+.global k60_stream_subout_gate
+.type k60_stream_subout_gate,%function
+.thumb_func
+k60_stream_subout_gate:
+    push.w {r0-r3,r12,lr}
+    mrs r12,apsr
+    push {r12,lr}
+    mov r0,r8
+    bl k60_stream_subout2
+    cmp r0,#0
+    beq 2f
+    mov.w r6,#0
+    b 3f
+2:  add r6,sp,#72
+3:  pop {r12,lr}
+    msr apsr_nzcvqg,r12
+    pop.w {r0-r3,r12,lr}
+    ldr pc,=0x0045338b
+
+.global k60_preview_master_timing
+.type k60_preview_master_timing,%function
+.thumb_func
+k60_preview_master_timing:
+    push {r4-r7,lr}
+    add r7,sp,#12
+    push.w {r8-r11}
+    sub sp,#4
+    mov r4,r0
+    ldr pc,=0x0013cfe9
+
+/* 9. Multi-output YC writer filter (chained cleanly to R356 0x10FD31 / 0x10FD3F!) */
+.macro writer name,kind,target
+.global \name
+.type \name,%function
+.thumb_func
+\name:
+    push.w {r0-r12,lr}
+    mrs r12,apsr
+    push {r12,lr}
+    mov r0,r4
+    ldr r1,[sp,#0x18c]
+    movs r2,#\kind
+    add r3,sp,#8
+    bl k60_metadata_filter
+    cmp r0,#2
+    beq 3f
+    cmp r0,#0
+    bne 1f
+    pop {r12,lr}
+    msr apsr_nzcvqg,r12
+    pop.w {r0-r12,lr}
+    ldr pc,=\target
+1:  pop {r12,lr}
+    msr apsr_nzcvqg,r12
+    pop.w {r0-r12,lr}
+    mov.w r0,#0
+    bx lr
+3:  pop {r12,lr}
+    msr apsr_nzcvqg,r12
+    pop.w {r0-r12,lr}
+    b.w k60_native_preview_yc_writer
+.endm
+writer k60_sink_local,  0, 0x0010fd31
+writer k60_sink_global, 1, 0x0010fd3f
+writer k60_sink_extra,  2, 0x0044670d
+
+/* 10. 0x0882 1:1 SplitEE DDX chained cleanly to existing main og_gate_ddx_*! */
+.global k58_ddx_load_bridge
+.type k58_ddx_load_bridge,%function
+.thumb_func
+k58_ddx_load_bridge:
+    /* r0=cache, r1=hw, r2=desc, r3=win, r6=info[5] */
+    push.w {r0-r3,r12,lr}
+    mov r0,r2
+    mov r1,r6
+    mov r2,r3
+    bl k58_ddx_try_select
+    pop.w {r0-r3,r12,lr}
+    ldr pc,=og_gate_ddx_load_sym
+
+.global k58_ddx_upd_bridge
+.type k58_ddx_upd_bridge,%function
+.thumb_func
+k58_ddx_upd_bridge:
+    push.w {r0-r5,r12,lr}
+    mrs r4,apsr
+    bl k58_ddx_invalidate_obj
+    msr apsr_nzcvqg,r4
+    pop.w {r0-r5,r12,lr}
+    ldr pc,=og_gate_ddx_upd_sym
+
+.global k58_ddx_clr_bridge
+.type k58_ddx_clr_bridge,%function
+.thumb_func
+k58_ddx_clr_bridge:
+    push {r0-r3,r4,lr}
+    ldr r0,=0x01278394
+    bl k58_ddx_invalidate_obj
+    pop {r0-r3,r4,lr}
+    ldr pc,=og_gate_ddx_clr_sym
+
+.ltorg
+.section .note.GNU-stack,"",%progbits

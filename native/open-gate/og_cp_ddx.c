@@ -208,55 +208,14 @@ static int ddx_read_idx0(uint32_t obj_addr, int allow_empty, uint32_t *out_ptr, 
     return 1;
 }
 
-static int ddx_count_full(const uint32_t *src, uint32_t bytes, uint32_t *out_cnt)
+__attribute__((noinline))
+static int ddx_scan_full(const uint32_t *src, uint32_t bytes,
+                         uint32_t *scratch, uint32_t limit, uint32_t *out_cnt)
 {
-    *out_cnt = 0u;
     if ((bytes & 7u) || bytes > OG_DDX_MAX_BYTES ||
         (bytes && (!src || ((uintptr_t)src & 3u))))
         return -1;
     uint32_t cnt = 0u, prev = 0u, have = 0u, ended = (bytes == 0u);
-    for (uint32_t i = 0u; i < (bytes >> 2); i++) {
-        uint32_t v = src[i], block = v & 0xfffffff0u;
-        if (v == OG_DDX_END) {
-            ended = 1u;
-            continue;
-        }
-        if (ended || !(v & 15u) || (v & 0xc0000000u) || (have && block <= prev))
-            return -2;
-        prev = block;
-        have = 1u;
-        uint32_t y = (v >> 16) & 0x3fffu;
-        uint32_t bx = ((v >> 4) & 0xfffu) << 2;
-        if (y >= 4688u)
-            return -2;
-        for (uint32_t b = 0u; b < 4u; b++) {
-            if (!(v & (1u << b)))
-                continue;
-            if (bx + b >= 7032u)
-                return -2;
-            if (++cnt > OG_DDX_MAX_POINTS)
-                return -3;
-        }
-    }
-    if (!ended)
-        return -2;
-    *out_cnt = cnt;
-    return 0;
-}
-
-/* 2x2 Bayer phase-preserving projector: 7032x4688 idx0 -> 3516x2344 single-channel 0x5002. */
-__attribute__((noinline, used))
-int og_cp_ddx_project(const uint32_t *src, uint32_t bytes,
-                      uint32_t *scratch, uint32_t scratch_words,
-                      uint32_t *dst, uint32_t capacity,
-                      og_ddx_table_t *meta)
-{
-    meta->ptr = meta->logical = meta->dma = 0u;
-    if ((bytes & 7u) || bytes > OG_DDX_MAX_BYTES ||
-        (bytes && (!src || ((uintptr_t)src & 3u))) ||
-        !scratch || !dst || ((uintptr_t)scratch & 3u) || ((uintptr_t)dst & 15u))
-        return -1;
-    uint32_t count = 0u, prev = 0u, have = 0u, ended = (bytes == 0u);
     for (uint32_t i = 0u; i < (bytes >> 2); i++) {
         uint32_t v = src[i], block = v & 0xfffffff0u;
         if (v == OG_DDX_END) {
@@ -277,16 +236,45 @@ int og_cp_ddx_project(const uint32_t *src, uint32_t bytes,
                 continue;
             if (bx + b >= 7032u)
                 return -2;
-            uint32_t px = ddx_phase(bx + b);
-            if (px >= OG_DDX_5002_W || py >= OG_DDX_5002_H)
-                continue;
-            if (count >= scratch_words)
-                return -3;
-            scratch[count++] = (py << 16) | ((px >> 2) << 4) | (1u << (px & 3u));
+            if (!scratch) {
+                if (++cnt > limit)
+                    return -3;
+            } else {
+                uint32_t px = ddx_phase(bx + b);
+                if (px >= OG_DDX_5002_W || py >= OG_DDX_5002_H)
+                    continue;
+                if (cnt >= limit)
+                    return -3;
+                scratch[cnt++] = (py << 16) | ((px >> 2) << 4) | (1u << (px & 3u));
+            }
         }
     }
     if (!ended)
         return -2;
+    *out_cnt = cnt;
+    return 0;
+}
+
+static int ddx_count_full(const uint32_t *src, uint32_t bytes, uint32_t *out_cnt)
+{
+    *out_cnt = 0u;
+    return ddx_scan_full(src, bytes, 0, OG_DDX_MAX_POINTS, out_cnt);
+}
+
+/* 2x2 Bayer phase-preserving projector: 7032x4688 idx0 -> 3516x2344 single-channel 0x5002. */
+__attribute__((noinline, used))
+int og_cp_ddx_project(const uint32_t *src, uint32_t bytes,
+                      uint32_t *scratch, uint32_t scratch_words,
+                      uint32_t *dst, uint32_t capacity,
+                      og_ddx_table_t *meta)
+{
+    meta->ptr = meta->logical = meta->dma = 0u;
+    if (!scratch || !dst || ((uintptr_t)scratch & 3u) || ((uintptr_t)dst & 15u))
+        return -1;
+    uint32_t count = 0u;
+    int rc = ddx_scan_full(src, bytes, scratch, scratch_words, &count);
+    if (rc != 0)
+        return rc;
     ddx_heapsort(scratch, count);
     uint32_t n = 0u;
     for (uint32_t i = 0u; i < count; i++) {

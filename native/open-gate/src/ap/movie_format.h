@@ -58,6 +58,7 @@ static inline int og_mode_is_35k_og(og_mode m) { return m == OG_35K_HS_OG || m =
 static inline int og_mode_is_og32(og_mode m) { return m >= OG_4K_32 && m <= OG_35K_S_OG; }
 static inline int og_mode_is_35k_hd(og_mode m) { return m == OG_35K_S_HD || m == OG_35K_HS_HD; }
 static inline int og_mode_is_35k(og_mode m) { return m >= OG_35K_HS_OG && m <= OG_35K_HS_HD; }
+static inline int og_mode_is_58k(og_mode m) { return m == OG_58K_HS_4K || m == OG_58K_SI_HD; }
 static inline int og_fps_matches_tv(uint32_t fps, int ntsc)
 {
     return ntsc ? (fps == 0u || fps == 2u || fps == 4u) : (fps == 1u || fps == 3u);
