@@ -116,10 +116,13 @@ Sony `appFw.so` 原生解析器（`model_user_lut_files`）对两种存储卡使
   3. 修复 CP `MLUT_DISPLAY_OFF (0x0156601C)` 语义，保持 `g[0xB98]` 严格二值（`0=PPLUT, 1=Log`），确保 `显示 LUT 关 → 开` 搭配用户 LUT 在下一帧 VD 即刻生效；
   4. 强制 `PPLUT1..4` 使用 `S-Gamut3.Cine`（AP `a1[7]=0` + CP 匹配）；
   5. 将 CP MLUT DMA 计数器拆分为单写者 `MLUT_DMA_SENT`（`0x01566010`）/ `MLUT_DMA_DONE`（`0x01566014`），并由 `k60_mlut_dma_done` 兜底修复 SMP 迟到中断竞态。
-- **`6.11` 3D-LUT 存储与删除根治修复（离线 Unicorn 双 ASLR 仿真验证，待实机复测）**：
+- **`6.11` 3D-LUT 存储与删除根治修复（已在 `6.12` 实机验收 + 离线 Unicorn 双 ASLR 仿真验证）**：
   1. **迁移全部用户 3D-LUT 持久化存储至 `/log/lut`**：原 `/setting`（`/dev/nflasha2`）仅为 20 MiB FAT12 分区，剩余约 3.8 MiB，导入 3–4 个 33³ `.cube` 后即耗尽报错；现将 `MountLut` 与 `0x8F80000` 用户 LUT 持久化模块全部 12 处路径统一迁至 `/log/lut`（`/dev/nflasha11`，500 MiB VFAT 可读写持久分区，可用 > 480 MiB），不影响 `/setting/clut/looks`（自定义创意外观）。
   2. **保留 `0x04B95C67` 原厂 SHF_MERGE 后缀 `"AAA\0"`**：原厂 `0x04B95C59..0x04B95C6A`（`"/usr/data/lut/AAA\0"`）尾部 `0x04B95C67` 被 UXEngine 启动代码 `0x01869A84` 复用为首图层名 `"AAA"`（`ux::core::ID::genID` → `createLayer`）；若直接对短路径零填充覆盖 `0x04B95C67` 会导致开机空指针黑屏重启。补丁精确写入 `b'/log/lut/AAA\x00\x00AAA\x00'`（18 字节），完整保留 `"AAA\0"`。
   3. **修复删除用户 LUT 不释放磁盘空间与重启复活**：挂钩原厂单槽删除流程 `0x3527420`（`port_user_lut_delete_cleanup`），在保留原厂日志输出后同步 `remove()` 该槽位在 `/log/lut/` 下的全部 9 个文件（`LUT%03d.{LUT,cube}{,.bak,.tmp}` 与 `.slot%03d.{bin,tmp,bak}`）。
+- **`6.12` `PPLUT4 → MR1` 颜色叠加与并发 IPC 死锁根治（实机快速切槽 + 13 次录制验收通过，零报错）**：
+  1. **修复 `M(PPLUT4) → MR1(PP 关 + 自定义创意外观)` 色彩叠加**：将 CP `vfx_mlut.c` 的 `CP_LOCK_MTX` 从非阻塞 `0x00549F50`（`pol_mtx`，Mutex 30 竞争时静默丢包）改为原厂阻塞锁 `0x00549D64`（`loc_mtx`）；在 `mlut_desired_lookname()` 增加 `g[0x200 / 4] != 0`（`pp_enable`）硬门控；`k60_mlut_off()` 同步清零 `MLUT_FW_LOOK`；收紧 `drain_hold`（要求 `g[0x60 / 4] == 0`）并补齐 `MLUT_OFF_STAGE 2 -> 1` 复位、`op=2 mode=2` 无条件清 `g[0x60]`；AP `ap_lut_sync_after_mr_load()` 每次 MR 召回均无条件向 CP Task 160 推送实时 `LUT1 op=2/1`。
+  2. **修复原厂 `ap_infra_exec_wait`（`0x035ED6E0`）并发同步 IPC AB-BA 死锁**：挂钩 `0x035ED798`（`port_infra_sync_enter`）与 `0x035ED8E4`（`port_infra_sync_exit`），对 `reply != NULL` 调用在插入红黑树 `0x8A99AE0` 之前以 `.bss` 互斥锁 `og_infra_sync_mtx` 串行化并在解锁 `0x8A999C8` 后 LIFO 释放，消除 50 Hz 后台轮询与拨盘切换 `Seq 0xF3` 并发调用 `CMD 0x4000` 引发的永久卡死（实机 4 秒内 17 次连续切槽 + 4 次 OpenGate 切流 + 13 次录制全程零异常、关键队列全为 `A=0`）。
 - **已知边界**：
   - 原生 3D-LUT 仅在 **视频 / S&Q 挡位** 生效（静态拍照与拍照挡直接按录像键 Direct Rec 保持原厂色彩路径，不干预照片）；
   - 仅适用于已核对的 ILCE-7M4 `6.02` 衍生统一主线布局（源码与构建器见 [`native/open-gate/README.md`](../../native/open-gate/README.md) 与 [`reference-layout.json`](../../native/open-gate/reference-layout.json)）。

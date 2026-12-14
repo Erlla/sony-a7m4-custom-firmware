@@ -1,7 +1,7 @@
 {
   "schema": 3,
   "feature": "open-gate-and-35k-pure-firmware-branch",
-  "target": "Sony ILCE-7M4 (A7 IV) 6.02-derived unified layout (aligned to main 6.11 lean / no-SSH release: OpenGate + 3.5K/5.8K + Native 17^3 VFX MLUT 3D-LUT with /log/lut 500 MiB storage)",
+  "target": "Sony ILCE-7M4 (A7 IV) 6.02-derived unified layout (aligned to main 6.12 lean / no-SSH release: OpenGate + 3.5K/5.8K + Native 17^3 VFX MLUT 3D-LUT with /log/lut 500 MiB storage + sync ap_infra_exec_wait serialization)",
   "pure_firmware_branch": true,
   "runtime_injection_eliminated": true,
   "ap": {
@@ -65,6 +65,13 @@
       "0x32edf8c": {"entry": "port_sequence_return", "chain_target": "0x8f91100"},
       "0x35f8e30": {"entry": "port_cp_movie_format", "chain_target": "0x35ed6e0"},
       "0x35f8e44": {"entry": "port_cp_movie_format_epilogue", "original_bytes": "f35341a9"}
+    },
+    "infra_sync_serialization_hooks": {
+      "target_fn": "0x35ed6e0",
+      "mutex_symbol": "og_infra_sync_mtx",
+      "purpose": "Serialize reply != NULL callers of ap_infra_exec_wait before RB-tree 0x8a99ae0 insert (eliminates AB-BA promise-steal deadlock on concurrent CMD 0x4000)",
+      "0x35ed798": {"entry": "port_infra_sync_enter", "original_bytes": "160600b4", "branch": "B"},
+      "0x35ed8e4": {"entry": "port_infra_sync_exit", "original_bytes": "93378997", "branch": "BL"}
     },
     "lineage_reclaim_hooks": {
       "source": "native/open-gate/src/ap/lineage_recycle.c",
@@ -304,7 +311,11 @@
       "previous_rec_start_entry_alt": "0x272e738",
       "previous_fn_grid_req": "0x21adb9c",
       "native_sidb_select": "0x1716bf0",
-      "rp_record_api_slot": "0x9310008"
+      "rp_record_api_slot": "0x9310008",
+      "stock_mutex_lock_183b6d4": "0x183b6d4",
+      "stock_unique_lock_dtor_183b730": "0x183b730",
+      "infra_sync_enter_cont": "0x35ed79c",
+      "infra_sync_skip_rbtree": "0x35ed858"
     }
   },
   "mpr": {

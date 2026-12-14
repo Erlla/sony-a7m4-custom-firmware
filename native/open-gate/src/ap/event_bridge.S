@@ -929,3 +929,60 @@ port_custcl_disabled_caution:
     ldr x0,[x1,#0x80]
     b custcl_caution_cbz_path
     .size port_custcl_disabled_caution,.-port_custcl_disabled_caution
+
+/* Main 6.12: Serialize synchronous (reply != NULL, x22 != 0) callers of stock ap_infra_exec_wait
+ * (0x035ed6e0) BEFORE inserting (api_id, &promise) into RB-tree 0x8a99ae0 (0x035ed79c) and
+ * allocating on UIPC 0x90030001 (0x035ed86c).
+ *
+ * Root cause proved from live 6.11 hang: stock 0x035ed6e0 acquires mutex 0x8a999c8 ONLY at 0x035ed880
+ * AFTER RB-tree insert. When the 50 Hz worker calls cp_ogcp_rpc(api_id=0x4000) concurrently with
+ * Seq 0xf3 calling CMD 0x4000, the thread blocked on 0x8a999c8 steals the leftmost RB-tree match
+ * (0x035ed2a8) when CP replies on 0x80020002 -> permanent AB-BA deadlock (GMSGQ 2 A=1, GMSGQ 1 A=2,
+ * GMSGQ 3E0 C=0).
+ *
+ * Fix: og_infra_sync_mtx (.bss zero-initialized pthread_mutex_t, identical to stock 0x8a999c8) is
+ * acquired at 0x035ed798 (leaving sp/x29/[x29,#8] 100% untouched for R310 0x093091f8!) and released
+ * at 0x035ed8e4 right after unlocking 0x8a999c8 (strict LIFO order, zero re-entrancy, zero impact
+ * on reply == NULL async callers). */
+    .global port_infra_sync_enter
+    .type port_infra_sync_enter,%function
+port_infra_sync_enter:
+    cbz x22,1f
+    adrp x0,og_infra_sync_mtx
+    add x0,x0,:lo12:og_infra_sync_mtx
+    adrp x16,stock_mutex_lock_183b6d4
+    add x16,x16,:lo12:stock_mutex_lock_183b6d4
+    blr x16
+    b infra_sync_enter_cont
+1:
+    b infra_sync_skip_rbtree
+    .size port_infra_sync_enter,.-port_infra_sync_enter
+
+    .global port_infra_sync_exit
+    .type port_infra_sync_exit,%function
+port_infra_sync_exit:
+    stp x29,x30,[sp,#-32]!
+    mov x29,sp
+    adrp x16,stock_unique_lock_dtor_183b730
+    add x16,x16,:lo12:stock_unique_lock_dtor_183b730
+    blr x16
+    cbz x22,1f
+    adrp x8,og_infra_sync_mtx
+    add x8,x8,:lo12:og_infra_sync_mtx
+    str x8,[sp,#16]
+    add x0,sp,#16
+    adrp x16,stock_unique_lock_dtor_183b730
+    add x16,x16,:lo12:stock_unique_lock_dtor_183b730
+    blr x16
+1:
+    ldp x29,x30,[sp],#32
+    ret
+    .size port_infra_sync_exit,.-port_infra_sync_exit
+
+    .bss
+    .balign 8
+    .global og_infra_sync_mtx
+og_infra_sync_mtx:
+    .space 64
+    .text
+    .balign 4

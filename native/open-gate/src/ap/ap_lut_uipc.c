@@ -562,10 +562,11 @@ void ap_lut_sync_after_mr_load(void)
     g_saved_pp_valid = 0u;
     ap_lut_sync_custcl_domain();
     u32 en = is_log_isp_active(0);
-    if (en || g_lut_isp_state[2]) {
+    if (en || g_lut_isp_state[2])
         (void)sync_log_isp(0);
-        send_boot_lut();
-    }
+    /* Main 6.12: Always push live LUT1 op=2/1 to CP Task 160 on every MR switch even if
+     * g_lut_isp_state[2] was already 0 (e.g. M PPLUT4 -> MR1 PP=OFF after prior sync). */
+    send_boot_lut();
 }
 
 /* Hook at 0x359EFB4 (BL ap_Imaging_SetBulkSettings4063_Detail inside ap_Imaging_SetBulkSettings4063):

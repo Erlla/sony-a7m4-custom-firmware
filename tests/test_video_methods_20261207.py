@@ -276,6 +276,18 @@ def test_open_gate_manifest_designs_and_builders():
     assert manifest["ap"]["native_3d_lut_uipc_and_menu"]["storage_path"] == "/log/lut"
     assert manifest["ap"]["native_3d_lut_uipc_and_menu"]["clut_module_migrated_strings_count"] == 12
     assert manifest["ap"]["native_3d_lut_uipc_and_menu"]["delete_cleanup_hook"]["0x3527420"] == "port_user_lut_delete_cleanup"
+    assert manifest["ap"]["infra_sync_serialization_hooks"]["target_fn"] == "0x35ed6e0"
+    assert manifest["ap"]["infra_sync_serialization_hooks"]["0x35ed798"]["entry"] == "port_infra_sync_enter"
+    assert manifest["ap"]["infra_sync_serialization_hooks"]["0x35ed8e4"]["entry"] == "port_infra_sync_exit"
+    assert manifest["ap"]["native_bindings"]["stock_mutex_lock_183b6d4"] == "0x183b6d4"
+    assert manifest["ap"]["native_bindings"]["stock_unique_lock_dtor_183b730"] == "0x183b730"
+    assert manifest["ap"]["native_bindings"]["infra_sync_enter_cont"] == "0x35ed79c"
+    assert manifest["ap"]["native_bindings"]["infra_sync_skip_rbtree"] == "0x35ed858"
+    vfx_src = (OG_DIR / "vfx_mlut.c").read_text("utf-8")
+    assert "0x00549D64u" in vfx_src and "((fn_mtx_t)0x00549F50u)" not in vfx_src
+    assert "g[0x200u / 4u] != 0u" in vfx_src
+    evb_src = (OG_DIR / "src" / "ap" / "event_bridge.S").read_text("utf-8")
+    assert "port_infra_sync_enter:" in evb_src and "port_infra_sync_exit:" in evb_src and "og_infra_sync_mtx:" in evb_src
     assert manifest["ap"]["native_3d_lut_uipc_and_menu"]["haita_prmid_count"] == 11
     assert manifest["ap"]["native_3d_lut_uipc_and_menu"]["custcl_inhibit_and_caution_hooks"]["0x01c0ec78"] == "port_custcl_disabled_caution"
     assert manifest["ap"]["hs58k_pal50p_wire_hooks"]["ntsc_caution_uxc_id"] == "0x0204e89e"

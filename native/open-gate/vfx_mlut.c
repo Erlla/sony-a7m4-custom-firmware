@@ -35,7 +35,7 @@ typedef s32  (*fn_mlut_exec_cmd_t)(const u32 *msg);
 #define CP_UIPC_SET_SRC    ((fn_uipc_set_src_t)0x00ACC4D3u)
 #define CP_UIPC_SEND       ((fn_uipc_send_t)0x004CBCE1u)
 #define CP_UIPC_FREE       ((fn_uipc_free_t)0x004CC4A9u)
-#define CP_LOCK_MTX        ((fn_mtx_t)0x00549F50u)
+#define CP_LOCK_MTX        ((fn_mtx_t)0x00549D64u) /* loc_mtx (blocking, matches 0x425f1e); 0x549F50 is pol_mtx! */
 #define CP_UNLOCK_MTX      ((fn_mtx_t)0x00549908u)
 #define CP_GET_LOOKNAME    ((fn_get_lookname_t)0x00458D69u)
 
@@ -52,6 +52,7 @@ typedef s32  (*fn_mlut_exec_cmd_t)(const u32 *msg);
 #define CP_DESIRED_MTX_ID  30
 #define MLUT_FW_STATE      ((volatile u32 *)0x01451B0Cu)
 #define MLUT_FW_LOOK       ((volatile u32 *)0x01451B10u)
+#define MLUT_OFF_STAGE     ((volatile u32 *)0x01451B1Cu)
 #define MLUT_FW_TAG        ((volatile u32 *)0x01451B20u)
 #define MLUT_DMA_PENDING   ((volatile uint8_t *)0x014F727Eu)
 /* Zero-initialized CP BSS tail (0x01566000..0x01566040, auto-zeroed by native 0x574CE0). */
@@ -431,7 +432,8 @@ static u32 mlut_desired_lookname(u32 *out_eff_look, u32 *out_tag) {
         return 0u;
     if (dbg_ov != 0u)
         return (u32)dbg_ov;
-    if (*MLUT_DISPLAY_OFF == 0u && g_apply <= 1u && (g_look >= 7u && g_look <= 10u))
+    if (*MLUT_DISPLAY_OFF == 0u && g[0x200u / 4u] != 0u &&
+        g_apply <= 1u && (g_look >= 7u && g_look <= 10u))
         return CP_GET_LOOKNAME(g_apply, eff_look, g_arg2, g_arg3, g_arg5);
     return 0u;
 }
@@ -447,6 +449,7 @@ s32 k60_mlut_off(u32 *handle_ptr) {
     mlut_clkrst_stop(ch);
     vfx_set_sh1100_bit(ch, 28u, 1u);
     *MLUT_PRE_HANDLE = 0u;
+    *MLUT_FW_LOOK = 0u;
     *MLUT_FW_STATE = 0u;
     return 0;
 }
@@ -482,8 +485,13 @@ void k60_mlut_frame_apply(u32 *v13, u32 ch, const u32 *a1) {
                       *MLUT_FW_LOOK != 0u &&
                       !all_bypassed &&
                       *MLUT_DBG_OVERRIDE != 0xFFu &&
+                      g[0x60u / 4u] == 0u &&
                       (g[0xB94u / 4u] == 11u || g[0x200u / 4u] == 0u)) ? 1u : 0u;
     if (!ready_on && !drain_hold) {
+        if (want_lookname == 0u && all_bypassed && *MLUT_OFF_STAGE == 2u) {
+            *MLUT_OFF_STAGE = 1u;
+            dsb_sy();
+        }
         MLUT_DIAG[6] = (MLUT_DIAG[6] + 1u) & 0x7FFFFFFFu;
         return;
     }
@@ -568,9 +576,9 @@ void k60_mlut_uipc_ctl(const u32 *msg) {
             g[0xB9Cu / 4u] = (u_gamut == 1u) ? 1u : 0u;
             g[0xBA0u / 4u] = (pplut_active || r_gamut == 0u) ? 1u : 0u;
             g[0xBA4u / 4u] = 0u;
-            if (pplut_active)
+            if (pplut_active && *MLUT_DISPLAY_OFF == 0u)
                 g[0x60u / 4u] = 0x01010101u;
-            else if (en != 0u && log_mode != 0u)
+            else if (en != 0u && log_mode != 0u && *MLUT_DISPLAY_OFF == 0u)
                 g[0x60u / 4u] = 0x01010100u;
             else
                 g[0x60u / 4u] = 0x00000000u;
@@ -585,7 +593,7 @@ void k60_mlut_uipc_ctl(const u32 *msg) {
                 g[0x60u / 4u] = 0x01010101u;
             else if (mode == 1u)
                 g[0x60u / 4u] = 0x01010100u;
-            else if (g[0x60u / 4u] == 0x01010101u)
+            else
                 g[0x60u / 4u] = 0x00000000u;
         } else if (op == 3u) {
             g[0x68u / 4u] = msg[2];
