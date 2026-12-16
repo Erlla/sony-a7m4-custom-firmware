@@ -88,18 +88,19 @@ Fastboot 路线需要 **Multi 接口刷机线与 RP2040-Zero 启动桥**，普�
 | FL2 / FL3 移植 | 移植 FX2 的 FL2、FL3 创意外观及色彩配置，RAW 内置两组备选参数供 Edit 直接重选。 | [使用方法](methods/03-fl2-fl3/README.md) |
 | 副厂电池 | 显示电量、取消副厂提示，保留充电与温度保护；更新仍须用原厂电池。 | [使用方法](methods/04-third-party-battery/README.md) |
 | 镜头 AF 能力过滤 | 保留镜头上报的兼容能力与速度参数；不承诺对焦提速。 | [使用方法](methods/05-third-party-lens-af/README.md) |
-| 自定义声音 | 从 SD 卡导入 WAV，机械／电子快门均可播放；对焦声与快门声相互抢占，最后触发优先，音频和音量分别设置，支持自定义键及 Fn 菜单（快门/静音组）；开机后可能需等待数秒生效。 | [使用方法](methods/06-custom-sounds/README.md) |
+| 自定义声音 | 从 SD 卡导入 WAV，机械／电子快门均可播放；对焦声与快门声相互抢占，最后触发优先，音频和音量分别设置，支持自定义键及 Fn 菜单（快门/静音组）；含 `6.17` 焦点预约忙态死锁修复与异步连拍无吞音重触发；开机后可能需等待数秒生效。 | [使用方法](methods/06-custom-sounds/README.md) |
 | 自定义纵横比 | 新增 17:6、65:24、5:4、7:6、21:9、2.35:1，菜单图标与比例对应；JPEG / HEIF 裁切，RAW 保留原始幅面，普通自动检视保持照片比例。 | [使用方法](methods/07-custom-aspect-ratios/README.md) |
 | 自定义 LUT（自定义创意外观） | 从 SD 卡单独导入转换后的 JSON LUT；16 个槽位可随时替换，紧邻原厂创意外观排列，支持触摸编号栏、8 项微调+强度、34 语言更名与 Fn 菜单，图片配置文件/Log 拍摄开启时自动置灰并弹原厂禁用原因提示（修复 `MR → PP` 过饱和），开机初次使用约 1 秒载入。 | [使用方法](methods/08-custom-lut/README.md) |
 | Shell / SSH | 网络 Telnet、USB Shell、SSH / SFTP（含 8 文件 RAM 有界日志升级）与 Multi UART root 终端的开启及集成方法。 | [使用方法](methods/09-shell-access/README.md) |
 | 白平衡优化 | 氛围优先 −1、标准 0、白色优先 97，沿用原有 AWB 优先设置。 | [使用方法](methods/10-awb-priority/README.md) |
-| OpenGate（3:2 片门全开视频） | 原厂视频菜单直切 4K（3840×2560，24/25p）、5.7K（5760×3840，24/25p）与 **3.5K（3456×2304，24–60p H.264/H.265 全码率）** 3:2 片门全开；四核纯固件分支、统一硬件 DDX、`DmmCfg` Pool `0xaa` 8 缓冲消除 5.7K+S-Log3 卡顿、拍照切回防条带/防假色闪屏、休眠唤醒保护、拍照预选与 Fn/C1-C2 切换、代理专属提示、独立 `MR1/2/3` 及 5.7K 回放保护。 | [使用方法](methods/11-open-gate/README.md) |
+| OpenGate（3:2 片门全开视频） | 原厂视频菜单直切 4K（3840×2560，24/25p）、5.7K（5760×3840，24/25p）与 **3.5K（3456×2304，24–60p H.264/H.265 全码率）** 3:2 片门全开；四核纯固件分支、统一硬件 DDX、`DmmCfg` Pool `0xaa` 8 缓冲消除 5.7K+S-Log3 卡顿、PAL `MR3 <-> AUTO` CP HD 驻留修复、拍照直录停录防偏色、开机 3:2 拉伸与休眠唤醒保护、独立 XAVC S 4K 帧率记忆、独立 `MR1/2/3` 及 5.7K 回放保护。 | [使用方法](methods/11-open-gate/README.md) |
 | 无裁切全画幅 4K 60P / 50P | 启用待机/录制统一全画幅 `0x5002`（3504×2336）与双核 `SRC1` 实时缩放，新增 `XAVC S`（H.264 含 `140M/50M` 共 5 档）与 `XAVC HS`（H.265 5 档）全画幅 4K 60P/50P；等比 `3824×2152` 零开录偏移预览、原生 CP `SRC2` 720p/1080p 真代理、慢快门 `<1/25s` CP 守护与 DMM 修复、DDX 坏点校正与退休槽位自动回收。 | [使用方法](methods/12-uncropped-4k60-ff/README.md) |
 | 去除常用提示弹窗 | 在 `appFw.so` 中原地修补屏蔽开机「运行于 NTSC / 运行于 PAL」提示（2 处）与选择 H.265（`XAVC HS 4:2:2 10bit`）播放环境提示（**31 处**，含全部录制设置选项行），可按需分别或合并启用。 | [使用方法](methods/13-suppress-ntsc-pal-popup/README.md) |
 | 解除视频 SD 卡速限制 | 在 `libmpr.so`（`RateCheck::GetMediaTransferRateInh`）中以单条 4 字节指令解除全格式（原厂/自定义/S&Q）SD 与 CFexpress 卡速等级拦截，保留无卡、写保护、卡满与未格式化安全检测。 | [使用方法](methods/14-bypass-media-speed-check/README.md) |
 | 3.5K 超采全画幅 1080P | 复用全画幅真 `0x5002`（3504×1972 → 1920×1080，含统一 DDX 坏点校正）超采管线，新增 `XAVC S 3.5K HD`（H.264）与 `XAVC HS 3.5K HD`（H.265 10-bit 4:2:2 `comb=8`）24–60P，支持拍照模式预选、代理录制、原生回放与专属 `XAVC HS HD` 相册角标。 | [使用方法](methods/15-oversampled-35k-1080p/README.md) |
 | 原生 17³ 3D-LUT（Log 拍摄与用户 LUT） | 激活 A7 IV 原生 17×17×17 硬件 VFX MLUT（移植自 `xcsilent/a7iv-video-extensions`）：支持标准 `17³/33³ .cube` 机内导入（16 槽持久化）、Log 拍摄（灵活 ISO / S-Log3 基准 ISO 800）+ `显示 LUT` 监看分离、`PPLUT1–4` 烘焙直出、「颜色/色调」菜单重组、`选择 LUT` Fn/自定义键绑定及 `6.10` 状态恢复修复。 | [使用方法](methods/16-native-3d-lut/README.md) |
 | 5.8K 超采 PAL 50P 视频 | 启用传感器 `0x0882`（`5760×3240`）SplitEE 双 EE 管线（移植自 `xcsilent/a7iv-video-extensions`），在 PAL 50P 下新增 `XAVC HS 5.8K->4K`（H.265 4K）与 `XAVC S-I 5.8K->HD`（All-Intra 1080P），含 NTSC 专属切制式提示、1:1 SplitEE DDX、拍照预选、代理录制与原生回放。 | [使用方法](methods/17-oversampled-58k-pal50p/README.md) |
+| 机内 LCD 屏幕校色 | 挂接 CP VPH P1 后混叠硬件色彩管线（RGB 增益 + 列主序 3×3 `MTX2` + 49 点 3 通道 Gamma），仅校准 LCD 且保持 EVF 原厂色、零 NV 写入；在设置菜单（`MID 0x42c`）集成基于实拍回放的 60 fps 零闪烁触控/波轮校色工作台（界面布局参考 `nolan2628/ZVE10-Plugin`），支持冷启动/休眠事件驱动自动重应用与 SD 卡校色仪档案导入。 | [使用方法](methods/18-display-color-calibration/README.md) |
 
 ### 文档导航
 
@@ -186,6 +187,7 @@ py -3 -m venv .venv
 | [ArcaneLantern/a7iv-open-gate-test](https://github.com/ArcaneLantern/a7iv-open-gate-test/tree/2f2a02190808797a01b31a27d5eb17cfea3d4820) | A7 IV 3:2 片门全开（OpenGate）早期测试、传感器读出与视频管线实验参考。 |
 | [leogenot/sony-a7m4-custom-firmware-open-gate](https://github.com/leogenot/sony-a7m4-custom-firmware-open-gate) | A7 IV OpenGate 自定义固件设计、传感器/编码参数表差分与原生菜单集成参考。 |
 | [xcsilent/a7iv-video-extensions](https://github.com/xcsilent/a7iv-video-extensions) | 移植 A7 IV 原生 17³ VFX MLUT 3D-LUT（Log 拍摄、用户 LUT 管理、监看分离与 `PPLUT1–4` 直出）以及基于传感器 `0x0882` 读出的 5.8K 超采 PAL 50P 4K（`XAVC HS 5.8K->4K`）与 1080P（`XAVC S-I 5.8K->HD`）视频模式。 |
+| [nolan2628/ZVE10-Plugin](https://github.com/nolan2628/ZVE10-Plugin) | 机内 LCD 屏幕校色可视化调色工作台（方法 18）的界面布局与交互设计参考。 |
 | [DavidBuchanan314/fwtool.py](https://github.com/DavidBuchanan314/fwtool.py/tree/a7iv) 与 [ma1co/fwtool.py](https://github.com/ma1co/fwtool.py) | 固件容器格式与解包方法。 |
 | [ma1co/Sony-PMCA-RE](https://github.com/ma1co/Sony-PMCA-RE) | 索尼相机协议与固件研究。 |
 | [q19032/Sony-firmware-unpacker](https://github.com/q19032/Sony-firmware-unpacker) | 固件解密与密钥推导研究。 |

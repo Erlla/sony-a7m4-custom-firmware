@@ -1,7 +1,7 @@
 {
   "schema": 3,
   "feature": "open-gate-and-35k-pure-firmware-branch",
-  "target": "Sony ILCE-7M4 (A7 IV) 6.02-derived unified layout (aligned to main 6.12 lean / no-SSH release: OpenGate + 3.5K/5.8K + Native 17^3 VFX MLUT 3D-LUT with /log/lut 500 MiB storage + sync ap_infra_exec_wait serialization)",
+  "target": "Sony ILCE-7M4 (A7 IV) 6.02-derived unified layout (aligned to main 6.19 lean / no-SSH release: OpenGate + 3.5K/5.8K + Native 17^3 VFX MLUT 3D-LUT + In-Camera LCD Color Calibration + CP HD park MR switch fix + event-driven DCAL wake)",
   "pure_firmware_branch": true,
   "runtime_injection_eliminated": true,
   "ap": {
@@ -48,6 +48,12 @@
       "uxc_58k_hs_4k_label_id": "0x0204e89c",
       "uxc_58k_si_hd_label_id": "0x0204e89d",
       "uxc_58k_ntsc_caution_id": "0x0204e89e",
+      "uxc_dcal_menu_title_id": "0x0204e89f",
+      "uxc_dcal_menu_help_id": "0x0204e8a0",
+      "uxc_dcal_opt0_title_id": "0x0204e8a1",
+      "uxc_dcal_opt0_help_id": "0x0204e8a2",
+      "uxc_dcal_opt1_title_id": "0x0204e8a3",
+      "uxc_dcal_opt1_help_id": "0x0204e8a4",
       "mr_slots_persistence": "/setting/og_mr_slots.dat",
       "photo_mode_selection_enabled": true,
       "ff_s4k_icon_fix": {"vas": ["0x906208c", "0x9382dec"], "original": "0x0200142a", "new": "0x02002a74"}
@@ -233,6 +239,15 @@
       "0x35f2de0": "port_58k_frame_size_wire",
       "ntsc_caution_uxc_id": "0x0204e89e"
     },
+    "display_color_calibration": {
+      "manifest": "native/display-color-calibration/reference-layout.json",
+      "menu_mid": "0x42c",
+      "menu_leaf_va": "0x5933850",
+      "commit_bypass_va": "0x050bbec4",
+      "ui_hooks_count": 11,
+      "menu_callbacks_count": 4,
+      "libobj_patcher": "native/display-color-calibration/patch_libobj_dcal.py"
+    },
     "control_receive_timeout_500ms_patches": {
       "0x0900558c": {"client": "LUT", "timeout_ms": 500},
       "0x09061d80": {"client": "aspect", "timeout_ms": 500}
@@ -373,8 +388,15 @@
         "native/open-gate/hs58k_splitee.c",
         "native/open-gate/hs58k_splitee.h",
         "native/open-gate/hs58k_pipeline.c",
-        "native/open-gate/hs58k_pipeline_hooks.S"
-      ]
+        "native/open-gate/hs58k_pipeline_hooks.S",
+        "native/display-color-calibration/dcal_cp.c",
+        "native/display-color-calibration/dcal_cp_hooks.S"
+      ],
+      "dcal_vph_hooks": {
+        "0x00ac25e2": "dcal_vph_rgb_gain_bridge",
+        "0x004c06ec": "dcal_vph_mtx2_bridge",
+        "0x004c06fc": "dcal_vph_gamma_bridge"
+      }
     },
     "rw_shadow_pool": {
       "sgc_l": "0x001141c0",

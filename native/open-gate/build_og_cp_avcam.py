@@ -746,20 +746,25 @@ def build_cp(
                 "k60_stream_bridge_ipl0key", "k60_stream_bridge_ipl1key", "k60_stream_bridge_ipl2key",
                 "k60_stream_bridge_subout", "k60_pfr_read_group_row_bridge",
                 "k58_ddx_load_call_bridge", "k58_ddx_upd_call_bridge", "k58_ddx_clr_call_bridge",
+                "dcal_cmd4000_main_bridge", "dcal_cmd4000_pre_bridge",
+                "dcal_vph_rgb_gain_bridge", "dcal_vph_mtx2_bridge", "dcal_vph_gamma_bridge",
             ]
+            dcal_dir = HERE.parent / "display-color-calibration"
             ext_res_ld = work / "cp_ext_res.ld"
             ext_res_ld.write_text(
-                f"og_gate_outwh_sym    = {(syms['og_gate_outwh'] | 1):#x};\n"
-                f"og_gate_ddx_load_sym = {(syms['og_gate_ddx_load'] | 1):#x};\n"
-                f"og_gate_ddx_upd_sym  = {(syms['og_gate_ddx_update'] | 1):#x};\n"
-                f"og_gate_ddx_clr_sym  = {(syms['og_gate_ddx_clear_user'] | 1):#x};\n"
+                f"og_gate_outwh_sym         = {(syms['og_gate_outwh'] | 1):#x};\n"
+                f"og_gate_ddx_load_sym      = {(syms['og_gate_ddx_load'] | 1):#x};\n"
+                f"og_gate_ddx_upd_sym       = {(syms['og_gate_ddx_update'] | 1):#x};\n"
+                f"og_gate_ddx_clr_sym       = {(syms['og_gate_ddx_clear_user'] | 1):#x};\n"
+                f"og_gate_cmd4000_main_sym  = {(syms['og_gate_cmd4000_main'] | 1):#x};\n"
+                f"og_gate_cmd4000_pre_sym   = {(syms['og_gate_cmd4000_pre'] | 1):#x};\n"
                 f"SECTIONS {{\n  .text {EXT_TEXT_VA:#x} : {{\n"
                 f"    *(.text.vfx_mlut_bridges)\n    *(.text.k58_hooks)\n    *(.text.k58_bridges)\n  }}\n"
                 f'  ASSERT(. <= {EXT_TEXT_HI:#x}, "cp_ext .text bridge overflow")\n'
                 f"  .stream {EXT_STREAM_VA:#x} : {{ *(.text*) *(.rodata*) }}\n"
                 f'  ASSERT(SIZEOF(.stream) <= {EXT_STREAM_SZ:#x}, "cp_ext .stream overflow")\n'
                 f"  .bss {EXT_BSS_VA:#x} (NOLOAD) : {{ *(.bss.bound) *(.bss*) *(COMMON) }}\n"
-                f'  ASSERT(SIZEOF(.bss) == 16 && ADDR(.bss) == {EXT_BSS_VA:#x}, "cp_ext .bss contract")\n'
+                f'  ASSERT(SIZEOF(.bss) <= 0x800 && ADDR(.bss) == {EXT_BSS_VA:#x}, "cp_ext .bss contract")\n'
                 f'  .data : {{ *(.data*) }}\n  ASSERT(SIZEOF(.data) == 0, "cp_ext .data must be empty")\n'
                 f"  /DISCARD/ : {{ *(.ARM.attributes) *(.note*) *(.comment*) }}\n}}\n",
                 encoding="ascii",
@@ -770,12 +775,13 @@ def build_cp(
                 "-mfloat-abi=soft", "-Oz", "-g", "-ffreestanding", "-fno-builtin", "-fno-stack-protector",
                 "-fno-unwind-tables", "-fno-asynchronous-unwind-tables", "-fno-jump-tables",
                 "-ffunction-sections", "-fdata-sections", "-Wall", "-Wextra", "-Werror",
-                "-I", str(HERE), "-nostdlib", "-Wl,--gc-sections", "-Wl,--build-id=none",
+                "-I", str(HERE), "-I", str(dcal_dir), "-nostdlib", "-Wl,--gc-sections", "-Wl,--build-id=none",
                 *(f"-Wl,-u,{s}" for s in ext_roots),
                 "-Wl,-T," + str(ext_res_ld),
                 str(HERE / "vfx_mlut.c"), str(HERE / "vfx_mlut_hooks.S"),
                 str(HERE / "hs58k_catalog.c"), str(HERE / "hs58k_hooks.S"),
                 str(HERE / "hs58k_splitee.c"), str(HERE / "hs58k_pipeline.c"), str(HERE / "hs58k_pipeline_hooks.S"),
+                str(dcal_dir / "dcal_cp.c"), str(dcal_dir / "dcal_cp_hooks.S"),
                 "-o", str(ext_res_elf_path),
             ])
             er_elf = ELFFile(io.BytesIO(ext_res_elf_path.read_bytes()))
@@ -1007,7 +1013,7 @@ def build_cp(
         put_ext(0x00D6EEB4, "00809d02", struct.pack("<I", 0x029D0000))
         put_ext(0x0012814C, "f4ff5100", struct.pack("<I", 0x00522000))
         put_ext(0x001083EC, "ff1f04e3", struct.pack("<I", 0xE3031FFF))
-        put_ext(0x00574CE4, "f43f05e3", struct.pack("<I", 0xE3063040))
+        put_ext(0x00574CE4, "f43f05e3", struct.pack("<I", 0xE3063800))
         cp_out[EXT_HELPER_VA - CP_BASE:EXT_HELPER_VA - CP_BASE + len(ext_bundle["eb_helper"])] = ext_bundle["eb_helper"]
         cp_out[EXT_TEXT_VA - CP_BASE:EXT_TEXT_VA - CP_BASE + len(ext_bundle["er_text"])] = ext_bundle["er_text"]
         cp_out[EXT_PAYLOAD - CP_BASE:EXT_PAYLOAD - CP_BASE + len(ext_bundle["er_stream"])] = ext_bundle["er_stream"]
@@ -1072,6 +1078,8 @@ def build_cp(
             ("k58_ddx_load_call_bridge",  0x07D9EA6, True,  "og_gate_ddx_load"),
             ("k58_ddx_upd_call_bridge",   0x07DDA94, False, "og_gate_ddx_update"),
             ("k58_ddx_clr_call_bridge",   0x07DA8B2, True,  "og_gate_ddx_clear_user"),
+            ("dcal_cmd4000_main_bridge",  0x03042E8, False, "og_gate_cmd4000_main"),
+            ("dcal_cmd4000_pre_bridge",   0x030C414, False, "og_gate_cmd4000_pre"),
         ):
             prev_ins = thumb_branch(va, syms[prev_sym], link=is_bl)
             put_ext(va, prev_ins.hex(), thumb_branch(va, er_syms[sym_name], link=is_bl))
@@ -1083,6 +1091,14 @@ def build_cp(
             ("k60_stream_bridge_ipl2key",  0x0241934, 0xE4),
         ):
             put_ext(va, "286ac4f8" + f"{off_b:02x}00", thumb_branch(va, er_syms[sym_name], link=False) + nop2)
+
+        # Stage 1/2 Display Color Calibration: 3 single-caller zero-flicker VPH P1 hooks (r4=logical_disp)
+        for sym_name, va, old_hex in (
+            ("dcal_vph_rgb_gain_bridge", 0x00AC25E2, "05f0c4fa"),
+            ("dcal_vph_mtx2_bridge",     0x004C06EC, "07f268f2"),
+            ("dcal_vph_gamma_bridge",    0x004C06FC, "07f2e0f2"),
+        ):
+            put_ext(va, old_hex, thumb_branch(va, er_syms[sym_name], link=True))
 
         for va in (0x00BF27FC, 0x00BF28B0):
             put_ext(va, "45916c00", struct.pack("<I", er_syms["k60_stream_query"] | 1))

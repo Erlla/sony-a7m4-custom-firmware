@@ -986,3 +986,19 @@ og_infra_sync_mtx:
     .space 64
     .text
     .balign 4
+
+/* Main 6.09: Skip stock PRM 0x809 (VF HDR Display) 0x01c0a2dc + 0x0256dee8 commit side effects
+ * for MID 0x42c (LCD Calibration, leaf 0x5933850) at 0x050bbec4 (replaces `ldr x0, [x19]`).
+ * PIE/ASLR-safe via adrp+add against dcal_menu_leaf_va; matches Custom LUT / Custom CL bypass. */
+    .global port_dcal_menu_commit_bypass
+    .type port_dcal_menu_commit_bypass,%function
+port_dcal_menu_commit_bypass:
+    adrp x16,dcal_menu_leaf_va
+    add  x16,x16,:lo12:dcal_menu_leaf_va
+    cmp  x20,x16
+    b.eq 1f
+    ldr  x0,[x19]
+    b    dcal_menu_commit_orig_ret
+1:
+    b    dcal_menu_commit_skip_ret
+    .size port_dcal_menu_commit_bypass,.-port_dcal_menu_commit_bypass

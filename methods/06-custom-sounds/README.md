@@ -105,8 +105,8 @@ python -m a7m4.custom_sound verify-resources --fs-root local/final-package-fs
 
 在电子快门及机械快门连拍中，逐张关闭再打开播放器会引入约 110–150 ms 的属性拆建静默；旧版同步重触发在实机音频 DMA 硬件忙态（`0xf48a1c34`/`0xf48a1c1c` 未降落）下仍会因 `0x1003` 失败退回慢路径，表现为连拍约 2:1 吞音。
 
-当前主线已升级为**硬件安全两阶段异步租约内 DMA 重触发 + AP 450.79 ms 静音尾**（已在 ILCE-7M4 实机验证连拍每帧发声正常）：
-- **CP 侧**：在音频轮询入口 `0xa55a48` 挂入 24B 门控 `audio_poll_gate`（`0xba52e8`，保留 `bad_sound` CRC 回退）-> `sound_audio_poll_hook`（`0x01045b00`）。连拍触发时发出 `0xbf` 停止并保持 Sysnd 租约，待硬件 `0xf48a1c34 == 0 && 0xf48a1c1c == 0` 后在原租约内调用 `0xa55d73` 从首采样重播；冷启动首张初始化期间到达的第 2 张由 `RW_DEFERRED` 延迟补发。
+当前主线已升级为**硬件安全两阶段异步租约内 DMA 重触发 + AP 450.79 ms 静音尾 + `6.17` 焦点预约忙态死锁修复**（已在 ILCE-7M4 实机验证连拍每帧发声正常、长拍不静默）：
+- **CP 侧**：在音频轮询入口 `0xa55a48` 挂入 24B 门控 `audio_poll_gate`（`0xba52e8`，保留 `bad_sound` CRC 回退）-> `sound_audio_poll_hook`（`0x01045b00`）。连拍触发时发出 `0xbf` 停止并保持 Sysnd 租约，待硬件 `0xf48a1c34 == 0 && 0xf48a1c1c == 0` 后在原租约内调用 `0xa55d73` 从首采样重播；冷启动首张初始化期间到达的第 2 张由 `RW_DEFERRED` 延迟补发。**`6.17` 修复**：将 `busy()` 判据由 `p[0] != 0` 修正为 `p[0] > 1u`（消除 `PIN[0]==1` 对焦常驻预约导致后续自定义电子快门与对焦声永久静默的死锁），增加 100-tick 队列卡死看门狗，并将 `drain()` 升级为强 CAS。
 - **AP 侧**：`pad_shutter`（`0x9048e00`）将 `<= 400 ms` 快门声（slot 0）零补尾至 `450.79 ms`（`11168 B`），覆盖 3–10 fps 连拍与较长自定义 WAV（更新后建议重新导入一次快门 WAV 使新静音尾生效）。
 
 详见 [异步连拍快门声源码与布局](../../native/custom-sounds/burst/async/README.md)（旧版 2026-11-21 同步 `--burst` 配方仍保留于 [burst/README.md](../../native/custom-sounds/burst/README.md)）。

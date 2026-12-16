@@ -18,6 +18,7 @@ extern void port_mpr_stopped_callback(const void *);
 extern void port_mpr_all_written_callback(const void *);
 extern void port_mpr_exit_callback(const void *);
 extern void port_mpr_started_callback(const void *);
+extern void ap_dcal_stage0_enable(void);
 
 void (*port_previous_mpr_callbacks[5])(const void *);
 static uint32_t boot_state, init_seen;
@@ -27,6 +28,8 @@ static void start_once(void)
     uint32_t expected = 0;
     if (__atomic_compare_exchange_n(&boot_state, &expected, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
         int result = og_event_runtime_start(OG_EVENT_BUILD_ID);
+        if (result == 0)
+            ap_dcal_stage0_enable();
         __atomic_store_n(&boot_state, result ? 0u : 2u, __ATOMIC_RELEASE);
     }
 }

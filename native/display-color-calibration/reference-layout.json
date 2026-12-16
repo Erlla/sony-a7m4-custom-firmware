@@ -1,0 +1,116 @@
+{
+  "schema": 1,
+  "feature": "display-color-calibration-vph-p1-lcd",
+  "target": "Sony ILCE-7M4 (A7 IV) 6.02-derived unified layout (aligned to main 6.19)",
+  "ui_design_reference": {
+    "project": "nolan2628/ZVE10-Plugin",
+    "url": "https://github.com/nolan2628/ZVE10-Plugin",
+    "scope": "On-camera dark bottom workbench layout & interaction design reference; A7M4 implementation is independently authored in C/ASM targeting Sony VPH P1 and libObj.so"
+  },
+  "scope": {
+    "calibrated_display": "LCD (logical display L=0)",
+    "evf_behavior": "Untouched stock factory calibration (L=2 bypassed in CP hooks)",
+    "nv_backup_writes": 0,
+    "persistence_path": "/setting/dcal.bin",
+    "sd_import_path": "PRIVATE/DCAL/dcal.bin",
+    "sd_reset_marker": "PRIVATE/DCAL/dcal_reset.txt",
+    "file_format": {
+      "magic": "DCL2 (0x324c4344)",
+      "version": 1,
+      "bytes": 712,
+      "checksum": "IEEE CRC32 over bytes [16..712)"
+    }
+  },
+  "vph_p1_hardware": {
+    "pipeline_position": "Post-Blend (calibrates image and OSD uniformly)",
+    "immediate_effect": true,
+    "rgb_gain_reg": {"addr": "0xF42A7328", "order": "BGR ([23:16]=B, [15:8]=G, [7:0]=R)", "unit": 128},
+    "mtx2_regs": {"addr": "0xF42A7300..0xF42A7310", "enable": "0xF42A7314", "format": "3x3 signed 11-bit Q9 (512=1.0), hardware column-major packing"},
+    "gamma_sram": {"r": "0xF42A7400", "g": "0xF42A7480", "b": "0xF42A7C00", "points": 49, "bits": 11, "white_idx40": 1024, "max_idx48": 1280}
+  },
+  "cp": {
+    "sources": [
+      "native/display-color-calibration/dcal_common.h",
+      "native/display-color-calibration/dcal_cp.c",
+      "native/display-color-calibration/dcal_cp_hooks.S"
+    ],
+    "builder": "native/open-gate/build_og_cp_avcam.py",
+    "cp_ext_bss_clear_end": "0x01566800",
+    "cmd4000_chain_hooks": {
+      "0x003042e8": {"entry": "dcal_cmd4000_main_bridge", "chains_to": "og_gate_cmd4000_main"},
+      "0x0030c414": {"entry": "dcal_cmd4000_pre_bridge", "chains_to": "og_gate_cmd4000_pre"}
+    },
+    "vph_p1_hooks": {
+      "0x00ac25e2": {"entry": "dcal_vph_rgb_gain_bridge", "original_bytes": "05f0c4fa", "purpose": "Multiplicative RGB gain over factory NV baseline (BGR pack, L=0 LCD only)"},
+      "0x004c06ec": {"entry": "dcal_vph_mtx2_bridge", "original_bytes": "07f268f2", "purpose": "Column-major Q9 3x3 MTX2 composition (L=0 LCD only)"},
+      "0x004c06fc": {"entry": "dcal_vph_gamma_bridge", "original_bytes": "07f2e0f2", "purpose": "49-pt 3-ch 11-bit Gamma scale/direct composition (L=0 LCD only)"}
+    }
+  },
+  "ap": {
+    "sources": [
+      "native/display-color-calibration/dcal_common.h",
+      "native/display-color-calibration/ap_dcal_bridge.c",
+      "native/display-color-calibration/ap_dcal_ui.c",
+      "native/display-color-calibration/dcal_cjk_font.h"
+    ],
+    "event_driven_reapply": {
+      "on_power_on": "ap_dcal_on_power_on",
+      "on_cp_ready": "ap_dcal_on_cp_ready",
+      "settle_ms": 200,
+      "zero_idle_cmd4000_polling": true
+    },
+    "setup_menu_mid_0x42c": {
+      "leaf_va": "0x05933850",
+      "commit_bypass_va": "0x050bbec4",
+      "callbacks": {
+        "0x01c4f5dc": "port_dcal_menu_is_disabled",
+        "0x01c4f684": "port_dcal_menu_get_val",
+        "0x01cc0788": "port_dcal_menu_set_val",
+        "0x01cd5c58": "port_dcal_menu_commit"
+      },
+      "options": {
+        "0x04022a70": {"alias": "0xca3", "title_uxc": "0x0204e8a1", "help_uxc": "0x0204e8a2", "label": "Start Calibration"},
+        "0x04022af0": {"alias": "0xca4", "title_uxc": "0x0204e8a3", "help_uxc": "0x0204e8a4", "label": "Reset to Stock"}
+      },
+      "uxc_strings": {
+        "0x0204e89f": "LCD Calibration",
+        "0x0204e8a0": "Adjust LCD color balance, gamma, and saturation.",
+        "0x0204e8a1": "Start Calibration",
+        "0x0204e8a2": "Close menu and open LCD calibration bar.",
+        "0x0204e8a3": "Reset to Stock",
+        "0x0204e8a4": "Clear saved calibration and restore stock LCD colors."
+      }
+    },
+    "ui_hooks": {
+      "0x01840094": "port_dcal_ui_draw_fb",
+      "0x01840ee8": "port_dcal_ui_post_touch_process",
+      "0x01f069b4": "port_dcal_ui_dispatch_event",
+      "0x01f06a98": "port_dcal_ui_dispatch_event",
+      "0x0184101c": "port_dcal_ui_dispatch_event_sys",
+      "0x01f06a34": "port_dcal_ui_dispatch_event_sys",
+      "0x0183e7ec": "port_dcal_ui_post_mouse_move",
+      "0x0183ea3c": "port_dcal_ui_post_mouse_move",
+      "0x0183eb18": "port_dcal_ui_post_mouse_move",
+      "0x0183e814": "port_dcal_ui_post_mouse_press",
+      "0x0183eb40": "port_dcal_ui_post_mouse_rel"
+    }
+  },
+  "libobj_in_place_patch": {
+    "patcher": "native/display-color-calibration/patch_libobj_dcal.py",
+    "zero_size_growth": true,
+    "pt_load0_memsz": "0x242708 -> 0x242900",
+    "pt_load1_memsz": "0x82220 -> 0x824a0",
+    "sites": {
+      "0x0f470c": "REG_TRAMP @ 0x242710 ('DCALPRE1' / 'DCALPUSH')",
+      "0x0f3d8c": "PRE_TRAMP @ 0x242758 (post-swap OnBitmap hook)"
+    },
+    "push_tramp_va": "0x242790",
+    "slot_va": "0x2d4f00",
+    "backpressure_guard": "0x0f2e18(display_proxy) non-blocking idle check + official 0x0f3bac/0x0f3d10 handshake"
+  },
+  "host_cli": "native/display-color-calibration/dcal_calibrate.py",
+  "verification": {
+    "offline_emulation": "CP VPH P1 hooks (BGR gain, column-major MTX2, 49-pt Gamma, EVF L=2 isolation), AP event-driven boot/STR reapply, 712-byte CRC32 persistence, 2x-ASLR libObj.so trampolines, and workbench UI state/input verified via Unicorn emulation.",
+    "on_camera_verified": true
+  }
+}

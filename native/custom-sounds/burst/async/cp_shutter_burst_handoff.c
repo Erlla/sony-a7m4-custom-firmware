@@ -48,11 +48,12 @@ struct job {
 struct state {
     u32 head, count, dispatching, generation, revision;
     struct job jobs[CAP];
-    /* Async in-lease DMA retrigger state (16 bytes, fits inside 0x1565000). */
+    /* Async in-lease DMA retrigger state + deadlock watchdog (20 bytes, fits inside 0x1565000). */
     u32 rewind_state;
     u32 rewind_kind;
     u32 rewind_stop_issued;
     u32 rewind_ticks;
+    u32 busy_ticks;
 };
 
 static struct state queue;
@@ -80,10 +81,12 @@ static SHUTTER_EXT void clear_rewind(void) {
 
 /* Common pending is an operation code: 1=Start, 2=Stop. Native Stop may
  * leave a 2 after cancellation before playback; 5DE37A only consumes 1.
- * A completed Stop is not an outstanding playback owner. */
+ * Main 6.17 fix: PIN[0]==1 is Focus Reservation (stock 0x005ddc3a checks cmp r0,#2
+ * and passes PIN[0]==1 straight into begin!); treating PIN[0]==1 as busy deadlocked
+ * both electronic shutter (17) and focus beep (4) permanently until reboot! */
 static NOINLINE u32 busy(void) {
     volatile u32 *p = PIN, *a = ACT;
-    return p[0] | p[6] | a[5] | a[6] | a[18] | a[24] | (CMNB[0x60] == 1u);
+    return (p[0] > 1u) | p[6] | a[5] | a[6] | a[18] | a[24] | (CMNB[0x60] == 1u);
 }
 
 static NOINLINE u32 enabled(void) {
@@ -329,18 +332,32 @@ u32 sound_handoff_admit(void *object, const u8 *request, u32 mode, u32 entry) {
 
 SHUTTER_EXT void sound_handoff_tick(void) {
     if (!queue.count) {
+        queue.busy_ticks = 0;
         schedule(1);
         return;
     }
     if (preparing()) {
         void *object = (void *)(queue.jobs[queue.head].object & ~3u);
+        queue.busy_ticks = 0;
         clear_rewind();
         cancel(17);
         cancel(4);
         retire_pair(object);
         return;
     }
-    if (busy()) return;
+    if (busy()) {
+        /* Main 6.17 watchdog: never let a wedged Sysnd busy flag silence shutter/focus forever. */
+        if (++queue.busy_ticks >= 100u) {
+            void *object = (void *)(queue.jobs[queue.head].object & ~3u);
+            queue.busy_ticks = 0;
+            clear_rewind();
+            cancel(17);
+            cancel(4);
+            retire_pair(object);
+        }
+        return;
+    }
+    queue.busy_ticks = 0;
     struct job j = queue.jobs[queue.head];
     queue.head = (queue.head + 1u) & (CAP - 1u);
     queue.count--;
@@ -365,10 +382,13 @@ u32 sound_admission_guard(void *object, const u8 *request, u32 mode, u32 entry) 
     volatile u32 *gate = CTL;
     if (request[0] == 1u && (request[2] == 4u || request[2] == 17u)) {
         u32 value = __atomic_load_n(gate, __ATOMIC_ACQUIRE);
-        if ((value & 0x80000000u) || value == 0x7fffffffu ||
-            !__atomic_compare_exchange_n(gate, &value, value + 1u, 1, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
-            reject(object, request);
-            return 0;
+        for (;;) {
+            if ((value & 0x80000000u) || value == 0x7fffffffu) {
+                reject(object, request);
+                return 0;
+            }
+            if (__atomic_compare_exchange_n(gate, &value, value + 1u, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+                break;
         }
         held = 1;
         if (preparing()) {

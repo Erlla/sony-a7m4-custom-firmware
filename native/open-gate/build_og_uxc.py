@@ -1,4 +1,4 @@
-"""Extend 34 common string_*.uxc language banks with OpenGate, 3.5K/5.8K & UI caution strings (0x0204E890..0x0204E89E).
+"""Extend 34 common string_*.uxc language banks with OpenGate, 3.5K/5.8K, caution & LCD Calibration strings (0x0204E890..0x0204E8A4).
 
 Works on locally supplied common UXC banks (both Sony indexed uxc\\x07 banks and legacy synthetic
 UXC\\0 banks that already contain the 50 LUT UI language entries ending at 0x0204E88F, i.e. 2192
@@ -29,6 +29,12 @@ TRANSLATIONS = [
     ("XAVC HS 5.8K->4K", "XAVC HS 5.8K->4K", "XAVC HS 5.8K->4K"),
     ("XAVC S-I 5.8K->HD", "XAVC S-I 5.8K->HD", "XAVC S-I 5.8K->HD"),
     ("当前为NTSC制式，请切换至PAL制式以使用5.8K超采功能", "當前為NTSC制式，請切換至PAL制式以使用5.8K超採功能", "5.8K oversampling requires PAL.\nSwitch NTSC/PAL Selector to PAL."),
+    ("屏幕校色", "螢幕校色", "LCD Calibration"),
+    ("调节显示屏白平衡、伽马与饱和度。", "調節螢幕白平衡、伽瑪與飽和度。", "Adjust LCD color balance, gamma, and saturation."),
+    ("开始调色", "開始調色", "Start Calibration"),
+    ("关闭菜单并在当前画面底部打开调色栏。", "關閉選單並在目前畫面底部開啟調色欄。", "Close menu and open LCD calibration bar."),
+    ("恢复出厂色彩", "恢復原廠色彩", "Reset to Stock"),
+    ("清除已保存的屏幕校色并恢复原厂色彩。", "清除已儲存的螢幕校色並恢復原廠色彩。", "Clear saved calibration and restore stock LCD colors."),
 ]
 EXPECTED_START_RID = 0x0204E890
 
@@ -118,6 +124,12 @@ def extend_shared_uxc(raw: bytes, filename: str, *, allow_any_start: bool = Fals
         12: "XAVC HS 5.8K->4K",
         13: "XAVC S-I 5.8K->HD",
         14: TRANSLATIONS[14][lang],
+        15: TRANSLATIONS[15][lang],
+        16: TRANSLATIONS[16][lang],
+        17: TRANSLATIONS[17][lang],
+        18: TRANSLATIONS[18][lang],
+        19: TRANSLATIONS[19][lang],
+        20: TRANSLATIONS[20][lang],
     }
     for off, label in expected_tail.items():
         if after.get(rid + off) != label:
@@ -127,7 +139,7 @@ def extend_shared_uxc(raw: bytes, filename: str, *, allow_any_start: bool = Fals
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Append OpenGate, 3.5K/5.8K & UI caution strings (0x0204E890..0x0204E89E) to 34 common UXC banks."
+        description="Append OpenGate, 3.5K/5.8K, caution & LCD Calibration strings (0x0204E890..0x0204E8A4) to 34 common UXC banks."
     )
     parser.add_argument("--input-dir", required=True, type=Path, help="Directory with common string_<lang>.uxc banks")
     parser.add_argument("--output-dir", required=True, type=Path, help="Output directory")

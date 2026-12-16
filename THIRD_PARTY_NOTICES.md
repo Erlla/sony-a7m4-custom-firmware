@@ -25,6 +25,7 @@ The maintainer-owned original portions of `native/bootstrap.c`, `native/lifecycl
 
 - [QAQLeonard/a7c2-fl23-research](https://github.com/QAQLeonard/a7c2-fl23-research): A7C II research reference and historical0.1.0 recipe comparison. Its newly authored code is MIT. Native helper matches and their upstream attribution are recorded in the [historical helper notice](no-fastboot-install/software/HISTORICAL-LICENSE.md). Its Sony firmware, colour data and separately supplied profiles follow their respective rights.
 - [xcsilent/a7iv-video-extensions](https://github.com/xcsilent/a7iv-video-extensions): Upstream Apache-2.0 source ported and adapted into `native/open-gate/` (`src/ap/ap_lut_uipc.c`, `cp_ext_boot.S`, `vfx_mlut.c`, `vfx_mlut_hooks.S`, `hs58k_catalog.c/.h`, `hs58k_hooks.S`, `hs58k_splitee.c/.h`, `hs58k_pipeline.c`, `hs58k_pipeline_hooks.S`) for Native 17³ VFX MLUT 3D-LUT and `0x0882` 5.8K oversampled PAL 50p video modes, with unified-main adaptations and bug fixes retaining upstream attribution and Apache-2.0 notices.
+- [nolan2628/ZVE10-Plugin](https://github.com/nolan2628/ZVE10-Plugin): Referenced for the on-camera visual calibration workbench UI layout and interactive workflow in Method 18 (`methods/18-display-color-calibration/` and `native/display-color-calibration/`). No upstream source code or binaries are vendored; all A7M4 VPH P1, AP bridge/UI, and `libObj.so` code is independently authored.
 
 ## Python distributions
 

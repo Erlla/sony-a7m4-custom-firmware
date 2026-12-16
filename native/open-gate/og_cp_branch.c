@@ -80,6 +80,13 @@
 #define STORED_DELTA_LEN   26u
 #define DREC_5002_24P_LEN  52u
 
+/* st->flags layout (Main 6.19):
+ *   bits[1:0]: deferred outgoing legacy OG retirement (0=none, 1=4K OG, 2=5.7K OG)
+ *   bits[3:2]: hardware-committed legacy OG mode on IMX710 (0=stock/non-legacy, 1=4K OG, 2=5.7K OG) */
+#define OG_FLAG_EXIT_MASK    0x03u
+#define OG_FLAG_HW_SHIFT     2u
+#define OG_FLAG_HW_MASK      0x0cu
+
 typedef struct {
     uint32_t magic;
     uint32_t mode;
@@ -153,22 +160,22 @@ static uint32_t rd32_le_unaligned(const uint8_t *p)
 
 static inline uint32_t og_is_legacy_og(uint32_t m)
 {
-    return (m == OG_MODE_4K_32 || m == OG_MODE_57K_32) ? 1u : 0u;
+    return ((m - OG_MODE_4K_32) < 2u) ? 1u : 0u;
 }
 
 static inline uint32_t og_is_35k(uint32_t m)
 {
-    return (m >= OG_MODE_35K_HS_OG && m <= OG_MODE_35K_HS_HD) ? 1u : 0u;
+    return ((m - OG_MODE_35K_HS_OG) < 4u) ? 1u : 0u;
 }
 
 static inline uint32_t og_is_35k_og(uint32_t m)
 {
-    return (m == OG_MODE_35K_HS_OG || m == OG_MODE_35K_S_OG) ? 1u : 0u;
+    return ((m - OG_MODE_35K_HS_OG) < 2u) ? 1u : 0u;
 }
 
 static inline uint32_t og_is_og_32(uint32_t m)
 {
-    return (m >= OG_MODE_4K_32 && m <= OG_MODE_35K_S_OG) ? 1u : 0u;
+    return ((m - OG_MODE_4K_32) < 4u) ? 1u : 0u;
 }
 
 /* Forward declaration for 3D-LUT cache clear on mode/sensor transitions (Main 7.21). */
@@ -288,43 +295,26 @@ static void og_drec_unlock_irqrestore(uint32_t cpsr)
         __asm__ volatile("cpsie i" ::: "memory");
 }
 
+/* op: 0 = clear range [a..b), 1 = set dc[a]=b, 2 = clear any dc[i]==b (caller passes a=0) */
 __attribute__((noinline))
-static void og_drec_cache_clear_range(uint32_t lo, uint32_t hi)
+static void og_drec_cache_ctrl(uint32_t op, uint32_t a, uint32_t b)
 {
     uint32_t irq = og_drec_lock_irqsave();
     volatile uint32_t *dc = (volatile uint32_t *)OG_DREC_CACHE_ADDR;
-    for (uint32_t i = lo; i < hi; i++)
-        dc[i] = 0u;
-    og_drec_unlock_irqrestore(irq);
-}
-
-static void og_drec_cache_set(uint32_t slot, uint32_t val)
-{
-    uint32_t irq = og_drec_lock_irqsave();
-    ((volatile uint32_t *)OG_DREC_CACHE_ADDR)[slot] = val;
-    og_drec_unlock_irqrestore(irq);
-}
-
-static void og_drec_cache_inv_addr(uint32_t addr)
-{
-    if (!addr)
-        return;
-    uint32_t irq = og_drec_lock_irqsave();
-    volatile uint32_t *dc = (volatile uint32_t *)OG_DREC_CACHE_ADDR;
-    for (uint32_t i = 0u; i < 3u; i++) {
-        if (dc[i] == addr)
-            dc[i] = 0u;
+    if (op == 1u) {
+        dc[a] = b;
+    } else {
+        uint32_t hi = op ? 3u : b;
+        for (uint32_t i = a; i < hi; i++)
+            if (!op || dc[i] == b)
+                dc[i] = 0u;
     }
     og_drec_unlock_irqrestore(irq);
 }
 
-static void og_cp_set_is_24p(uint32_t v)
+static inline void og_drec_cache_clear_range(uint32_t lo, uint32_t hi)
 {
-    volatile og_cp_state_t *st = og_state();
-    if (st->is_24p != v) {
-        st->is_24p = v;
-        og_drec_cache_clear_range(2u, 3u);
-    }
+    og_drec_cache_ctrl(0u, lo, hi);
 }
 
 /* 3:2 OpenGate Movie gate (modes 1..4: 4K OG, 5.7K OG, 3.5K HS OG, 3.5K S OG). */
@@ -421,9 +411,9 @@ uint32_t og_cp_r356_post_commit_match(uint32_t bank, uint32_t staged)
     typedef uint32_t (*r356_a7ac_fn)(uint32_t, uint32_t);
     if (((r356_a7ac_fn)0x0011a7adu)(bank, staged) != 0u)
         return 1u;
-    if (!bank || !staged || rd32_addr(R356_FF_FLAG_ADDR) == 0u)
+    const volatile uint32_t *c = (const volatile uint32_t *)0x00116a48u; /* +0x98 (c[38]) = R356_FF_FLAG_ADDR */
+    if (!bank || !staged || c[38] == 0u)
         return 0u;
-    const volatile uint32_t *c = (const volatile uint32_t *)0x00116a48u;
     const volatile uint32_t *s = (const volatile uint32_t *)(uintptr_t)staged;
     const volatile uint32_t *b = (const volatile uint32_t *)(uintptr_t)bank;
     if (c[0] == 0u || c[0] != s[0] || c[2] != s[2] || c[3] != s[3] || c[4] != bank)
@@ -606,9 +596,10 @@ void og_cp_r348_post_4455a4(uint32_t bank, uint32_t sl, uint32_t rc)
         uint32_t sgc = 0x001113b4u;
         ((sgc_copy_fn)0x006c6023u)(sl + 0x14u, sgc + 0xa8u);
         ((sgc_copy_fn)0x006c613fu)(sl + 0x28u, sgc + 0x128u);
-        *(volatile uint32_t *)(uintptr_t)(sl + 0x3cu) = rd32_addr(sgc + 0x1a4u);
-        *(volatile uint32_t *)(uintptr_t)(sl + 0x40u) = 0u;
-        *(volatile uint32_t *)(uintptr_t)(sl + 0x44u) = 0u;
+        volatile uint32_t *slw = (volatile uint32_t *)(uintptr_t)sl;
+        slw[15] = rd32_addr(sgc + 0x1a4u);
+        slw[16] = 0u;
+        slw[17] = 0u;
         return;
     }
     typedef void (*r348_post_fn)(uint32_t, uint32_t, uint32_t);
@@ -627,6 +618,7 @@ uint32_t og_cp_is_ogcp_req(const uint8_t *req)
 uint32_t og_cp_handle_cmd4000(const uint8_t *req)
 {
     volatile og_cp_state_t *st = og_state();
+    volatile uint32_t *st_w = (volatile uint32_t *)st; /* +36=PENDING_24P, +37=PROXY_MODE, +38=PROXY_DIRTY, +39=PROXY_FRAME */
     uint8_t op = req[11];
     uint8_t req_mode = req[12];
     uint8_t req_family = req[13];
@@ -641,19 +633,22 @@ uint32_t og_cp_handle_cmd4000(const uint8_t *req)
             st->family = req_family;
             if (!og_is_35k(req_mode)) {
                 st->is_24p = 0u;
-                *(volatile uint32_t *)OG_PENDING_24P_ADDR = 0u;
+                st_w[36] = 0u;
             }
-            if (og_is_legacy_og(active) && req_mode != active) {
+            /* Keep hardware-committed bits[3:2]; defer legacy retirement in bits[1:0] until 0x9ffcde. */
+            uint32_t chg = (req_mode != active);
+            uint32_t hw_bits = st->flags & OG_FLAG_HW_MASK;
+            uint32_t clr_lo = 3u;
+            if (chg && og_is_legacy_og(active)) {
                 /* Defer legacy 0x880/0x8c0 retirement until 0x9ffcde commits the new sensor bank! */
-                st->flags = active;
-                og_drec_cache_clear_range(og_is_35k(req_mode) ? 2u : 0u, 3u);
-            } else if (req_mode == OG_MODE_OFF && og_is_legacy_og(st->flags & 3u)) {
-                /* Main 6.10: Preserve pending deferred legacy OG retirement across repeated SET_MODE(0)
-                 * before 0x9ffcde commits the new sensor bank so 24p_differs & 4K clock hold stay intact. */
-            } else {
-                st->flags = req_flags & ~3u;
-                og_drec_cache_clear_range(0u, 3u);
+                st->flags = hw_bits | active;
+                clr_lo = og_is_35k(req_mode) ? 2u : 0u;
+            } else if (!(req_mode == OG_MODE_OFF && og_is_legacy_og(st->flags & OG_FLAG_EXIT_MASK))) {
+                st->flags = hw_bits | (req_flags & ~(OG_FLAG_EXIT_MASK | OG_FLAG_HW_MASK));
+                clr_lo = 0u;
             }
+            if (clr_lo < 3u)
+                og_drec_cache_clear_range(clr_lo, 3u);
             og_lut_cache_clear();
             st->seq = st->seq + 1u;
             st->set_count = st->set_count + 1u;
@@ -664,21 +659,21 @@ uint32_t og_cp_handle_cmd4000(const uint8_t *req)
         st->get_count = st->get_count + 1u;
         status = OG_CP_STATUS_OK;
     } else if (op == OG_CP_OP_GET_PROXY) {
-        active = *(volatile uint32_t *)OG_PROXY_DIRTY_ADDR ? 0u : *(volatile uint32_t *)OG_PROXY_FRAME_ADDR;
-        *(volatile uint32_t *)OG_PROXY_FRAME_ADDR = 0u; /* next poll requires a fresh frame */
+        active = st_w[38] ? 0u : st_w[39];
+        st_w[39] = 0u; /* next poll requires a fresh frame */
         status = OG_CP_STATUS_OK;
     } else if (op == OG_CP_OP_SET_PROXY) {
         if (req_mode <= 2u) {
-            *(volatile uint32_t *)OG_PROXY_MODE_ADDR = req_mode;
+            st_w[37] = req_mode;
             __asm__ volatile("dmb ish" ::: "memory");
-            *(volatile uint32_t *)OG_PROXY_DIRTY_ADDR = 1u;
+            st_w[38] = 1u;
             st->seq++;
             active = req_mode;
             status = OG_CP_STATUS_OK;
         }
     }
 
-    uint32_t rep_word = (status & 0xffffu) | ((active & 0xffu) << 16) | ((st->seq & 0xffu) << 24);
+    uint32_t rep_word = status | (active << 16) | (st->seq << 24);
 
     uint32_t rep_w[3];
     rep_w[0] = (rd32_le_unaligned(req) & 0xffff0000u) | 1u;
@@ -707,8 +702,6 @@ static void og_copy32(uint32_t dst_addr, uint32_t src_addr, uint32_t words)
 uint32_t og_cp_select_sgc(uint32_t slot)
 {
     uint32_t stock_ptr = 0x00bf5ec8u + slot * SGC_BLOB_BYTES;
-    if (rd32_addr(R356_FF_FLAG_ADDR) != 0u)
-        return stock_ptr;
     uint32_t m = og_cp_legacy_live_mode();
     if (m == OG_MODE_OFF)
         return stock_ptr;
@@ -737,7 +730,9 @@ uint32_t og_cp_select_sgc(uint32_t slot)
     return dst_addr;
 }
 
-/* S0 regmat lookup (0xfb401c + idx*4): idx 9 (PAL 0x880) or 10 (NTSC 0x8c0) -> 5 when legacy 4K/5.7K OG active. */
+/* S0 regmat lookup (0xfb401c + idx*4): idx 9 (PAL 0x880) or 10 (NTSC 0x8c0) -> 5 when legacy 4K/5.7K OG active.
+ * Note: Main 6.13 invalidates IMX710 [sens+0x534]=0 inline in og_hot_s0_a right AFTER 0x0089aa9e..0x0089aab4
+ * writes the NEW S0 SPI staging buffer when OG_FLAG_FORCE_COMMIT (0x20) is set! */
 uint32_t og_cp_s0_lookup(uint32_t idx)
 {
     if (og_cp_legacy_live_mode() != OG_MODE_OFF && (idx == 9u || idx == 10u))
@@ -749,9 +744,10 @@ uint32_t og_cp_s0_lookup(uint32_t idx)
 uint32_t og_cp_select_s4(uint32_t stock_ptr)
 {
     if (stock_ptr == 0x00c3dc4cu && og_cp_legacy_live_mode() != OG_MODE_OFF) {
-        og_copy32(OG_S4_SHADOW_ADDR, 0x00c3dc4cu, 96u);
-        *(volatile uint16_t *)(OG_S4_SHADOW_ADDR + 0x3au) = 0u;
-        *(volatile uint16_t *)(OG_S4_SHADOW_ADDR + 0x46u) = 0u;
+        volatile uint16_t *s4 = (volatile uint16_t *)OG_S4_SHADOW_ADDR;
+        og_copy32(OG_S4_SHADOW_ADDR, stock_ptr, 96u);
+        s4[0x1du] = 0u;
+        s4[0x23u] = 0u;
         return OG_S4_SHADOW_ADDR;
     }
     return stock_ptr;
@@ -790,11 +786,8 @@ uint32_t og_cp_select_lcdfill(uint32_t which)
  * - All other modes (incl. 3.5K HD size_class=5 -> 1-stripe): return stock [0x0143c9b8]. */
 uint32_t og_cp_split_override(uint32_t size_class)
 {
-    uint32_t m = og_cp_movie_mode();
-    if (size_class == 2u || size_class == 3u) {
-        if (m == OG_MODE_57K_32)
-            return 3u;
-    }
+    if ((size_class == 2u || size_class == 3u) && og_cp_movie_mode() == OG_MODE_57K_32)
+        return 3u;
     return *(const volatile uint8_t *)0x0143c9b8u;
 }
 
@@ -808,7 +801,8 @@ uint32_t og_cp_split_override(uint32_t size_class)
 __attribute__((noinline))
 static void og_cp_ensure_stp_slot15(uint32_t wh)
 {
-    if (rd32_addr(0x0100c454u + 15u * 48u) == wh)
+    uint32_t dst_addr = 0x0100c454u + 15u * 48u;
+    if (rd32_addr(dst_addr) == wh)
         return;
     uint32_t is_4s = (wh == 0x0f001680u);
     uint32_t w4 = 5u + (is_4s << 5);
@@ -816,10 +810,8 @@ static void og_cp_ensure_stp_slot15(uint32_t wh)
     uint32_t h = wh >> 16;
     uint32_t w7 = ((h & 0xff00u) << 8) | ((h & 0x3fc0u) << 2) | ((wh >> 6) & 0xffu);
     uint32_t w8 = (w5 & 0xffff0000u) - 0x0000fffcu + (is_4s << 2);
-    for (uint32_t sl = 0u; sl < 7u; sl++) {
-        uint32_t sub = 0x0100c454u + sl * 0x300u;
-        uint32_t dst_addr = sub + 15u * 48u;
-        og_copy32(dst_addr, sub + 6u * 48u, 12u);
+    for (uint32_t sl = 0u; sl < 7u; sl++, dst_addr += 0x300u) {
+        og_copy32(dst_addr, dst_addr - 9u * 48u, 12u);
         volatile uint32_t *dst = (volatile uint32_t *)(uintptr_t)dst_addr;
         dst[0] = wh;
         dst[1] = wh;
@@ -914,50 +906,53 @@ uint32_t og_cp_rec_sensor_mode(uint32_t r2_kind, uint32_t is_24p_site, uint32_t 
     return SENSOR_MODE_5002;
 }
 
-/* Main 7.15 / 7.21: Force full Sensor/TG/STP restart (0x44ad10 -> 0x44e980) whenever:
- *  1) Exiting Legacy OG (4K/5.7K OG) directly to ANY target mode (including 4K OG <-> 5.7K OG or
- *     4K/5.7K OG -> Stock 4K 24p sharing 0x8c0!), so 0x9ffcde always runs cleanly; OR
- *  2) 3.5K Movie transitions between 24p (47.952 Hz) and 30p/60p (59.94 Hz). */
+/* Main 7.15 / 7.21 / 6.10: Force full Sensor/TG/STP restart (0x44ad10 -> 0x44e980) whenever:
+ *  1) Exiting Legacy OG (4K/5.7K OG) directly to ANY target mode; OR
+ *  2) Active drive is 0x880/0x8c0 and desired Legacy OG mode differs from hardware-committed Legacy OG
+ *     mode (covers BOTH cold boot / STR wake into 4K OG AND PAL AUTO 0x880 <-> MR3 4K OG 0x880!); OR
+ *  3) 3.5K Movie transitions between 24p (47.952 Hz) and 30p/60p (59.94 Hz). */
 uint32_t og_cp_24p_differs(void)
 {
+    volatile og_cp_state_t *st = og_state();
     if (og_cp_live_legacy_exit() != OG_MODE_OFF)
         return 1u;
-    if (!og_is_35k(og_cp_movie_mode()))
-        return 0u;
-    uint32_t p = rd32_addr(OG_PENDING_24P_ADDR);
-    if (p == 0u)
-        return 0u;
-    return ((p - 1u) != og_state()->is_24p) ? 1u : 0u;
+    uint32_t bm = og_cp_base_mode();
+    if (og_cp_active_is_legacy_drv() &&
+        (bm <= OG_MODE_57K_32 ? bm : 0u) != ((st->flags >> OG_FLAG_HW_SHIFT) & 3u))
+        return 1u;
+    uint32_t p = ((volatile uint32_t *)st)[36];
+    return (p != 0u && og_is_35k(og_cp_movie_mode()) && (p - 1u) != st->is_24p) ? 1u : 0u;
 }
 
-/* Main 7.15 / 7.21: Commit staged pending_24p AND retire any outgoing live_legacy_mode +
- * flush ISP 3D-LUT dedup cache at 0x9ffcde (NEW -> OLD sensor bank commit boundary). */
 void og_cp_commit_pending_24p(uint32_t committed_mode)
 {
     volatile og_cp_state_t *st = og_state();
-    if (st->magic == OG_CP_MAGIC && (st->flags & 3u) != 0u) {
-        st->flags &= ~3u;
-        og_drec_cache_clear_range(0u, 2u);
+    if (st->magic == OG_CP_MAGIC) {
+        uint32_t bm = og_cp_base_mode();
+        uint32_t new_hw = ((committed_mode & ~0x40u) == DRIVE_MODE_PAL && bm <= OG_MODE_57K_32) ? bm : 0u;
+        uint32_t f = st->flags;
+        if ((f & OG_FLAG_EXIT_MASK) != 0u || new_hw != ((f >> OG_FLAG_HW_SHIFT) & 3u))
+            og_drec_cache_clear_range(0u, 2u);
+        st->flags = (f & ~(OG_FLAG_EXIT_MASK | OG_FLAG_HW_MASK)) | (new_hw << OG_FLAG_HW_SHIFT);
     }
     og_lut_cache_clear();
 
-    volatile uint32_t *pend = (volatile uint32_t *)OG_PENDING_24P_ADDR;
+    volatile uint32_t *pend = ((volatile uint32_t *)st) + 36;
     uint32_t p = *pend;
     *pend = 0u;
-    if (committed_mode != SENSOR_MODE_5002 || !og_is_35k(og_cp_movie_mode())) {
-        og_cp_set_is_24p(0u);
-        return;
+    uint32_t new_24p = (committed_mode == SENSOR_MODE_5002 && og_is_35k(og_cp_movie_mode()))
+                           ? (p == 2u ? 1u : (p == 1u ? 0u : st->is_24p))
+                           : 0u;
+    if (st->is_24p != new_24p) {
+        st->is_24p = new_24p;
+        og_drec_cache_clear_range(2u, 3u);
     }
-    if (p == 1u)
-        og_cp_set_is_24p(0u);
-    else if (p == 2u)
-        og_cp_set_is_24p(1u);
 }
 
 /* Sensor timing table getter override (0x89b03a):
  * For idx==5 (0x5002), flag==0, NTSC bank ([q+0xc]==0), 3.5K Movie mode + is_24p==1:
  * return og_5002_24p_b0_time (H=375, V=4004 < 4096, dither=0 -> exact 47.952048 fps / N=2 = 23.976024 fps,
- * eliminating the IMX510 2x2-binned 12-bit V>=4096 SHR rollover dark band at shutters >= 1/100 s!).
+ * eliminating the IMX710 2x2-binned 12-bit V>=4096 SHR rollover dark band at shutters >= 1/100 s!).
  * Returns 0 to let caller run stock 0x89b03a. */
 uint32_t og_cp_time_override(const cp_drive_q_t *q, uint32_t idx, uint32_t flag)
 {
@@ -1081,17 +1076,18 @@ void og_cp_drec_build(const cp_drive_q_t *q, uint32_t a1, uint32_t a2, uint32_t 
                 shad_slot = is_ntsc ? 0u : 1u;
             }
             og_copy32((uint32_t)(uintptr_t)&q_copy, (uint32_t)(uintptr_t)q, sizeof(cp_drive_q_t) >> 2);
-            static const struct __attribute__((packed)) { uint32_t old_v; const uint8_t *rows; uint8_t stride; uint8_t widx; } tbl_map[5] = {
-                { 0x00c983a8u, &og_s2_rows[0][0],  20u,  5u },
-                { 0x00d96394u, &og_s7_rows[0][0],  14u,  8u },
-                { 0x00d95aacu, &og_s5_rows[0][0],  38u, 13u },
-                { 0x00d95f20u, &og_s10_rows[0][0], 38u, 14u },
-                { 0x00d96538u, &og_s9_rows[0][0],  18u, 17u },
+            static const struct __attribute__((packed)) { const uint8_t *rows; uint8_t stride; uint8_t widx; } tbl_map[5] = {
+                { &og_s2_rows[0][0],  20u,  5u },
+                { &og_s7_rows[0][0],  14u,  8u },
+                { &og_s5_rows[0][0],  38u, 13u },
+                { &og_s10_rows[0][0], 38u, 14u },
+                { &og_s9_rows[0][0],  18u, 17u },
             };
             uint32_t *qw = (uint32_t *)&q_copy;
             for (uint32_t i = 0u; i < 5u; i++) {
                 uint32_t wi = tbl_map[i].widx;
-                if (qw[wi] == tbl_map[i].old_v) {
+                /* Main 6.10: Override even after k58_catalog_attach() relocates q->view[5/8/13/14/17] */
+                if (qw[wi] != 0u) {
                     uint32_t st = tbl_map[i].stride;
                     uint32_t row_va = (uint32_t)(uintptr_t)(tbl_map[i].rows + (is_ntsc ? st : 0u));
                     qw[wi] = row_va - idx * st;
@@ -1108,9 +1104,9 @@ void og_cp_drec_build(const cp_drive_q_t *q, uint32_t a1, uint32_t a2, uint32_t 
     if (is_legacy_out && out_rec)
         *(uint16_t *)(out_rec + 6) = 0x201bu;
     if (shad_slot < 3u)
-        og_drec_cache_set(shad_slot, stock_rec_addr);
+        og_drec_cache_ctrl(1u, shad_slot, stock_rec_addr);
     else if (out_addr && out_addr == stock_rec_addr)
-        og_drec_cache_inv_addr(stock_rec_addr);
+        og_drec_cache_ctrl(2u, 0u, stock_rec_addr);
 }
 
 /* =========================================================================
@@ -1156,8 +1152,8 @@ void og_lut_grid_pre_6db656(uint32_t r0_ctx, uint32_t r1_param)
             c->pre_hw_en = rd32_addr(mmio + 0xad00u) & 1u;
             c->pre_mmio = mmio;
             if (r1_param != 0u && *(const volatile uint8_t *)(uintptr_t)r1_param == 0u) {
-                for (uint32_t i = 0u; i < 2u; i++)
-                    if (c->slot[i].mmio == mmio) c->slot[i].mmio = 0u;
+                if (c->slot[0].mmio == mmio) c->slot[0].mmio = 0u;
+                if (c->slot[1].mmio == mmio) c->slot[1].mmio = 0u;
             }
         }
     }

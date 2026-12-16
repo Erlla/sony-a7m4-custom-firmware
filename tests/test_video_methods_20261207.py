@@ -162,22 +162,27 @@ def test_og_uxc_extends_all_languages_and_preserves_existing(tmp_path: Path):
         assert parsed[0x0204E89C] == "XAVC HS 5.8K->4K"
         assert parsed[0x0204E89D] == "XAVC S-I 5.8K->HD"
         assert parsed[0x0204E89E] == expected_58k_ntsc
+        assert parsed[0x0204E89F] in ("屏幕校色", "螢幕校色", "LCD Calibration")
+        assert parsed[0x0204E8A1] in ("开始调色", "開始調色", "Start Calibration")
+        assert parsed[0x0204E8A3] in ("恢复出厂色彩", "恢復原廠色彩", "Reset to Stock")
 
-    # Regression check: odd total count (10 + 15 = 25) and even total count (9 + 15 = 24) both compute exact data_base.
+    # Regression check: odd total count (10 + 21 = 31) and even total count (9 + 21 = 30) both compute exact data_base.
     odd_total_count, odd_total_base, _ = mod.uxc_layout(patched)
-    assert odd_total_count == 25
-    assert odd_total_base == 68
+    assert odd_total_count == 31
+    assert odd_total_base == 80
     raw_odd = _make_synthetic_common_uxc(count=9, first_rid=0x0204E887, magic=b"UXC\x00")
     rid_odd, patched_odd = mod.extend_shared_uxc(raw_odd, "string_english.uxc")
     assert rid_odd == 0x0204E890
     even_total_count, even_total_base, _ = mod.uxc_layout(patched_odd)
-    assert even_total_count == 24
-    assert even_total_base == 64
+    assert even_total_count == 30
+    assert even_total_base == 76
     parsed_odd = mod.parse_uxc(patched_odd)
     assert parsed_odd[0x0204E887] == "entry_0"
     assert parsed_odd[0x0204E88F] == "entry_8"
     assert parsed_odd[0x0204E89B] == "Cannot use Open Gate when\nProxy Recording is On."
     assert parsed_odd[0x0204E89E] == "5.8K oversampling requires PAL.\nSwitch NTSC/PAL Selector to PAL."
+    assert parsed_odd[0x0204E89F] == "LCD Calibration"
+    assert parsed_odd[0x0204E8A4] == "Clear saved calibration and restore stock LCD colors."
 
     wrong = _make_synthetic_common_uxc(count=4, first_rid=0x0204E800)
     with pytest.raises(ValueError, match="expected 0x204e890"):
@@ -478,5 +483,88 @@ def test_shutter_burst_async_manifest_sources_and_og_integration():
     assert og_manifest["cp"]["shutter_burst_async"]["sound_page_crc_va"] == "0x00ba51ec"
     assert any(c["va"] == "0xba51ec" for c in og_manifest["cp"]["crc_patches"])
     py_compile.compile(str(OG_DIR / "build_og_cp_avcam.py"), doraise=True)
+
+
+def test_display_color_calibration_method18_and_619_fixes(tmp_path: Path):
+    dcal_dir = ROOT / "native" / "display-color-calibration"
+    layout = json.loads((dcal_dir / "reference-layout.json").read_text("utf-8"))
+    assert layout["verification"]["on_camera_verified"] is True
+    assert layout["ui_design_reference"]["project"] == "nolan2628/ZVE10-Plugin"
+
+    for rel in (
+        *layout["cp"]["sources"],
+        *layout["ap"]["sources"],
+        layout["libobj_in_place_patch"]["patcher"],
+        layout["host_cli"],
+        "methods/18-display-color-calibration/README.md",
+        "methods/18-display-color-calibration/README.en.md",
+    ):
+        assert (ROOT / rel).exists(), f"Missing Method 18 file: {rel}"
+
+    # Verify standalone dcal_calibrate.py offline codec, CRC32 & gamut fit
+    cal_mod = _load_module("dcal_calibrate", dcal_dir / "dcal_calibrate.py")
+    lcd = cal_mod.default_profile("lcd_test")
+    lcd["flags"] = cal_mod.DCAL_F_ENABLE | cal_mod.DCAL_F_GAIN | cal_mod.DCAL_F_MTX2 | cal_mod.DCAL_F_GAMMA_SCALE
+    lcd["gain_q8"] = [256, 250, 240]
+    mtx_q9, wp_q8 = cal_mod.fit_srgb_d65_mtx2(0.64, 0.33, 0.30, 0.60, 0.15, 0.06, 0.3127, 0.3290)
+    assert mtx_q9 == [512, 0, 0, 0, 512, 0, 0, 0, 512]
+    assert wp_q8 == [256, 256, 256]
+    lcd["mtx2"] = mtx_q9
+    lcd["gamma"] = cal_mod.make_gamma_scale_curve(1.05)
+    raw_dcal = cal_mod.pack_dcal_file(lcd, cal_mod.default_profile("evf_off"), master_enable=1)
+    assert len(raw_dcal) == 712
+    dec = cal_mod.unpack_dcal_file(raw_dcal)
+    assert dec["master_enable"] == 1
+    assert dec["lcd"]["gain_q8"] == [256, 250, 240]
+    assert dec["lcd"]["name"] == "lcd_test"
+    bad_dcal = bytearray(raw_dcal)
+    bad_dcal[-1] ^= 0xFF
+    with pytest.raises(ValueError, match="CRC32"):
+        cal_mod.unpack_dcal_file(bytes(bad_dcal))
+
+    # Verify standalone patch_libobj_dcal.py in-place patcher on synthetic stock libObj.so ELF
+    libobj_mod = _load_module("patch_libobj_dcal", dcal_dir / "patch_libobj_dcal.py")
+    py_compile.compile(str(dcal_dir / "patch_libobj_dcal.py"), doraise=True)
+    py_compile.compile(str(dcal_dir / "dcal_calibrate.py"), doraise=True)
+    syn = bytearray(0x242A68 + 0x100)
+    syn[0:6] = b"\x7fELF\x02\x01"
+    struct.pack_into("<Q", syn, 0x20, 64)
+    struct.pack_into("<HH", syn, 0x36, 56, 2)
+    struct.pack_into("<IIQQQQQQ", syn, 64, 1, 5, 0x0, 0x0, 0x0, 0x242708, 0x242708, 0x10000)
+    struct.pack_into("<IIQQQQQQ", syn, 120, 1, 6, 0x242A68, 0x252A68, 0x252A68, 0x7D2B8, 0x82220, 0x10000)
+    syn[libobj_mod.SITE_REG_CB:libobj_mod.SITE_REG_CB + 4] = libobj_mod.ORIG_REG_CB
+    syn[libobj_mod.SITE_PRE_PRESENT:libobj_mod.SITE_PRE_PRESENT + 4] = libobj_mod.ORIG_PRE_PRESENT
+    assert libobj_mod.inspect_libobj(bytes(syn))["status"] == "stock"
+    patched_obj, summary = libobj_mod.patch_libobj_bytes(bytes(syn))
+    assert len(patched_obj) == len(syn)
+    assert summary["reg_tramp_bytes"] == 72 and summary["pre_tramp_bytes"] == 52 and summary["push_tramp_bytes"] == 216
+    assert libobj_mod.inspect_libobj(patched_obj)["status"] == "patched"
+    with pytest.raises(ValueError, match="Expected stock"):
+        libobj_mod.patch_libobj_bytes(patched_obj)
+    in_obj = tmp_path / "libObj.so"
+    out_obj = tmp_path / "libObj.patched.so"
+    in_obj.write_bytes(syn)
+    assert libobj_mod.main(["--input", str(in_obj), "--output", str(out_obj)]) == 0
+    assert libobj_mod.main(["--input", str(out_obj), "--verify-only"]) == 0
+    assert libobj_mod.main(["--input", str(in_obj), "--verify-only"]) == 1
+
+    # Verify 6.17-6.19 bug fixes and ZVE10-Plugin attribution are synced
+    shutter_src = (ROOT / "native/custom-sounds/burst/async/cp_shutter_burst_handoff.c").read_text("utf-8")
+    assert "p[0] > 1u" in shutter_src
+    fw_sync_src = (OG_DIR / "src/ap/og_fw_sync.c").read_text("utf-8")
+    assert "og_fw_cp_hd_park(" in fw_sync_src
+    adapter_src = (OG_DIR / "src/ap/movie_adapter.c").read_text("utf-8")
+    assert "maybe_cp_hd_park_for_legacy_mr(" in adapter_src
+    assert "ap_dcal_on_power_on()" in adapter_src and "ap_dcal_on_cp_ready()" in adapter_src
+    assert "event_runtime.h" not in adapter_src
+    for doc_rel in (
+        "README.md",
+        "README.en.md",
+        "REFERENCES.md",
+        "THIRD_PARTY_NOTICES.md",
+        "methods/18-display-color-calibration/README.md",
+        "methods/18-display-color-calibration/README.en.md",
+    ):
+        assert "nolan2628/ZVE10-Plugin" in (ROOT / doc_rel).read_text("utf-8"), doc_rel
 
 

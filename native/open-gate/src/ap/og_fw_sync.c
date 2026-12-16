@@ -8,6 +8,7 @@
  */
 #include "og_fw_sync.h"
 #include "og_sys.h"
+#include "event_runtime.h"
 #include "og_config.h"
 #include <stddef.h>
 
@@ -19,6 +20,7 @@
 #define OG_RECORD_SCHEMA 1u
 #define OG_MR_MAGIC      0x31524d4fu /* 'OMR1' little-endian */
 #define OG_MR_SCHEMA     1u
+#define OG_EVENT_FW_SYNC 49u
 
 typedef struct {
     uint32_t magic;
@@ -301,6 +303,42 @@ int og_fw_cp_get_proxy(void)
     return frame >= 1 && frame <= 3 ? frame - 1 : -1;
 }
 
+/* Main 6.18: Send one synchronous CP-level HD park CMD 0x4000 (size=5, sysfr=0 NTSC / 1 PAL)
+ * via previous_cp_movie_format (0x035ed6e0) without touching AP Backup.bin or MR slots.
+ * Matches the menu switch's proven 90-93 ms HD park (events seq 223/264) byte-for-byte so
+ * subsequent same-carrier 4K CMD 0x4000 (e.g. PAL MR3 4K OG 25p <-> AUTO XAVC S 4K 25p)
+ * executes a full ~106 ms native cross-mode HD -> 4K IMX710 + FE/ISP hardware rebuild. */
+og_status og_fw_cp_hd_park(int ntsc)
+{
+    uint8_t req[20];
+    uint8_t rep[12];
+    for (unsigned i = 0u; i < 20u; i++) req[i] = 0u;
+    for (unsigned i = 0u; i < 12u; i++) rep[i] = 0u;
+    uint32_t seq = __atomic_add_fetch(&og_cp_seq, 1u, __ATOMIC_ACQ_REL);
+    req[0] = 5u;
+    req[1] = 0u;
+    wr16_le(req + 2, (uint16_t)OG_CP_IPC_CMD);
+    wr32_le(req + 4, 0x80f00000u | (seq & 0x000fffffu));
+    req[8] = 5u;              /* CP_SIZE_HD (1080p) */
+    req[9] = ntsc ? 0u : 1u;  /* 0=NTSC 60p, 1=PAL 50p */
+    (void)previous_cp_movie_format(OG_CP_IPC_DEST, req, sizeof(req), OG_CP_IPC_CMD, rep, sizeof(rep));
+    uint32_t rep_w = rd32_le(rep + 8);
+    int ok = (rd32_le(rep) == 0x40000001u &&
+              rd32_le(rep + 4) == rd32_le(req + 4) &&
+              (rep_w & 0xffffu) == OG_CP_STATUS_OK) ? 1 : 0;
+    og_event ev = {
+        .source = OG_SOURCE_AP,
+        .event = OG_EVENT_FW_SYNC,
+        .mode = 0xffu,
+        .result = ok ? (int32_t)OG_OK : (int32_t)OG_IO,
+        .arg0 = ((uint32_t)req[8] << 8) | (uint32_t)req[9],
+        .arg1 = rep_w,
+        .flags = OG_EVENT_UNCORRELATED
+    };
+    og_event_runtime_emit(&ev);
+    return ok ? OG_OK : OG_IO;
+}
+
 og_status og_fw_apply(og_mode mode, og_mode prev_mode, int ntsc)
 {
     og_status s = og_fw_mpr_set_mode(mode, ntsc);
@@ -312,5 +350,16 @@ og_status og_fw_apply(og_mode mode, og_mode prev_mode, int ntsc)
                 s = OG_UNDO_FAILED;
         }
     }
+    og_event ev = {
+        .source = OG_SOURCE_AP,
+        .event = OG_EVENT_FW_SYNC,
+        .mode = (uint32_t)mode,
+        .result = (int32_t)s,
+        .arg0 = ((uint32_t)prev_mode << 8) | (uint32_t)(ntsc ? 0u : 1u),
+        .arg1 = (__atomic_load_n(&og_cp_seq, __ATOMIC_RELAXED) << 16) |
+                (__atomic_load_n(&og_mpr_seq, __ATOMIC_RELAXED) & 0xffffu),
+        .flags = OG_EVENT_UNCORRELATED
+    };
+    og_event_runtime_emit(&ev);
     return s;
 }

@@ -49,6 +49,7 @@ og_status og_fw_cp_set_mode(og_mode mode, int ntsc);
 int og_fw_cp_get_mode(uint32_t *out_mode);
 og_status og_fw_cp_set_proxy(uint32_t proxy_mode);
 int og_fw_cp_get_proxy(void); /* -1 until a matching IMYCO1 frame is observed */
+og_status og_fw_cp_hd_park(int ntsc);
 og_status og_fw_apply(og_mode mode, og_mode prev_mode, int ntsc);
 
 #endif

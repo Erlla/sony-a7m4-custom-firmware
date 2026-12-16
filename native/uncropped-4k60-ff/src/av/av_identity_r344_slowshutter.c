@@ -103,12 +103,22 @@ static W same(const struct tag *a,const struct tag *b) {
     return 1;
 }
 static W same_request(const W *a,const W *b){for(W i=0;i<26;i++)if(a[i]!=b[i])return 0;return 1;}
+/* all_indices: 0 = matching (out, index) LEGACY only; 1 = all matching out non-MAGIC + magic==0;
+ * 2 = global non-private flush (all non-MAGIC entries across all outs/params). */
 static void clear_legacy_maps(Q out,W index,W all_indices) {
     for(W i=0;i<NMAP;i++){
-        if(state.maps[i].node&&state.maps[i].tag.magic==LEGACY&&state.maps[i].tag.out==out&&
-           (all_indices||state.maps[i].tag.index==index))state.maps[i]=(struct map){0};
-        if(state.selected[i].node&&state.selected[i].tag.magic==LEGACY&&state.selected[i].tag.out==out&&
-           (all_indices||state.selected[i].tag.index==index))state.selected[i]=(struct map){0};
+        if(state.maps[i].node&&state.maps[i].tag.magic!=MAGIC){
+            W m0=(state.maps[i].tag.magic==0);
+            if(all_indices==2||(all_indices==1&&(m0||state.maps[i].tag.out==out))||
+               (!all_indices&&state.maps[i].tag.magic==LEGACY&&state.maps[i].tag.out==out&&state.maps[i].tag.index==index))
+                state.maps[i]=(struct map){0};
+        }
+        if(state.selected[i].node&&state.selected[i].tag.magic!=MAGIC){
+            W m0=(state.selected[i].tag.magic==0);
+            if(all_indices==2||(all_indices==1&&(m0||state.selected[i].tag.out==out))||
+               (!all_indices&&state.selected[i].tag.magic==LEGACY&&state.selected[i].tag.out==out&&state.selected[i].tag.index==index))
+                state.selected[i]=(struct map){0};
+        }
     }
 }
 /* Called under the sidecar lock. A fault has no release authority. */
@@ -212,7 +222,7 @@ W r322_parse(Q flow,Q destination) {
 }
 W r322_alloc(Q out,Q *frame) {
     W l=enter(),available=0;
-    for(W i=0;i<NSLOT;i++)if(reusable(&state.slots[i])||state.slots[i].tag.out==out)available=1;
+    for(W i=0;i<NSLOT;i++)if(reusable(&state.slots[i])||state.slots[i].tag.out==out||(!state.protected_channel[0]&&!state.slots[i].identity_state))available=1;
     W blocked=state.restart_required||state.exhausted||state.serial==UINT64_MAX||!available;
     if(blocked){state.exhausted=1;fault(0,10);}
     blocked|=state.consuming!=0||state.submitting!=0;
@@ -227,6 +237,15 @@ W r322_alloc(Q out,Q *frame) {
     }
     if(!s)for(W i=0;i<NSLOT;i++)if(!state.slots[i].frame){s=&state.slots[i];break;}
     if(!s)for(W i=0;i<NSLOT;i++)if(reusable(&state.slots[i])){s=&state.slots[i];break;}
+    if(!s&&!state.restart_required&&!state.protected_channel[0]){
+        /* Main 6.10: Reclaim stale non-private slot from another out before ever setting state.exhausted=1 */
+        for(W i=0;i<NSLOT;i++)if(!state.slots[i].identity_state&&state.slots[i].tag.out!=out){
+            clear_legacy_maps(state.slots[i].tag.out,state.slots[i].tag.index,0);
+            state.slots[i].consumed=2;
+            s=&state.slots[i];
+            break;
+        }
+    }
     if(!s||index>=40||!(*frame)||state.serial==UINT64_MAX||(s->frame&&s->consumed!=2)){
         state.exhausted=1;event(9,0,index);leave(l);*frame=0;return UINT32_MAX;
     }
@@ -313,6 +332,10 @@ Q r322_map(Q param,const W *entry) {
     l=enter();struct map *m=0;
     for(W i=0;i<NMAP;i++)if(state.maps[i].node==node){m=&state.maps[i];break;}
     if(!m)for(W i=0;i<NMAP;i++)if(!state.maps[i].node){m=&state.maps[i];break;}
+    if(!m&&captured.magic!=MAGIC&&!state.protected_channel[0]){
+        /* Main 6.10: Never trip permanent state.exhausted=1 / fault(0,10) on legacy/stop-EOS map pressure */
+        for(W i=0;i<NMAP;i++)if(state.maps[i].tag.magic!=MAGIC){m=&state.maps[i];break;}
+    }
     if(m){*m=(struct map){node,param,entry[0]&0xffff,entry[1],captured};event(2,&captured,0);}
     else {state.exhausted=1;event(9,&captured,1);}
     leave(l);return node;
@@ -384,7 +407,7 @@ W r325_pool_reset(Q out) {
     W any_private=state.protected_channel[0];
     for(W i=0;i<NSLOT;i++)if(state.slots[i].tag.out==out&&state.slots[i].identity_state)any_private=1;
     if(ok&&!any_private){
-        clear_legacy_maps(out,0,1);
+        clear_legacy_maps(out,0,2);
         for(W i=0;i<NSLOT;i++)if(state.slots[i].tag.out==out)state.slots[i]=(struct slot){0};
         leave(l);return 1;
     }
@@ -392,6 +415,18 @@ W r325_pool_reset(Q out) {
     if(ok){
         clear_legacy_maps(out,0,1);
         for(W i=0;i<NSLOT;i++)if(state.slots[i].tag.out==out)state.slots[i]=(struct slot){0};
+        /* Main 6.10: When all private slots & maps are cleanly retired on pool reset, clear
+         * protected_channel[0] and used_pic[0] so subsequent legacy/non-FF clips (whose pic resets
+         * to 0 on EncOpen) never trip fault(0,11) / 0x3000 ENCODE_ERROR! */
+        W still_priv=0;
+        for(W i=0;i<NSLOT;i++)if(state.slots[i].frame&&state.slots[i].identity_state){still_priv=1;break;}
+        for(W i=0;!still_priv&&i<NMAP;i++)if((state.maps[i].node&&state.maps[i].tag.magic==MAGIC)||
+            (state.selected[i].node&&state.selected[i].tag.magic==MAGIC)){still_priv=1;break;}
+        if(!still_priv){
+            state.protected_channel[0]=0;
+            for(W i=0;i<sizeof(state.used_pic[0]);i++)state.used_pic[0][i]=0;
+            clear_legacy_maps(out,0,2);
+        }
     }else{fault(0,1);event(14,0,1);}
     leave(l);flush_ack();return ok;
 }
