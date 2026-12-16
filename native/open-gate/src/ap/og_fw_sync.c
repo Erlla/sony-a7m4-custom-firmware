@@ -8,7 +8,6 @@
  */
 #include "og_fw_sync.h"
 #include "og_sys.h"
-#include "event_runtime.h"
 #include "og_config.h"
 #include <stddef.h>
 
@@ -20,7 +19,6 @@
 #define OG_RECORD_SCHEMA 1u
 #define OG_MR_MAGIC      0x31524d4fu /* 'OMR1' little-endian */
 #define OG_MR_SCHEMA     1u
-#define OG_EVENT_FW_SYNC 49u
 
 typedef struct {
     uint32_t magic;
@@ -326,16 +324,6 @@ og_status og_fw_cp_hd_park(int ntsc)
     int ok = (rd32_le(rep) == 0x40000001u &&
               rd32_le(rep + 4) == rd32_le(req + 4) &&
               (rep_w & 0xffffu) == OG_CP_STATUS_OK) ? 1 : 0;
-    og_event ev = {
-        .source = OG_SOURCE_AP,
-        .event = OG_EVENT_FW_SYNC,
-        .mode = 0xffu,
-        .result = ok ? (int32_t)OG_OK : (int32_t)OG_IO,
-        .arg0 = ((uint32_t)req[8] << 8) | (uint32_t)req[9],
-        .arg1 = rep_w,
-        .flags = OG_EVENT_UNCORRELATED
-    };
-    og_event_runtime_emit(&ev);
     return ok ? OG_OK : OG_IO;
 }
 
@@ -350,16 +338,5 @@ og_status og_fw_apply(og_mode mode, og_mode prev_mode, int ntsc)
                 s = OG_UNDO_FAILED;
         }
     }
-    og_event ev = {
-        .source = OG_SOURCE_AP,
-        .event = OG_EVENT_FW_SYNC,
-        .mode = (uint32_t)mode,
-        .result = (int32_t)s,
-        .arg0 = ((uint32_t)prev_mode << 8) | (uint32_t)(ntsc ? 0u : 1u),
-        .arg1 = (__atomic_load_n(&og_cp_seq, __ATOMIC_RELAXED) << 16) |
-                (__atomic_load_n(&og_mpr_seq, __ATOMIC_RELAXED) & 0xffffu),
-        .flags = OG_EVENT_UNCORRELATED
-    };
-    og_event_runtime_emit(&ev);
     return s;
 }
