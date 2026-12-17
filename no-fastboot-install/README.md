@@ -13,15 +13,16 @@
 
 软件会实际修改更新环境分区 p1。操作前保留本机备份，使用原厂电池并满足更新器电量要求，保持稳定供电。工具自动备份的 p1 不等于全部 eMMC、校准或独立 CP NOR 备份。
 
-## AI Agent 模式（1.03）
+## 1. Android 手机端（推荐 · 免电脑 / 免驱动）
 
-**模型建议：使用 [DeepSeek V4.1 Flash](https://api-docs.deepseek.com/news/news260910/)，或推理、代码与工具调用能力不低于该级别的大模型；Agent 还须具备联网、本机文件访问和命令执行能力。**
+使用 [@xcsilent](https://github.com/xcsilent) 开发的 **[A7IV USB Toolbox（`v0.1-release`）](https://github.com/xcsilent/a7iv-video-extensions/releases/tag/v0.1-release)**（源码见 [`tools/a7iv_android_tool`](https://github.com/xcsilent/a7iv-video-extensions/tree/main/tools/a7iv_android_tool)），通过 USB-C OTG 线直连安卓手机与相机，无需电脑、无需手机 Root、也无需折腾 Windows USB 驱动：
 
-使用能联网、访问本机文件和执行命令的本地 AI Agent，复制[用户提示词](agent/USER_PROMPT.zh-CN.md)即可开始。Agent 会按[完整操作说明](agent/PROMPT.zh-CN.md)下载工具、检查环境、询问是否下载最新适用的固件包，并告知 LUT 与音频素材的在线自行下载地址，逐步提示用户操作；实际写入前等待明确同意。
+1. 将适用的 `BODYDATA.DAT` 放入**卡槽 1 存储卡根目录**。
+2. 手机安装 `A7IV-USB-Tool-v0.1-release.apk`，相机进入 USB 海量存储模式（MSC）后通过 USB-C OTG 线连接。
+3. 在工具中先将 `cnflasha1` 与 `nflasha2` 备份到相机副卡 `A7IV_BACKUP/`（自动生成 `.sha256`）或手机，再执行更新器校验器补丁（并按需调整报告版本号）。
+4. 按工具提示断开 USB，在相机「版本／软件更新」中完成安装。
 
-只需恢复电脑的普通 USB 连接时，直接说明“仅恢复普通 USB”，不进入固件安装流程。详见 **[Agent 入口](agent/README.md)** · [独立恢复](agent/USB_RECOVERY.zh-CN.md) · [正式运行包](https://github.com/Erlla/sony-a7m4-custom-firmware/releases/tag/A7M4-Agent-ToolKit-V1.03) · [Agent 源码](software/README.md)。
-
-## 桌面软件模式（1.03）
+## 2. Windows 桌面端（M4 相机工具 1.03）
 
 ### 1. 将固件放入存储卡
 
@@ -67,6 +68,22 @@
 
 “更新已结束”仅记录你的确认，不需要 USB 连接，也不会自动验证固件安装结果。重新连接 USB 是为了后续恢复电脑存储连接；是否恢复，以软件后续提示为准。“恢复普通 USB”不恢复官方固件。
 
+## 3. macOS 端（Apple Silicon 原生移植版）
+
+使用 [@Sumu559](https://github.com/Sumu559) 移植并经 A7M4 实机全流程验证的 **[Sumu559/sony-a7m4-tool-mac](https://github.com/Sumu559/sony-a7m4-tool-mac)**（仅支持 Apple Silicon M1/M2/M3 等 arm64 Mac，不支持 Intel Mac）：
+
+1. 将适用的 `BODYDATA.DAT` 放入**卡槽 1 存储卡根目录**；前往 [Releases](https://github.com/Sumu559/sony-a7m4-tool-mac/releases/latest) 下载压缩包并解压。
+2. 首次双击 **`install.command`** 自动安装依赖并校验完整性（需联网，约 1–3 分钟；遇系统拦截可右键打开或执行 `xattr -cr <解压目录>`）。
+3. 相机以 USB 海量存储模式（MSC）连接 Mac，建议先双击 **`诊断连接.command`** 做只读核验，再双击 **`启动.command`**（终端中需输入开机密码通过 `sudo` 接管系统内核占用的 USB 接口），按界面提示完成备份、补丁写入与相机端更新。
+
+## 4. AI Agent 模式（Windows 自动化辅助 · 1.03）
+
+**模型建议：使用 [DeepSeek V4.1 Flash](https://api-docs.deepseek.com/news/news261017/)，或推理、代码与工具调用能力不低于该级别的大模型；Agent 还须具备联网、本机文件访问和命令执行能力。**
+
+使用能联网、访问本机文件和执行命令的本地 AI Agent，复制[用户提示词](agent/USER_PROMPT.zh-CN.md)即可开始。Agent 会按[完整操作说明](agent/PROMPT.zh-CN.md)下载工具、检查环境、询问是否下载最新适用的固件包，并告知 LUT 与音频素材的在线自行下载地址，逐步提示用户操作；实际写入前等待明确同意。
+
+只需恢复电脑的普通 USB 连接时，直接说明“仅恢复普通 USB”，不进入固件安装流程。详见 **[Agent 入口](agent/README.md)** · [独立恢复](agent/USB_RECOVERY.zh-CN.md) · [正式运行包](https://github.com/Erlla/sony-a7m4-custom-firmware/releases/tag/A7M4-Agent-ToolKit-V1.03) · [Agent 源码](software/README.md)。
+
 ## 恢复官方固件
 
 恢复官方固件：自定义目标包的更新器必须保留正确的再次更新逻辑。在此前提下，自行取得适用且版本递增的官方原包，按索尼官方更新流程安装，无需再次运行补丁工具。本机已完成返回官方 6.02 的验收；具体条件见 [验证说明](VALIDATION.md)。
@@ -89,5 +106,7 @@
 
 ## 致谢
 
-免 Fastboot 安装方案参考了 [YuuLuo/a7c2-camera-tools](https://github.com/YuuLuo/a7c2-camera-tools) 项目的研究与实现思路，感谢其公开相关成果。
+- 免 Fastboot 安装方案参考了 [YuuLuo/a7c2-camera-tools](https://github.com/YuuLuo/a7c2-camera-tools) 项目的研究与实现思路，感谢其公开相关成果。
+- 感谢 [@xcsilent](https://github.com/xcsilent) 提供开源 Android USB-C OTG 工具箱 [A7IV USB Toolbox](https://github.com/xcsilent/a7iv-video-extensions/releases/tag/v0.1-release)。
+- 感谢 [@Sumu559](https://github.com/Sumu559) 提供 Apple Silicon macOS 原生移植版 [sony-a7m4-tool-mac](https://github.com/Sumu559/sony-a7m4-tool-mac)。
 

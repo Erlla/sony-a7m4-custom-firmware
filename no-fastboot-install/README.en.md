@@ -13,7 +13,16 @@ Download the firmware package for your camera and **M4 Camera Tool** from the pr
 
 The tool writes the p1 updater partition. Preserve your own backups, use an original battery, meet the updater's charge requirement and maintain stable power. The automatic p1 backup is not a complete eMMC, calibration or CP NOR backup.
 
-## Use
+## 1. Android (Recommended · No PC / No Drivers)
+
+Uses the open-source **[A7IV USB Toolbox (`v0.1-release`)](https://github.com/xcsilent/a7iv-video-extensions/releases/tag/v0.1-release)** by [@xcsilent](https://github.com/xcsilent) (source: [`tools/a7iv_android_tool`](https://github.com/xcsilent/a7iv-video-extensions/tree/main/tools/a7iv_android_tool)). Connects directly over USB-C OTG with no PC, no Android root, and no Windows USB driver setup:
+
+1. Copy a compatible `BODYDATA.DAT` to the **root of the card in slot 1**.
+2. Install `A7IV-USB-Tool-v0.1-release.apk` on your Android phone, set the camera to **USB Mass Storage (MSC)**, and connect via USB-C OTG.
+3. Back up `cnflasha1` and `nflasha2` to the camera's secondary SD card (`A7IV_BACKUP/` with automatic `.sha256`) or to the phone first, then apply the updater verifier patch (and adjust the report version if needed).
+4. Disconnect USB when prompted and install through **Version / Software Update** on the camera.
+
+## 2. Windows desktop application (M4 Camera Tool 1.03)
 
 ### 1. Put the firmware on the card
 
@@ -57,6 +66,20 @@ If **恢复任务仍在处理** (Recovery is still being processed) appears as i
 
 Update finished only records your confirmation. It requires no USB connection and does not automatically verify firmware installation. Reconnecting USB is for the subsequent storage-connection recovery; follow the status messages to confirm it has finished. Restore normal USB does not restore official firmware.
 
+## 3. macOS (Apple Silicon native port)
+
+Uses the community-maintained **[Sumu559/sony-a7m4-tool-mac](https://github.com/Sumu559/sony-a7m4-tool-mac)** by [@Sumu559](https://github.com/Sumu559), verified end-to-end on A7M4 hardware (**Apple Silicon arm64 Macs only**; Intel Macs are not supported):
+
+1. Copy a compatible `BODYDATA.DAT` to the **root of the card in slot 1**, then download and extract the latest package from [Releases](https://github.com/Sumu559/sony-a7m4-tool-mac/releases/latest).
+2. Double-click **`install.command`** once to install dependencies and verify integrity (internet required, ~1–3 minutes; if Gatekeeper blocks launch, right-click → Open or run `xattr -cr <extracted-folder>`).
+3. Connect the camera in **USB Mass Storage (MSC)** mode. Running **`诊断连接.command`** first for read-only diagnostics is recommended, then double-click **`启动.command`** (enter your macOS password in Terminal for `sudo` so `libusb` can claim the USB interface) and follow the GUI to back up, patch, and update on the camera.
+
+## 4. AI Agent mode (Windows guided automation · 1.03)
+
+**We recommend DeepSeek V4.1 Flash or a model with comparable or stronger reasoning, coding and tool-use capabilities. The Agent also needs internet access, local file access and command execution.** [DeepSeek V4.1 Flash](https://api-docs.deepseek.com/news/news261017/)
+
+Copy the prompt from the [main README](../README.en.md#4-ai-agent-mode-windows-guided-automation--103) into a local AI Agent to download the tool package, guide you step by step, or run standalone USB recovery. See **[Agent entry (Chinese)](agent/README.md)** · [Standalone USB recovery (Chinese)](agent/USB_RECOVERY.zh-CN.md) · [Official runtime package](https://github.com/Erlla/sony-a7m4-custom-firmware/releases/tag/A7M4-Agent-ToolKit-V1.03) · [Agent source](software/README.en.md).
+
 ## Return to official firmware
 
 The installed custom updater must retain correct handling of subsequent updates. With that condition met, obtain a suitable unmodified official package with an increasing target version and use Sony's normal update procedure. No further patch run is required. A return to official 6.02 has been accepted on the tested camera; see [VALIDATION.md](VALIDATION.md).
@@ -73,4 +96,6 @@ Download the complete portable package from [Releases](https://github.com/Erlla/
 
 ## Acknowledgements
 
-The installation approach references the research and implementation shared by [YuuLuo/a7c2-camera-tools](https://github.com/YuuLuo/a7c2-camera-tools). Thank you for making this work public.
+- The installation approach references the research and implementation shared by [YuuLuo/a7c2-camera-tools](https://github.com/YuuLuo/a7c2-camera-tools).
+- Thanks to [@xcsilent](https://github.com/xcsilent) for the open-source Android USB-C OTG [A7IV USB Toolbox](https://github.com/xcsilent/a7iv-video-extensions/releases/tag/v0.1-release).
+- Thanks to [@Sumu559](https://github.com/Sumu559) for the native Apple Silicon macOS port [sony-a7m4-tool-mac](https://github.com/Sumu559/sony-a7m4-tool-mac).

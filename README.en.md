@@ -19,7 +19,7 @@
 >
 > **We strongly recommend having working Fastboot tools, a Multi-port flashing cable and an RP2040-Zero boot bridge ready before updating firmware**, so maintenance and recovery are available if something goes wrong.
 >
-> **We recommend installing the firmware with assistance from an AI Agent.** For most common installation, driver and USB connection issues, an AI Agent can help investigate and address the problem using the project documentation, complete error messages and runtime logs.
+> **Recommended installation path**: **Android (no PC, no drivers)** is the recommended starting option. If you use Windows and run into driver, installation, or USB connection issues, **AI Agent mode** can help investigate and resolve them using the project documentation, error messages, and runtime logs.
 >
 > **Operate only equipment you lawfully own or have explicit permission to modify.** Understand the procedure and complete backups first. You bear the risks of device damage and repair costs. Stop if you cannot accept those risks.
 
@@ -39,9 +39,46 @@ Provides installation without Fastboot, Fastboot maintenance tools and source fo
 
 ## 1. Install firmware without Fastboot
 
-Use a normal USB data cable and **M4 Camera Tool** to prepare the updater, then install firmware from the camera SD card. The camera must boot normally and enter USB mass-storage mode.
+Use a normal USB data cable from a phone or computer to prepare the updater, then install `BODYDATA.DAT` from the camera's SD card—no Multi-port flashing cable, boot bridge, or Fastboot session required. The camera must boot normally and be set to `MENU → Setup → USB → USB Connection Mode → Mass Storage (MSC)`. Four methods are available, ordered from simplest to most automated:
 
-### AI Agent mode (1.03)
+### 1. Android (Recommended · No PC / No Drivers)
+
+Uses the open-source **[A7IV USB Toolbox (`v0.1-release`)](https://github.com/xcsilent/a7iv-video-extensions/releases/tag/v0.1-release)** built by [@xcsilent](https://github.com/xcsilent). Connect the camera directly to an Android phone with a **USB-C OTG cable**—**no PC, no Android root access, and no Windows USB driver setup required**.
+
+- **Highlights**: High-speed partition backup of `cnflasha1` / `nflasha2` straight to the camera's secondary SD card (`A7IV_BACKUP/` with automatic `.sha256`) or streamed to the phone; updater verifier & RSA-2048 public-key patching (`/dev/cnflasha1`, protected original backup, optional signature-bypass + cross-version 4-point patch, one-click restore); and report-version editing (`/setting/updater/dat4` with automatic `dat4.orig` backup).
+- **Quick steps**:
+  1. Download a compatible `BODYDATA.DAT` from [Releases](https://github.com/Erlla/sony-a7m4-custom-firmware/releases) and place it in the **root of the card in slot 1**.
+  2. Install **[A7IV-USB-Tool-v0.1-release.apk](https://github.com/xcsilent/a7iv-video-extensions/releases/tag/v0.1-release)** on your Android phone, switch the camera to **USB Mass Storage (MSC)**, and connect via USB-C OTG.
+  3. Back up `cnflasha1` and `nflasha2` first, then apply the updater patch (and adjust the report version or enable cross-version patching as needed).
+  4. Disconnect USB when prompted and run **Version / Software Update** on the camera.
+
+**[APK release & notes](https://github.com/xcsilent/a7iv-video-extensions/releases/tag/v0.1-release)** · [Android tool source](https://github.com/xcsilent/a7iv-video-extensions/tree/main/tools/a7iv_android_tool)
+
+### 2. Windows desktop application (M4 Camera Tool 1.03)
+
+For Windows 10 / 11 (x64) using the project's portable **M4 Camera Tool** GUI with full p1 backup, patching, and independent readback:
+
+1. Place a compatible `BODYDATA.DAT` in the **root of the card in slot 1**.
+2. Set the camera to USB Mass Storage (MSC), connect it to your PC with a normal USB cable, run `M4相机工具.exe` as administrator, and click **写入补丁 (Write patch)** (first run installs drivers and may take a few minutes).
+3. Wait until the tool explicitly says you can unplug USB and start updating, disconnect USB, and install through the camera's **Version / Software Update** menu. Afterwards, use **恢复普通 USB (Restore normal USB)** if needed.
+
+**[Installation guide](no-fastboot-install/README.en.md)** · [Software guide](no-fastboot-install/TOOL-1.0.0.md) · [Source and build](no-fastboot-install/software/README.en.md) · [Principle and patch locations](no-fastboot-install/IMPLEMENTATION.md)
+
+### 3. macOS (Apple Silicon native port)
+
+Uses the community-maintained **[sony-a7m4-tool-mac](https://github.com/Sumu559/sony-a7m4-tool-mac)** ported by [@Sumu559](https://github.com/Sumu559), verified end-to-end on A7M4 hardware. **Requires an Apple Silicon Mac (M1/M2/M3+ arm64)**; Intel Macs are not supported.
+
+- **Highlights**: Preserves this project's reviewed USB authentication, full p1 backup, patch-write, independent readback, and menu-preparation protocol unchanged, while using `libusb` natively on macOS without Windows driver replacement.
+- **Quick steps**:
+  1. Place a compatible `BODYDATA.DAT` in the **root of the card in slot 1**, then download and extract the latest archive from **[sony-a7m4-tool-mac Releases](https://github.com/Sumu559/sony-a7m4-tool-mac/releases/latest)**.
+  2. Double-click **`install.command`** once to set up the local environment (internet required, ~1–3 minutes; if Gatekeeper blocks launch, right-click → Open or run `xattr -cr <extracted-folder>`).
+  3. Connect the camera in USB Mass Storage (MSC) mode and double-click **`启动.command`** (enter your macOS password in Terminal for `sudo` so `libusb` can detach the kernel mass-storage driver; running `诊断连接.command` first is recommended), then follow the GUI prompts to patch and update on the camera.
+
+**[macOS tool repository & guide](https://github.com/Sumu559/sony-a7m4-tool-mac)** · [Latest release](https://github.com/Sumu559/sony-a7m4-tool-mac/releases/latest)
+
+### 4. AI Agent mode (Windows guided automation · 1.03)
+
+Recommended when you want step-by-step guided installation on Windows or automated troubleshooting of USB/driver logs.
 
 **We recommend DeepSeek V4.1 Flash or a model with comparable or stronger reasoning, coding and tool-use capabilities. The Agent also needs internet access, local file access and command execution.** [DeepSeek V4.1 Flash](https://api-docs.deepseek.com/news/news261017/)
 
@@ -66,15 +103,9 @@ If a problem occurs, actively investigate using this session's logs, the source 
 
 **[Agent getting started (Chinese)](no-fastboot-install/agent/README.md)** · [Full operating instructions (Chinese)](no-fastboot-install/agent/PROMPT.zh-CN.md) · [Official runtime package](https://github.com/Erlla/sony-a7m4-custom-firmware/releases/tag/A7M4-Agent-ToolKit-V1.03) · [Agent source](no-fastboot-install/software/README.en.md)
 
-### Desktop application mode (1.03)
+---
 
-1. Place a compatible `BODYDATA.DAT` in the **root of the card in slot 1**.
-2. Connect the camera to the computer with a normal USB cable and select **写入补丁 (Write patch)** in M4 Camera Tool.
-3. Wait for the tool to explicitly allow updating, disconnect USB, then install through the camera's version / software-update menu.
-
-**[Installation guide](no-fastboot-install/README.en.md)** · [Software guide](no-fastboot-install/TOOL-1.0.0.md) · [Source and build](no-fastboot-install/software/README.en.md) · [Principle and patch locations](no-fastboot-install/IMPLEMENTATION.md)
-
-Download firmware packages, M4 Camera Tool and the Fastboot toolkit from [Releases](https://github.com/Erlla/sony-a7m4-custom-firmware/releases). The camera tool does not validate the firmware package on the card; follow the installation guide to check files and prerequisites.
+Download firmware packages (`BODYDATA.DAT`), the Windows M4 Camera Tool, and the Fastboot toolkit from [Releases](https://github.com/Erlla/sony-a7m4-custom-firmware/releases). None of the host tools validate the firmware package on your SD card—always verify file hashes and prerequisites before updating.
 
 ## 2. Modification methods
 
@@ -186,7 +217,8 @@ Thanks to the following projects for sharing the research referenced here:
 | [751K/sony-look-bridge](https://github.com/751K/sony-look-bridge) | Sony Edit RAW-development operators and Creative Look matrix/Gamma implementation, used for the native frontend of the M4 computer model. |
 | [ArcaneLantern/a7iv-open-gate-test](https://github.com/ArcaneLantern/a7iv-open-gate-test/tree/2f2a02190808797a01b31a27d5eb17cfea3d4820) | Early A7 IV 3:2 OpenGate testing, sensor readout and video-pipeline exploration reference. |
 | [leogenot/sony-a7m4-custom-firmware-open-gate](https://github.com/leogenot/sony-a7m4-custom-firmware-open-gate) | A7 IV OpenGate custom firmware design, sensor/codec table deltas and native menu integration reference. |
-| [xcsilent/a7iv-video-extensions](https://github.com/xcsilent/a7iv-video-extensions) | Ported native 17³ VFX MLUT 3D-LUT support (Log Shooting, User LUT management, monitor-only split and `PPLUT1–4` baked output) and sensor `0x0882` 5.8K-oversampled PAL 50p 4K (`XAVC HS 5.8K->4K`) and 1080p (`XAVC S-I 5.8K->HD`) video modes. |
+| [xcsilent/a7iv-video-extensions](https://github.com/xcsilent/a7iv-video-extensions) | Ported native 17³ VFX MLUT 3D-LUT support (Log Shooting, User LUT management, monitor-only split and `PPLUT1–4` baked output), sensor `0x0882` 5.8K-oversampled PAL 50p video modes, and the recommended rootless **Android USB-C OTG toolbox (`A7IV USB Toolbox`)**. |
+| [Sumu559/sony-a7m4-tool-mac](https://github.com/Sumu559/sony-a7m4-tool-mac) | Native Apple Silicon macOS port of M4 Camera Tool using `libusb`, verified end-to-end on A7M4 hardware. |
 | [nolan2628/ZVE10-Plugin](https://github.com/nolan2628/ZVE10-Plugin) | UI layout and interactive workbench design reference for Method 18 (In-Camera LCD Display Color Calibration). |
 | [DavidBuchanan314/fwtool.py](https://github.com/DavidBuchanan314/fwtool.py/tree/a7iv) and [ma1co/fwtool.py](https://github.com/ma1co/fwtool.py) | Firmware container formats and extraction. |
 | [ma1co/Sony-PMCA-RE](https://github.com/ma1co/Sony-PMCA-RE) | Sony camera protocols and firmware research. |

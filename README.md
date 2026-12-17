@@ -19,7 +19,7 @@
 >
 > **强烈建议在备妥可用的 Fastboot 工具、Multi 接口刷机线及 RP2040-Zero 启动桥后，再进行固件更新**，以便异常时进行维护与恢复。
 >
-> **建议在 AI Agent 的辅助下进行固件安装。** 大部分常见的安装、驱动和 USB 连接问题，可借助 AI Agent 结合本项目文档、完整报错信息和运行日志进行排查与处理。
+> **安装方式建议**：优先推荐使用 **Android 手机端（免电脑、免驱动）**；若在 Windows 端遇到安装、驱动或 USB 连接问题，可借助 **AI Agent 模式**结合本项目文档、完整报错信息和运行日志进行排查与处理。
 >
 > **仅操作本人合法持有或已获明确授权的设备。** 请先理解操作流程并完成备份，自行承担设备损坏与维修风险。无法接受这些风险时请退出。
 
@@ -39,9 +39,46 @@
 
 ## 一、免 Fastboot 安装固件
 
-使用普通 USB 数据线，通过 **M4 相机工具**准备更新环境，再由相机从 SD 卡安装固件。相机须能正常开机并进入 USB 海量存储模式。
+使用普通 USB 数据线即可在手机或电脑端准备更新环境，再由相机从 SD 卡安装 `BODYDATA.DAT`，无需 Multi 刷机线、启动桥或 Fastboot。操作前相机须能正常开机并进入 `MENU → 设置 → USB → USB连接模式 → 海量存储器（MSC）`。按上手门槛由低到高，提供以下四种方式：
 
-### AI Agent 模式（1.03）
+### 1. Android 手机端（推荐 · 免电脑 / 免驱动）
+
+使用 [@xcsilent](https://github.com/xcsilent) 开发的开源工具 **[A7IV USB Toolbox（`v0.1-release`）](https://github.com/xcsilent/a7iv-video-extensions/releases/tag/v0.1-release)**，只需一根 **USB-C OTG 数据线**即可在安卓手机上直接操作，**无需电脑、无需手机 Root、也无需折腾 Windows USB 驱动**。
+
+- **核心能力**：支持将 `cnflasha1` / `nflasha2` 高速直写备份到相机副卡 `A7IV_BACKUP/`（自动校验 `.sha256`）或流式读回手机；支持修改更新器校验器 / 签名公钥（`/dev/cnflasha1`，首次自动保存不可覆盖原备份，支持免签 + 跨版本 4 点补丁与一键还原）及固件报告版本号（`/setting/updater/dat4`）。
+- **简要步骤**：
+  1. 从本项目 [Releases](https://github.com/Erlla/sony-a7m4-custom-firmware/releases) 下载适用的 `BODYDATA.DAT`，放入**卡槽 1 存储卡根目录**。
+  2. 在安卓手机上安装 **[A7IV-USB-Tool-v0.1-release.apk](https://github.com/xcsilent/a7iv-video-extensions/releases/tag/v0.1-release)**，将相机设为 **USB 海量存储模式（MSC）**并通过 USB-C OTG 线连接手机。
+  3. 先在工具中完成 `cnflasha1` 与 `nflasha2` 分区备份，再按提示执行更新器补丁（如需跳过原厂版本递增限制，可同步按需调整版本号或开启跨版本补丁）。
+  4. 按提示断开 USB，在相机「版本／软件更新」中执行安装并等待相机自动重启。
+
+**[APK 下载与发布说明](https://github.com/xcsilent/a7iv-video-extensions/releases/tag/v0.1-release)** · [Android 工具源码](https://github.com/xcsilent/a7iv-video-extensions/tree/main/tools/a7iv_android_tool)
+
+### 2. Windows 桌面端（M4 相机工具 1.03）
+
+适用于 Windows 10 / 11（x64）桌面环境，通过本项目自带的图形化 **M4 相机工具**完成备份、补丁写入与独立回读：
+
+1. 将适用的 `BODYDATA.DAT` 放入**卡槽 1 存储卡根目录**。
+2. 相机设为 USB 海量存储模式（MSC），用普通 USB 数据线连接电脑，以管理员身份运行 `M4相机工具.exe` 并点击**写入补丁**（首次运行会自动安装驱动，请耐心等待）。
+3. 等待工具明确提示「可以拔下 USB 开始更新」后再拔线，在相机「版本／软件更新」中执行安装；更新完成后可按需在工具中点击**恢复普通 USB** 还原电脑存储连接。
+
+**[安装指南](no-fastboot-install/README.md)** · [软件说明](no-fastboot-install/TOOL-1.0.0.md) · [软件源码与构建](no-fastboot-install/software/README.md) · [原理与修改位置](no-fastboot-install/IMPLEMENTATION.md)
+
+### 3. macOS 端（Apple Silicon 原生移植版）
+
+使用社区开发者 [@Sumu559](https://github.com/Sumu559) 移植的 **[sony-a7m4-tool-mac](https://github.com/Sumu559/sony-a7m4-tool-mac)**，已在 A7M4 实机完成全流程验证。**仅支持 Apple Silicon（M1/M2/M3 等 arm64）Mac**，不支持 Intel Mac。
+
+- **特点**：完整保留本项目的 USB 认证、p1 完整备份、补丁写入、写后独立回读与菜单准备协议核心，底层改用 macOS `libusb` 直连相机，无需替换驱动。
+- **简要步骤**：
+  1. 将适用的 `BODYDATA.DAT` 放入**卡槽 1 存储卡根目录**；前往 **[sony-a7m4-tool-mac Releases](https://github.com/Sumu559/sony-a7m4-tool-mac/releases/latest)** 下载压缩包并解压。
+  2. 首次双击 **`install.command`** 自动配置本地环境（需联网，约 1–3 分钟；如遇 macOS 安全拦截，可右键打开或执行 `xattr -cr <解压目录>`）。
+  3. 相机以 USB 海量存储模式连接 Mac，双击 **`启动.command`**（终端中需输入开机密码以 `sudo` 接管系统内核占用的相机 USB 接口；建议先运行 `诊断连接.command` 核验连接），按界面提示写入补丁并在相机端完成更新。
+
+**[macOS 工具仓库与说明](https://github.com/Sumu559/sony-a7m4-tool-mac)** · [最新版本下载](https://github.com/Sumu559/sony-a7m4-tool-mac/releases/latest)
+
+### 4. AI Agent 模式（Windows 自动化辅助 · 1.03）
+
+适合希望由 AI 逐步引导安装，或在 Windows 端遇到驱动/USB 连接问题时自动排查日志的用户。
 
 **模型建议：使用 [DeepSeek V4.1 Flash](https://api-docs.deepseek.com/news/news261017/)，或推理、代码与工具调用能力不低于该级别的大模型；Agent 还须具备联网、本机文件访问和命令执行能力。**
 
@@ -66,15 +103,9 @@ https://github.com/Erlla/sony-a7m4-custom-firmware/blob/main/no-fastboot-install
 
 **[Agent 使用入口](no-fastboot-install/agent/README.md)** · [完整操作提示词](no-fastboot-install/agent/PROMPT.zh-CN.md) · [正式运行包](https://github.com/Erlla/sony-a7m4-custom-firmware/releases/tag/A7M4-Agent-ToolKit-V1.03) · [Agent 源码](no-fastboot-install/software/README.md)
 
-### 桌面软件模式（1.03）
+---
 
-1. 将适用的 `BODYDATA.DAT` 放入**卡槽 1 存储卡根目录**。
-2. 用普通 USB 数据线连接电脑，在 M4 相机工具中点击**写入补丁**。
-3. 等待工具明确提示可以开始更新，再拔下 USB，在相机“版本／软件更新”中安装。
-
-**[安装指南](no-fastboot-install/README.md)** · [软件说明](no-fastboot-install/TOOL-1.0.0.md) · [软件源码与构建](no-fastboot-install/software/README.md) · [原理与修改位置](no-fastboot-install/IMPLEMENTATION.md)
-
-固件安装包、M4 相机工具及 Fastboot 工具包请前往 [Releases](https://github.com/Erlla/sony-a7m4-custom-firmware/releases) 下载。相机工具不校验卡上的固件包，请按安装指南核对文件与操作条件。
+固件安装包（`BODYDATA.DAT`）、Windows 版 M4 相机工具及 Fastboot 工具包请前往 [Releases](https://github.com/Erlla/sony-a7m4-custom-firmware/releases) 下载。各端工具均不会自动校验存储卡上的固件包内容，请务必核对文件来源、SHA-256 与安装前置条件。
 
 ## 二、修改方法
 
@@ -186,7 +217,8 @@ py -3 -m venv .venv
 | [751K/sony-look-bridge](https://github.com/751K/sony-look-bridge) | Sony Edit 的 RAW 显影算子与创意外观矩阵/Gamma 实现，为 M4 电脑模型的原生处理前段提供运算基础。 |
 | [ArcaneLantern/a7iv-open-gate-test](https://github.com/ArcaneLantern/a7iv-open-gate-test/tree/2f2a02190808797a01b31a27d5eb17cfea3d4820) | A7 IV 3:2 片门全开（OpenGate）早期测试、传感器读出与视频管线实验参考。 |
 | [leogenot/sony-a7m4-custom-firmware-open-gate](https://github.com/leogenot/sony-a7m4-custom-firmware-open-gate) | A7 IV OpenGate 自定义固件设计、传感器/编码参数表差分与原生菜单集成参考。 |
-| [xcsilent/a7iv-video-extensions](https://github.com/xcsilent/a7iv-video-extensions) | 移植 A7 IV 原生 17³ VFX MLUT 3D-LUT（Log 拍摄、用户 LUT 管理、监看分离与 `PPLUT1–4` 直出）以及基于传感器 `0x0882` 读出的 5.8K 超采 PAL 50P 4K（`XAVC HS 5.8K->4K`）与 1080P（`XAVC S-I 5.8K->HD`）视频模式。 |
+| [xcsilent/a7iv-video-extensions](https://github.com/xcsilent/a7iv-video-extensions) | 移植 A7 IV 原生 17³ VFX MLUT 3D-LUT（Log 拍摄、用户 LUT 管理、监看分离与 `PPLUT1–4` 直出）、传感器 `0x0882` 5.8K 超采 PAL 50P 视频模式，以及推荐使用的免电脑免 Root **Android USB-C OTG 工具箱（`A7IV USB Toolbox`）**。 |
+| [Sumu559/sony-a7m4-tool-mac](https://github.com/Sumu559/sony-a7m4-tool-mac) | M4 相机工具的 Apple Silicon macOS 原生移植版（基于 `libusb` 直连，实机验证通过）。 |
 | [nolan2628/ZVE10-Plugin](https://github.com/nolan2628/ZVE10-Plugin) | 机内 LCD 屏幕校色可视化调色工作台（方法 18）的界面布局与交互设计参考。 |
 | [DavidBuchanan314/fwtool.py](https://github.com/DavidBuchanan314/fwtool.py/tree/a7iv) 与 [ma1co/fwtool.py](https://github.com/ma1co/fwtool.py) | 固件容器格式与解包方法。 |
 | [ma1co/Sony-PMCA-RE](https://github.com/ma1co/Sony-PMCA-RE) | 索尼相机协议与固件研究。 |
