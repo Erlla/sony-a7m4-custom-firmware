@@ -16,7 +16,7 @@ SECTIONS {
  .gates 0x00ba55e0 : { *(.gates) }
  ASSERT(. <= 0x00ba5640, "resident gate reservation exceeded")
  .resgate 0x00ba58c0 : { *(.resgate) }
- ASSERT(. <= 0x00ba5900, "resident reservation gate exceeded")
+ ASSERT(. <= 0x00ba58e4, "resident reservation gate exceeded (must not touch aspect_prereview_resident @ 0xba58e4)")
  .shutter_ext 0x01045b00 : { *(.shutter_ext*) }
  ASSERT(. <= 0x01046000, "shutter_ext reservation exceeded")
  .bss 0x01564a84 (NOLOAD) : { *(.bss*) }

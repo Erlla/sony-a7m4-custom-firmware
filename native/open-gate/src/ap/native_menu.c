@@ -32,6 +32,8 @@ extern int og_movie_or_still_menu_allowed(void);
 extern uint32_t og_deferred_custom_raw(void);
 extern int og_movie_adapter_commit_deferred(uint32_t alias);
 extern void og_movie_adapter_clear_for_stock_override(void);
+extern void og_movie_adapter_restore_stock_alias(uint32_t alias);
+extern void og_movie_adapter_before_stock_commit(uint32_t alias);
 extern int og_r358_ff_active(void);
 extern uint32_t og_movie_adapter_active_mode(void);
 extern void og_build_ordinary_hint(const og_native_values *native, og_mode mode,
@@ -364,13 +366,16 @@ int og_native_menu_commit(uint32_t alias)
         if (!live_movie) {
             if (mode == OG_OFF && !is_ff_alias(alias)) {
                 og_movie_adapter_clear_for_stock_override();
+                og_movie_adapter_restore_stock_alias(alias);
                 return stock_commit(alias);
             }
             return og_movie_adapter_commit_deferred(alias);
         }
         int ff_active = og_r358_ff_active();
-        if (mode == OG_OFF && stock_path() && (!ff_active || is_ff_alias(alias)))
+        if (mode == OG_OFF && stock_path() && (!ff_active || is_ff_alias(alias))) {
+            og_movie_adapter_before_stock_commit(alias);
             return stock_commit(alias);
+        }
         if (!engine || !observe || !resolve || observe(&current)) return OG_SWITCH_NOT_READY;
         if (mode == OG_OFF) {
             if (resolve(raw(i), &ordinary)) return OG_SWITCH_UNSUPPORTED;

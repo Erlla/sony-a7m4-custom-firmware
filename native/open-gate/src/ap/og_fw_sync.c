@@ -18,7 +18,11 @@
 #define OG_RECORD_MAGIC  0x3154474fu /* 'OGT1' little-endian */
 #define OG_RECORD_SCHEMA 1u
 #define OG_MR_MAGIC      0x31524d4fu /* 'OMR1' little-endian */
-#define OG_MR_SCHEMA     1u
+#define OG_MR_SCHEMA_V1  1u
+#define OG_MR_SCHEMA     2u
+#define OG_MR_SLOTS_V1   4u
+#define OG_CARRIER_MAGIC 0x3153434fu /* 'OCS1' little-endian */
+#define OG_CARRIER_SCHEMA 1u
 
 typedef struct {
     uint32_t magic;
@@ -30,9 +34,23 @@ typedef struct {
 typedef struct {
     uint32_t magic;
     uint32_t schema;
+    og_mr_entry slot[OG_MR_SLOTS_V1];
+    uint32_t check;
+} og_mr_file_v1;
+
+typedef struct {
+    uint32_t magic;
+    uint32_t schema;
     og_mr_entry slot[OG_MR_SLOTS];
     uint32_t check;
 } og_mr_file;
+
+typedef struct {
+    uint32_t magic;
+    uint32_t schema;
+    og_carrier_slots slots;
+    uint32_t check;
+} og_carrier_file;
 
 typedef int32_t (*og_mpr_api_fn)(uint32_t op, uintptr_t a1, uintptr_t a2, uintptr_t a3);
 
@@ -45,17 +63,20 @@ static const char record_path[] = OG_SETTING_DIR "/open_gate.dat";
 static const char temporary_path[] = OG_SETTING_DIR "/open_gate.tmp";
 static const char mr_slots_path[] = OG_SETTING_DIR "/og_mr_slots.dat";
 static const char mr_slots_tmp_path[] = OG_SETTING_DIR "/og_mr_slots.tmp";
+static const char carrier_slots_path[] = OG_SETTING_DIR "/og_carrier_slots.dat";
+static const char carrier_slots_tmp_path[] = OG_SETTING_DIR "/og_carrier_slots.tmp";
 static const char directory_path[] = OG_SETTING_DIR;
 
 static og_mpr_api_fn cached_mpr_api;
 static uint32_t og_mpr_seq;
 static uint32_t og_cp_seq;
 static uint32_t og_mr_io_lock;
+static uint32_t og_carrier_io_lock;
 
-static uint32_t og_mr_checksum(const og_mr_entry slots[OG_MR_SLOTS])
+static uint32_t og_mr_checksum_n(const og_mr_entry *slots, unsigned count)
 {
     uint32_t h = OG_MR_MAGIC ^ 0x9e3779b9u;
-    for (unsigned i = 0u; i < OG_MR_SLOTS; i++) {
+    for (unsigned i = 0u; i < count; i++) {
         uint32_t w = (uint32_t)slots[i].og_mode |
                      ((uint32_t)slots[i].ff_mode << 8) |
                      ((uint32_t)slots[i].valid << 16) |
@@ -63,6 +84,50 @@ static uint32_t og_mr_checksum(const og_mr_entry slots[OG_MR_SLOTS])
         h = (h * 33u) ^ (w + (i << 24));
     }
     return ~h;
+}
+
+static uint32_t og_carrier_checksum(const og_carrier_slots *slots)
+{
+    uint32_t h = OG_CARRIER_MAGIC ^ 0x9e3779b9u;
+    const uint8_t *p = (const uint8_t *)slots;
+    for (unsigned i = 0u; i < sizeof(*slots); i++)
+        h = (h * 33u) ^ ((uint32_t)p[i] + (i << 16));
+    return ~h;
+}
+
+static void og_carrier_sanitize_slot(og_carrier_slot *s, int is_legacy_og)
+{
+    if (s->fps > 4u || s->fps_ntsc > 1u) {
+        s->fps_valid = 0u;
+        s->fps = 0u;
+        s->fps_ntsc = 0u;
+    } else if (s->fps_valid) {
+        s->fps_valid = 1u;
+    }
+    s->q_valid &= 7u;
+    if (s->q60 == 0u || s->q60 >= 30u) {
+        s->q60 = 0u;
+        s->q_valid &= ~1u;
+    }
+    if (s->q25 == 0u || s->q25 >= 30u ||
+        (is_legacy_og && s->q25 != 14u && s->q25 != 18u && s->q25 != 22u)) {
+        s->q25 = 0u;
+        s->q_valid &= ~2u;
+    }
+    if (s->q24 == 0u || s->q24 >= 30u ||
+        (is_legacy_og && s->q24 != 16u && s->q24 != 18u && s->q24 != 22u)) {
+        s->q24 = 0u;
+        s->q_valid &= ~4u;
+    }
+    s->rsv = 0u;
+}
+
+static void og_carrier_sanitize(og_carrier_slots *slots)
+{
+    for (unsigned i = 0u; i < OG_S4K_CARRIER_SLOTS; i++)
+        og_carrier_sanitize_slot(&slots->s4k[i], (i == 1u || i == 2u) ? 1 : 0);
+    for (unsigned i = 0u; i < OG_SHD_CARRIER_SLOTS; i++)
+        og_carrier_sanitize_slot(&slots->shd[i], 0);
 }
 
 static void og_mr_sanitize(og_mr_table *t)
@@ -139,9 +204,19 @@ void og_mr_table_load(og_mr_table *out)
     og_mr_file f;
     if (read_exact_file(mr_slots_path, &f, sizeof f) &&
         f.magic == OG_MR_MAGIC && f.schema == OG_MR_SCHEMA &&
-        f.check == og_mr_checksum(f.slot)) {
+        f.check == og_mr_checksum_n(f.slot, OG_MR_SLOTS)) {
         for (unsigned i = 0u; i < OG_MR_SLOTS; i++)
             out->slot[i] = f.slot[i];
+        og_mr_sanitize(out);
+        return;
+    }
+    /* Backward-compatible v1 (4-slot Body 1-3) migration -> v2 (8-slot Body 1-3 + Card M1-M4). */
+    og_mr_file_v1 f1;
+    if (read_exact_file(mr_slots_path, &f1, sizeof f1) &&
+        f1.magic == OG_MR_MAGIC && f1.schema == OG_MR_SCHEMA_V1 &&
+        f1.check == og_mr_checksum_n(f1.slot, OG_MR_SLOTS_V1)) {
+        for (unsigned i = 0u; i < OG_MR_SLOTS_V1; i++)
+            out->slot[i] = f1.slot[i];
         og_mr_sanitize(out);
         return;
     }
@@ -161,11 +236,43 @@ og_status og_mr_table_save(const og_mr_table *table)
     f.schema = OG_MR_SCHEMA;
     for (unsigned i = 0u; i < OG_MR_SLOTS; i++)
         f.slot[i] = clean.slot[i];
-    f.check = og_mr_checksum(f.slot);
+    f.check = og_mr_checksum_n(f.slot, OG_MR_SLOTS);
 
     while (__atomic_exchange_n(&og_mr_io_lock, 1u, __ATOMIC_ACQUIRE)) {}
     og_status res = atomic_write_setting_file(mr_slots_tmp_path, mr_slots_path, &f, sizeof f);
     __atomic_store_n(&og_mr_io_lock, 0u, __ATOMIC_RELEASE);
+    return res;
+}
+
+int og_carrier_slots_load(og_carrier_slots *out)
+{
+    if (!out) return 0;
+    uint8_t *p = (uint8_t *)out;
+    for (unsigned i = 0u; i < sizeof(*out); i++) p[i] = 0u;
+    og_carrier_file f;
+    if (read_exact_file(carrier_slots_path, &f, sizeof f) &&
+        f.magic == OG_CARRIER_MAGIC && f.schema == OG_CARRIER_SCHEMA &&
+        f.check == og_carrier_checksum(&f.slots)) {
+        *out = f.slots;
+        og_carrier_sanitize(out);
+        return 1;
+    }
+    return 0;
+}
+
+og_status og_carrier_slots_save(const og_carrier_slots *slots)
+{
+    if (!slots) return OG_NOT_SAVED;
+    og_carrier_file f;
+    f.magic = OG_CARRIER_MAGIC;
+    f.schema = OG_CARRIER_SCHEMA;
+    f.slots = *slots;
+    og_carrier_sanitize(&f.slots);
+    f.check = og_carrier_checksum(&f.slots);
+
+    while (__atomic_exchange_n(&og_carrier_io_lock, 1u, __ATOMIC_ACQUIRE)) {}
+    og_status res = atomic_write_setting_file(carrier_slots_tmp_path, carrier_slots_path, &f, sizeof f);
+    __atomic_store_n(&og_carrier_io_lock, 0u, __ATOMIC_RELEASE);
     return res;
 }
 

@@ -21,10 +21,12 @@ enum {
     OG_PROXY_720P       = 2u,
     OG_CP_MAGIC         = 0x5043474fu, /* 'OGCP' little-endian */
     OG_CP_STATUS_OK     = 0xf000u,
-    OG_MR_SLOTS         = 4u,          /* [0]=Normal(mr=0), [1]=MR1(4), [2]=MR2(5), [3]=MR3(6) */
+    OG_MR_SLOTS         = 8u,          /* [0]=Normal(mr=0), [1..3]=Body MR1..3(4..6), [4..7]=Card M1..M4(sub=5..8) */
     OG_MR_FF_NONE       = 0u,
     OG_MR_FF_S4K        = 1u,
     OG_MR_FF_HS4K       = 2u,
+    OG_S4K_CARRIER_SLOTS = 6u,         /* [0]=Stock S4K, [1]=4K OG, [2]=5.7K OG, [3]=3.5K HS OG, [4]=3.5K S OG, [5]=4K FF S4K */
+    OG_SHD_CARRIER_SLOTS = 3u,         /* [0]=Stock SHD, [1]=3.5K S HD, [2]=3.5K HS HD */
 };
 
 typedef struct {
@@ -38,10 +40,28 @@ typedef struct {
     og_mr_entry slot[OG_MR_SLOTS];
 } og_mr_table;
 
+typedef struct {
+    uint8_t fps_valid;
+    uint8_t fps;
+    uint8_t fps_ntsc;
+    uint8_t q_valid; /* bit0=60/50p, bit1=30/25p, bit2=24p */
+    uint8_t q60;     /* S4K: PRM 0x53a, SHD: PRM 0x53e */
+    uint8_t q25;     /* S4K: PRM 0x53b, SHD: PRM 0x53f */
+    uint8_t q24;     /* S4K: PRM 0x53c, SHD: PRM 0x540 */
+    uint8_t rsv;
+} og_carrier_slot;
+
+typedef struct {
+    og_carrier_slot s4k[OG_S4K_CARRIER_SLOTS];
+    og_carrier_slot shd[OG_SHD_CARRIER_SLOTS];
+} og_carrier_slots;
+
 og_mode og_record_load(void);
 og_status og_record_save(og_mode mode);
 void og_mr_table_load(og_mr_table *out);
 og_status og_mr_table_save(const og_mr_table *table);
+int og_carrier_slots_load(og_carrier_slots *out);
+og_status og_carrier_slots_save(const og_carrier_slots *slots);
 
 og_status og_fw_mpr_set_mode(og_mode mode, int ntsc);
 int og_fw_mpr_get_mode(uint32_t *out_mode);

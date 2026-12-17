@@ -30,6 +30,7 @@ typedef uint8_t u8;
 #define PROG ((volatile u32 *)0x145b070u)
 #define W(a) (*(volatile u32 *)(a))
 #define CAP 32u
+#define RW_IMMED_SPIN_MAX 8192u
 #define SHUTTER_EXT __attribute__((section(".shutter_ext"), noinline))
 #define NOINLINE __attribute__((noinline))
 
@@ -73,10 +74,12 @@ static NOINLINE u32 schedule(u32 remove) {
 }
 
 static SHUTTER_EXT void clear_rewind(void) {
+    u32 was = queue.rewind_state;
     queue.rewind_state = RW_IDLE;
     queue.rewind_kind = 0;
     queue.rewind_stop_issued = 0;
     queue.rewind_ticks = 0;
+    if (was != RW_IDLE && !queue.count) schedule(1);
 }
 
 /* Common pending is an operation code: 1=Start, 2=Stop. Native Stop may
@@ -132,20 +135,30 @@ static SHUTTER_EXT u32 issue_dma_start_in_lease(void) {
         return 0;
     }
     ACT[5] = 1;
+    if ((HW[7] & 3u) != 0u) {
+        clear_rewind();
+        return 1;
+    }
     queue.rewind_state = RW_POST_START;
     queue.rewind_stop_issued = 0;
     queue.rewind_ticks = 0;
+    (void)schedule(0);
     return 1;
 }
 
-/* Begin an async in-lease DMA rewind for an already playing custom clip.
- * Never tears down Sysnd properties or gain; audio_poll_hook completes step 2
- * once hardware clears 0xf48a1c34 (cmd busy) and 0xf48a1c1c (running). */
+/* Begin a low-jitter in-lease DMA rewind for an already playing custom clip.
+ * 1) Perform a short, strictly bounded MMIO wait (~1-2 ms max) so fast HW
+ *    stops settle immediately on the exact exposure instant (zero 20 ms
+ *    audio-poll quantization and zero +55 ms clip-tail chopping).
+ * 2) If HW needs >~1-2 ms, arm sound_handoff_tick (5 ms Sysnd scheduler)
+ *    alongside audio_poll_hook (20 ms) so dma_start fires as soon as HW
+ *    clears 0xf48a1c34 (cmd busy) and 0xf48a1c1c (running). */
 static SHUTTER_EXT u32 begin_in_lease_rewind(u32 kind) {
     volatile u32 *a = ACT;
     if (a[18] != 2u || a[5] != 1u || ACTB[0x41]) return 0;
     if (queue.rewind_state == RW_STOPPING && queue.rewind_kind == kind) {
         queue.rewind_ticks = 0;
+        (void)schedule(0);
         return 1;
     }
     queue.rewind_kind = kind;
@@ -154,23 +167,31 @@ static SHUTTER_EXT u32 begin_in_lease_rewind(u32 kind) {
     queue.rewind_state = RW_STOPPING;
 
     volatile u32 *hw = HW;
+    u32 budget = RW_IMMED_SPIN_MAX;
+    while (budget > 0u && (hw[13] & 7u) != 0u) budget--;
     if ((hw[13] & 7u) == 0u) {
         if ((hw[7] & 3u) == 0u || ((u32 (*)(u32))0xa56c57)(0) == 0u) {
             queue.rewind_stop_issued = 1;
         }
     }
-    if (queue.rewind_stop_issued && (hw[13] & 7u) == 0u && (hw[7] & 3u) == 0u) {
-        (void)issue_dma_start_in_lease();
+    if (queue.rewind_stop_issued) {
+        while (budget > 0u && ((hw[13] & 7u) != 0u || (hw[7] & 3u) != 0u)) budget--;
+        if ((hw[13] & 7u) == 0u && (hw[7] & 3u) == 0u) {
+            if (issue_dma_start_in_lease()) return 1;
+        }
     }
+    (void)schedule(0);
     return 1;
 }
 
-/* Native audio poll hook @ 0xa55a48 (r0 = 0xfc6ad8).
- * Return 1 to keep poll registered and skip native completion for this tick;
- * otherwise tail-call audio_poll_original(actor) (0xa55a4c). */
-SHUTTER_EXT u32 sound_audio_poll_hook(void *actor) {
+/* Shared hardware-safe rewind state step, driven by BOTH the fast 5 ms Sysnd
+ * tick (sound_handoff_tick, count_watchdog=0) and the 20 ms audio poll hook
+ * (sound_audio_poll_hook, count_watchdog=1). All callers run serialized on the
+ * single Sysnd task (0x9058003f). Returns 1 while native completion must be
+ * suppressed for this tick. */
+static SHUTTER_EXT u32 step_in_lease_rewind_hw(void *actor, u32 count_watchdog) {
     u32 st = queue.rewind_state;
-    if (st == RW_IDLE) return audio_poll_original(actor);
+    if (st == RW_IDLE) return 0;
 
     u32 kind = queue.rewind_kind;
     volatile u32 *a = (volatile u32 *)actor;
@@ -179,32 +200,33 @@ SHUTTER_EXT u32 sound_audio_poll_hook(void *actor) {
         cmn[2] != kind || cmn[0] != 1u || ((volatile u8 *)actor)[0x41] ||
         (kind == 17u ? !enabled() : !custom_focus())) {
         clear_rewind();
-        return audio_poll_original(actor);
+        return 0;
     }
 
     if (st == RW_DEFERRED) {
+        if (!count_watchdog) return 1;
         /* Second shutter arrived while first shot was still waiting on 0x5dea77.
          * Allow a[18]==0 while cmn[0x60]==1 (setup pending); once DMA is active
-         * (a[18]==2 && a[5]==1), let shot #1 sound for ~4 ticks then rewind. */
+         * (a[18]==2 && a[5]==1), let shot #1 sound for ~4 audio polls then rewind. */
         if (a[18] != 2u || a[5] == 0u) {
             if (cmn[0x60] != 1u) clear_rewind();
-            return audio_poll_original(actor);
+            return 0;
         }
         if (a[5] != 1u) {
             clear_rewind();
-            return audio_poll_original(actor);
+            return 0;
         }
-        if (++queue.rewind_ticks < 4u) return audio_poll_original(actor);
+        if (++queue.rewind_ticks < 4u) return 0;
         if (!begin_in_lease_rewind(kind)) {
             clear_rewind();
-            return audio_poll_original(actor);
+            return 0;
         }
         return 1;
     }
 
     if (a[18] != 2u || a[5] != 1u) {
         clear_rewind();
-        return audio_poll_original(actor);
+        return 0;
     }
 
     volatile u32 *hw = HW;
@@ -222,20 +244,28 @@ SHUTTER_EXT u32 sound_audio_poll_hook(void *actor) {
         if (queue.rewind_stop_issued && hw_busy == 0u && hw_run == 0u) {
             if (issue_dma_start_in_lease()) return 1;
         }
-        if (++queue.rewind_ticks >= 40u) {
+        if (count_watchdog && ++queue.rewind_ticks >= 40u) {
             clear_rewind();
-            return audio_poll_original(actor);
+            return 0;
         }
         return 1;
     }
 
     /* st == RW_POST_START: wait for hardware to assert running after 0xf1 start
      * so native 0xa55cd2 does not misread transient hw_run==0 as end-of-clip. */
-    if (hw_run != 0u || (hw_busy == 0u && queue.rewind_ticks >= 2u) || ++queue.rewind_ticks >= 16u) {
+    if (hw_run != 0u || (count_watchdog && ((hw_busy == 0u && queue.rewind_ticks >= 2u) || ++queue.rewind_ticks >= 16u))) {
         clear_rewind();
-        return audio_poll_original(actor);
+        return 0;
     }
     return 1;
+}
+
+/* Native audio poll hook @ 0xa55a48 (r0 = 0xfc6ad8).
+ * Return 1 to keep poll registered and skip native completion for this tick;
+ * otherwise tail-call audio_poll_original(actor) (0xa55a4c). */
+SHUTTER_EXT u32 sound_audio_poll_hook(void *actor) {
+    if (step_in_lease_rewind_hw(actor, 1u)) return 1;
+    return audio_poll_original(actor);
 }
 
 static NOINLINE void cancel(u32 kind) {
@@ -249,7 +279,8 @@ static NOINLINE void cancel(u32 kind) {
         }
     }
     queue.count = kept;
-    if (old && !kept) schedule(1);
+    if (old && !kept && queue.rewind_state != RW_STOPPING && queue.rewind_state != RW_POST_START)
+        schedule(1);
 }
 
 /* PIN admission, APP admission and common begin share one latest-value queue. */
@@ -331,9 +362,14 @@ u32 sound_handoff_admit(void *object, const u8 *request, u32 mode, u32 entry) {
 }
 
 SHUTTER_EXT void sound_handoff_tick(void) {
+    u32 rw = queue.rewind_state;
+    if (rw == RW_STOPPING || rw == RW_POST_START) {
+        (void)step_in_lease_rewind_hw((void *)0xfc6ad8u, 0u);
+    }
     if (!queue.count) {
         queue.busy_ticks = 0;
-        schedule(1);
+        if (queue.rewind_state != RW_STOPPING && queue.rewind_state != RW_POST_START)
+            schedule(1);
         return;
     }
     if (preparing()) {
@@ -361,7 +397,8 @@ SHUTTER_EXT void sound_handoff_tick(void) {
     struct job j = queue.jobs[queue.head];
     queue.head = (queue.head + 1u) & (CAP - 1u);
     queue.count--;
-    if (!queue.count) schedule(1);
+    if (!queue.count && queue.rewind_state != RW_STOPPING && queue.rewind_state != RW_POST_START)
+        schedule(1);
     volatile u32 *c = CTL;
     if (((u8 *)j.request)[2] == 17u &&
         (!enabled() || queue.generation != c[8] || queue.revision != c[9])) {

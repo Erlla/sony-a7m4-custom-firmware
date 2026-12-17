@@ -16,6 +16,10 @@ On ILCE-7M4 silicon, `dma_stop(0)` (`0xa56c57`) writes stop command `0xbf` to `0
    - 针对冷启动首张尚处于属性初始化（`B(0xf57bac) == 1`）时到达的第 2 张快门，新增 `RW_DEFERRED` 延迟重触发，首声出声后自动在租约内触发第 2 张，避免首轮连拍吞掉第 2 声。
    - 显式 Stop、`preparing()`、静音/关闭、跨类抢占（对焦↔快门）及硬件超时看门狗（>40 tick）均立即清零异步状态并交还原生流程；同步重算声音页 CRC（`0xba51ec = ~crc32(0x11e000..0x120000)`）。
    - **`6.17` 长时间拍摄防永久静默修复**：修正 `busy()` 判据为 `p[0] > 1u`（防止 `PIN[0]==1` 对焦常驻预约导致交接层误判永久忙态进而屏蔽全部电子快门与对焦声），新增 100-tick 卡死忙态看门狗并将 `drain()` 升级为强 CAS。
+   - **`6.21` 连拍节奏均匀度、开机/唤醒延迟与自动检视连拍卡死修复**：
+     - **节奏均匀度**：在 `begin_in_lease_rewind()` 新增 Layer-1 有界 MMIO 短自旋（`RW_IMMED_SPIN_MAX = 8192`），配合 Layer-2 5 ms `sound_handoff_tick()` 步进 `step_in_lease_rewind_hw(..., 0)`，消除 20 ms 音频轮询网格量化与声尾截断抖动；
+     - **开机/唤醒首拍延迟**：AP 侧挂钩 `0x08fb0c00`（`port_csnd_reclaim_eligible`）、`0x08fb0710`（`port_csnd_resource_tick`）、`0x08fb4e28`（`port_csnd_private_start`，将 `CP_QUERY` 超时上限收紧至 +75 tick ≈ 155 ms），并将 `0x08fb25ac` 失败回收等待从 250 tick 缩短至 25 tick（~52 ms），同时在冷启动收到 CP 就绪回复时主动触发 `csnd_event_startup`；
+     - **自动检视 + 电子快门连拍卡死修复**：将 `.resgate` 上限收紧至 `0x00ba58e4`（精确 36 B），完整保留紧邻其后 `0x00ba58e4..0x00ba5900`（28 B）的 `aspect_prereview_resident` 常驻跳板，避免自动检视 `0x1005`/`0x1012` 跳过原生 YC PIN 构造器（`0x00424018`）滑入 `0x00ba5900` CRC32 循环导致拍摄链路卡死。
 2. **AP 450.79 ms 静音尾延长**（[ap_shutter_pad_450ms.c](ap_shutter_pad_450ms.c) · [ap_shutter_pad_450ms.ld](ap_shutter_pad_450ms.ld)）：
    - 将 `pad_shutter`（`0x9048e00`，由 `0x8fb31f4` 调用，ASLR 安全）覆盖范围从 `<= 100 ms -> 200 ms` 扩展至 `<= 400 ms -> 450.79 ms`（`349` 块 = `11168 B` = `10819` 帧 @ 24 kHz），覆盖低速（3 fps）到高速（10 fps）连拍与较长自定义快门 WAV（如 255 ms）。slot 1 对焦声及超过 400 ms 的音频保持原样透传。
    - 刷入后建议在相机菜单中重新导入一次自定义快门 WAV，使 450 ms 静音尾生效。

@@ -81,7 +81,7 @@ Blocks width > 4096 (5.7K) safely"]
 
 ---
 
-## Key Capabilities & Fixes (Aligned to Main `6.19` Lean No-SSH Layout)
+## Key Capabilities & Fixes (Aligned to Main `6.21` Lean No-SSH Layout)
 
 - **Cold-boot safety & unified hardware bad-pixel correction (DDX)**: Permanent-RX `.rodata` gates in Bank-1 (`0x00BA33E0..0x00BA35F0`), Bank-2 (`0x00BA6594..0x00BA66E8`), and Bank-3 (`0x00F31E40..0x00F32000`), CRC-verified RX code (`0x0010A000..0x0010D000`), relocated RW shadow pool (`0x00117100..0x001178BC`, completely clear of R356 N1WO slots), and **0 bytes modified** in ARM reset stack (`0x00108000..0x0010A000`), CP `.data` (`0x00F32000..0x01046000`), or LUT `XN=1` RW pages (`0x0011C000..0x0011E000`). `og_cp_ddx.c` hooks `0x7D9EA6`/`0x7DDA94`/`0x7DA8B2` for Legacy OG `0x8000` BASE redirect and real-time 2×2 Bayer phase-preserving `0x5002` projection from the camera's own factory+user (`idx0`) defect map (still `0x5002` isolated).
 - **3.5K OG (`3456×2304` 24–60p) hardware closure & expanded profiles**: Dedicated `H=375, V=4004 < 4096` NTSC 24p timing eliminates the `-0.85 EV` fast-shutter dark band; AVCAM expands to **103 synthetic descriptors** (**46 HEVC / 57 AVC**, adding 3.5K OG 60p/50p AVC 50M and HEVC 140M/50M); IRQ-save 3-slot `drec` shadow cache (`0x00117180`) + `0xA1E49A`/`0xA1E51E`/`0x9FFCDE` deliver clean `24p ↔ 30/60p` restarts; dynamic STP `slot[15]` registration eliminates `-14` `STP_ERROR` across `3.5K OG` (2-stripe), `4K OG` (2-stripe), and `5.7K OG` (4-stripe).
@@ -96,6 +96,11 @@ Blocks width > 4096 (5.7K) safely"]
   - **Photo Direct Rec OG stop & 4K FF recovery (`6.05 / 6.09 / 6.10`)**: Gates Photo OGCP retirement on `ad_mpr_entered` (cleared only in `on_exit_rec 0x1031`) and reclaims stale non-private AVCAM R344 slots/maps on stop-EOS to prevent permanent `state.exhausted=1`;
   - **Cold-boot 4K OG stretch & independent XAVC S 4K FPS (`6.09`)**: Arms a 2-stage zero-blink post-`0x1030` LCD VDF refresh (`+150 ms` / `+600 ms`) for pre-applied 3:2 OG and maintains independent `ad_s4k_fps_slots[3]` across Stock S4K and 3.5K OG;
   - **Zero-idle-IPC boot/STR hardening (`6.19`)**: Replaces blind 0.5 s DCAL `CMD 0x4000` polling with event-driven `ap_dcal_on_power_on` + `ap_dcal_on_cp_ready` gated behind `ad_mr_loading`, eliminating cold-boot live-view freeze hazards and removing obsolete experimental CP hooks.
+- **Bitrate isolation, 4K/5.7K OG exit VDF refresh, Card `M1–M4` MR recall & sound/AutoReview fixes (`6.20–6.21`)**:
+  - **Independent carrier bitrate slots (`6.20`)**: Tracks per-format bitrates (`ad_s4k_qual_slots` / `ad_shd_qual_slots`) so changing one OpenGate format's bitrate no longer mutates other OG modes;
+  - **Clean 16:9 live-view exit from `4K/5.7K OG` (`6.20`)**: Forces an immediate VDF layout refresh when switching from 4K/5.7K OG back to non-OG 16:9 formats in menu (no longer stays stuck in 3:2 until entering/exiting Playback);
+  - **SD Card `M1–M4` custom slot save/recall (`6.20`)**: Hooks `0x26ae568` (`port_og_save_expand_mr`) and extends `/setting/og_mr_slots.dat` across Card `M1–M4` slots so custom OG/3.5K/5.8K formats save and recall cleanly instead of reverting to XAVC S 4K;
+  - **Custom shutter burst cadence, boot/STR startup latency & AutoReview burst hang fix (`6.20–6.21`)**: See [Method 06: Custom Sounds](../06-custom-sounds/README.en.md#shutter-sound-during-high-speed-bursts).
 
 ---
 

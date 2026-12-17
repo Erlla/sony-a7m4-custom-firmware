@@ -548,15 +548,29 @@ def test_display_color_calibration_method18_and_619_fixes(tmp_path: Path):
     assert libobj_mod.main(["--input", str(out_obj), "--verify-only"]) == 0
     assert libobj_mod.main(["--input", str(in_obj), "--verify-only"]) == 1
 
-    # Verify 6.17-6.19 bug fixes and ZVE10-Plugin attribution are synced
+    # Verify 6.17-6.21 bug fixes and ZVE10-Plugin attribution are synced
     shutter_src = (ROOT / "native/custom-sounds/burst/async/cp_shutter_burst_handoff.c").read_text("utf-8")
     assert "p[0] > 1u" in shutter_src
+    assert "RW_IMMED_SPIN_MAX" in shutter_src
+    assert "step_in_lease_rewind_hw(" in shutter_src
+    shutter_ld = (ROOT / "native/custom-sounds/burst/async/cp_shutter_burst_handoff.ld").read_text("utf-8")
+    assert "0x00ba58e4" in shutter_ld and "0x00ba5900" not in shutter_ld
+    cp_builder_src = (OG_DIR / "build_og_cp_avcam.py").read_text("utf-8")
+    assert '(".resgate", 0x00BA58C0, 0x00BA58E4)' in cp_builder_src
+    assert "aspect_prereview_resident" in cp_builder_src
     fw_sync_src = (OG_DIR / "src/ap/og_fw_sync.c").read_text("utf-8")
     assert "og_fw_cp_hd_park(" in fw_sync_src
     adapter_src = (OG_DIR / "src/ap/movie_adapter.c").read_text("utf-8")
     assert "maybe_cp_hd_park_for_legacy_mr(" in adapter_src
     assert "ap_dcal_on_power_on()" in adapter_src and "ap_dcal_on_cp_ready()" in adapter_src
+    assert "port_og_save_expand_mr(" in adapter_src
+    assert "port_csnd_private_start(" in adapter_src
     assert "event_runtime.h" not in adapter_src
+    og_manifest = json.loads((OG_DIR / "reference-layout.json").read_text("utf-8"))
+    assert og_manifest["cp"]["shutter_burst_async"]["resgate_va"] == "0x00ba58c0..0x00ba58e4"
+    assert og_manifest["cp"]["shutter_burst_async"]["preserved_aspect_prereview_va"] == "0x00ba58e4..0x00ba5900"
+    assert "0x26ae568" in og_manifest["ap"]["mr_and_35k_crop_hooks"]
+    assert "0x8fb4e28" in og_manifest["ap"]["csnd_lifecycle_and_boot_speedup_hooks"]
     for doc_rel in (
         "README.md",
         "README.en.md",

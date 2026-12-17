@@ -827,7 +827,7 @@ def build_cp(
                 (".reservation", 0x0011FB54, 0x0011FC00),
                 (".pollgate", 0x00BA52E8, 0x00BA5300),
                 (".gates", 0x00BA55E0, 0x00BA5640),
-                (".resgate", 0x00BA58C0, 0x00BA5900),
+                (".resgate", 0x00BA58C0, 0x00BA58E4),
                 (".shutter_ext", SHUTTER_EXT_VA, SHUTTER_EXT_HI),
             ):
                 sec = sb_elf.get_section_by_name(sname)
@@ -1111,6 +1111,9 @@ def build_cp(
         for _, lo, hi, data in shutter_bundle["slots"]:
             cp_out[lo - CP_BASE:hi - CP_BASE] = bytes(hi - lo)
             cp_out[lo - CP_BASE:lo - CP_BASE + len(data)] = data
+        # Guard: preserve aspect_prereview_resident (28 B @ 0x00ba58e4..0x00ba5900) verbatim from input CP!
+        assert cp_out[0x00BA58E4 - CP_BASE:0x00BA5900 - CP_BASE] == raw[0x00BA58E4 - CP_BASE:0x00BA5900 - CP_BASE], \
+            "aspect_prereview_resident @ 0x00ba58e4..0x00ba5900 was modified!"
         for site_va, gate_sym in (
             (0x005DDC24, "admission_gate"),
             (0x005DDD08, "begin_gate"),
