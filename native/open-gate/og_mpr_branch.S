@@ -407,6 +407,12 @@ og_mpr_hook_stsd_width:
 
 /* =========================================================================
  * H8: L4-prof AVC width @ 0x225728 (replaces ldrh w3, [x1, #0x2a])
+ *   Note: fn 0x2256fc is called BOTH during MP4 write (0x225e24) AND during MP4
+ *   playback/metadata read (0x228d4c IntegPlayGetRecordInfoFromMp4 / 0x110ee8,
+ *   0x228fa8 GetRecordInfoFromMp4 / XavcsMovieReader 0x116840).
+ *   - 3456 (0x0d80) & legacy 3504 (0x0db0): UNCONDITIONAL -> 3840 (so 3.5K OG S
+ *     plays back in Photo mode / mode==0 and any Movie format!).
+ *   - 5760 (0x1680): gated on mode==2 (5.7K playback is blocked by playback_guard.c).
  * ========================================================================= */
 .global og_mpr_hook_prof_avc
 .hidden og_mpr_hook_prof_avc
@@ -415,19 +421,15 @@ og_mpr_hook_prof_avc:
     ldrh w3, [x1, #0x2a]
     adrp x9, og_mpr_state
     add  x9, x9, :lo12:og_mpr_state
-    ldar w10, [x9]
-    cmp  w10, #2
-    b.eq .L_prof_avc_chk57
-    cmp  w10, #3
-    b.eq .L_prof_avc_chk35
-    cmp  w10, #4
-    b.ne .L_prof_avc_ret
-.L_prof_avc_chk35:
     mov  w10, #0x0d80
     cmp  w3, w10
     b.eq .L_prof_avc_map
-    b    .L_prof_avc_ret
-.L_prof_avc_chk57:
+    mov  w10, #0x0db0
+    cmp  w3, w10
+    b.eq .L_prof_avc_map
+    ldar w10, [x9]
+    cmp  w10, #2
+    b.ne .L_prof_avc_ret
     mov  w10, #0x1680
     cmp  w3, w10
     b.ne .L_prof_avc_ret
@@ -442,7 +444,10 @@ og_mpr_hook_prof_avc:
 
 /* =========================================================================
  * H9: L4-prof HEVC chroma==2 width @ 0x225b64 (replaces ldrh w0, [x1, #0x2a])
- *   Maps 5760 (mode==2), 3504 (mode in {3,4}), AND 1920 (mode==6, comb 8 HEVC 1080p 4:2:2 10b!) -> 3840.
+ *   Called on BOTH write and playback/metadata read (0x228d4c/0x228fa8):
+ *   - 3456 (0x0d80), legacy 3504 (0x0db0), and 1920 (0x0780, XAVC HS 3.5K HD 4:2:2 10b):
+ *     UNCONDITIONAL -> 3840 so Photo mode (mode==0) & cross-format playback succeed!
+ *   - 5760 (0x1680): gated on mode==2.
  * ========================================================================= */
 .global og_mpr_hook_prof_hevc2
 .hidden og_mpr_hook_prof_hevc2
@@ -451,24 +456,17 @@ og_mpr_hook_prof_hevc2:
     ldrh w0, [x1, #0x2a]
     adrp x9, og_mpr_state
     add  x9, x9, :lo12:og_mpr_state
-    ldar w10, [x9]
-    cmp  w10, #2
-    b.eq .L_prof_h2_chk57
-    cmp  w10, #3
-    b.eq .L_prof_h2_chk35
-    cmp  w10, #4
-    b.eq .L_prof_h2_chk35
-    cmp  w10, #6
-    b.ne .L_prof_h2_ret
-    cmp  w0, #0x780
-    b.eq .L_prof_h2_map
-    b    .L_prof_h2_ret
-.L_prof_h2_chk35:
     mov  w10, #0x0d80
     cmp  w0, w10
     b.eq .L_prof_h2_map
-    b    .L_prof_h2_ret
-.L_prof_h2_chk57:
+    mov  w10, #0x0db0
+    cmp  w0, w10
+    b.eq .L_prof_h2_map
+    cmp  w0, #0x780
+    b.eq .L_prof_h2_map
+    ldar w10, [x9]
+    cmp  w10, #2
+    b.ne .L_prof_h2_ret
     mov  w10, #0x1680
     cmp  w0, w10
     b.ne .L_prof_h2_ret
@@ -483,6 +481,10 @@ og_mpr_hook_prof_hevc2:
 
 /* =========================================================================
  * H10: L4-prof HEVC chroma==1 width @ 0x225ba8 (replaces ldrh w0, [x1, #0x2a])
+ *   Called on BOTH write and playback/metadata read (0x228d4c/0x228fa8):
+ *   - 3456 (0x0d80) & legacy 3504 (0x0db0): UNCONDITIONAL -> 3840 (so 3.5K OG HS
+ *     4:2:0 plays back in Photo mode / mode==0 and any Movie format!).
+ *   - 5760 (0x1680): gated on mode==2.
  * ========================================================================= */
 .global og_mpr_hook_prof_hevc1
 .hidden og_mpr_hook_prof_hevc1
@@ -491,19 +493,15 @@ og_mpr_hook_prof_hevc1:
     ldrh w0, [x1, #0x2a]
     adrp x9, og_mpr_state
     add  x9, x9, :lo12:og_mpr_state
-    ldar w10, [x9]
-    cmp  w10, #2
-    b.eq .L_prof_h1_chk57
-    cmp  w10, #3
-    b.eq .L_prof_h1_chk35
-    cmp  w10, #4
-    b.ne .L_prof_h1_ret
-.L_prof_h1_chk35:
     mov  w10, #0x0d80
     cmp  w0, w10
     b.eq .L_prof_h1_map
-    b    .L_prof_h1_ret
-.L_prof_h1_chk57:
+    mov  w10, #0x0db0
+    cmp  w0, w10
+    b.eq .L_prof_h1_map
+    ldar w10, [x9]
+    cmp  w10, #2
+    b.ne .L_prof_h1_ret
     mov  w10, #0x1680
     cmp  w0, w10
     b.ne .L_prof_h1_ret

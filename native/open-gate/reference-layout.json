@@ -1,7 +1,7 @@
 {
   "schema": 3,
   "feature": "open-gate-and-35k-pure-firmware-branch",
-  "target": "Sony ILCE-7M4 (A7 IV) 6.02-derived unified layout (aligned to main 6.21 lean / no-SSH release: OpenGate + 3.5K/5.8K + Native 17^3 VFX MLUT 3D-LUT + In-Camera LCD Color Calibration + 6.20/6.21 bitrate/MR/VDF/sound/AutoReview fixes)",
+  "target": "Sony ILCE-7M4 (A7 IV) 6.02-derived unified layout (aligned to main 6.01 lean / no-SSH release: OpenGate + 3.5K/5.8K + Native 17^3 VFX MLUT 3D-LUT + In-Camera LCD Color Calibration + 3.5K OG Photo-mode playback fix + Still-Photo 4-dial Custom Creative Look)",
   "pure_firmware_branch": true,
   "runtime_injection_eliminated": true,
   "ap": {
@@ -227,6 +227,12 @@
         "custcl_leaf_inhibit_id_va": "0x08f60068",
         "custcl_leaf_inhibit_id": "0x3e89"
       },
+      "custcl_still_4dial_hooks": {
+        "table_row_va": "0x03f450c8",
+        "enabled_menu_types": ["0x0a (Still Front/RearL/RearR Dials)", "0x0b (Still Control Wheel)"],
+        "0x01be803c": {"entry": "port_dial_lock_custcl", "original_bytes": "9f6e1671", "purpose": "Include 0x635 in dial-lock caution 0x3ea whitelist"},
+        "0x01be81ec": {"entry": "port_dial_exec_custcl", "original_bytes": "a1f6ff54", "purpose": "Dispatch 0x635 to ap_dial_exec_custcl (open 0x2d6+tag2 -> 0xD9 or show inhibit caution 0x26e898c)"}
+      },
       "select_lut_shortcuts": {
         "fn_menu_group21_mid501_col19_va": "0x3f03351",
         "custom_key_group21_mid501_col19_va": "0x3f44f9e"
@@ -353,7 +359,16 @@
       "stock_mutex_lock_183b6d4": "0x183b6d4",
       "stock_unique_lock_dtor_183b730": "0x183b730",
       "infra_sync_enter_cont": "0x35ed79c",
-      "infra_sync_skip_rbtree": "0x35ed858"
+      "infra_sync_skip_rbtree": "0x35ed858",
+      "native_caution_guard_enter": "0x258271c",
+      "native_caution_guard_leave": "0x258272c",
+      "native_dial_inhibit_caution": "0x26e898c",
+      "native_shoot_open_screen": "0x1b8ec90",
+      "dial_lock_caution_3ea": "0x1be7fc4",
+      "dial_lock_not_locked": "0x1be8044",
+      "dial_exec_59b_cont": "0x1be81f0",
+      "dial_exec_assert_cont": "0x1be80c0",
+      "dial_exec_done_cont": "0x1be7fec"
     }
   },
   "mpr": {
@@ -365,6 +380,12 @@
     "hooks_count": 22,
     "comb8_mask_patches": 8,
     "media_rate_bypass_va": "0x00105b5c",
+    "cross_mode_35k_playback_hooks": {
+      "H8_prof_avc": "0x225728",
+      "H9_prof_hevc2": "0x225b64",
+      "H10_prof_hevc1": "0x225ba8",
+      "purpose": "Unconditionally map 3456/3504 (and 1920 in H9) -> 3840 inside fn 0x2256fc so 3.5K OG (S/HS) & 3.5K HS HD 4:2:2 clips play back cleanly in Photo mode (mode==0) and any Movie format"
+    },
     "ff_bitrate_and_mr_reclaim_hooks": {
       "H17_ff_apply": "0x514730",
       "H18_ff_observe": "0x56984c",

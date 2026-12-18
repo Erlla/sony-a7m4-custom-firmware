@@ -571,6 +571,16 @@ def test_display_color_calibration_method18_and_619_fixes(tmp_path: Path):
     assert og_manifest["cp"]["shutter_burst_async"]["preserved_aspect_prereview_va"] == "0x00ba58e4..0x00ba5900"
     assert "0x26ae568" in og_manifest["ap"]["mr_and_35k_crop_hooks"]
     assert "0x8fb4e28" in og_manifest["ap"]["csnd_lifecycle_and_boot_speedup_hooks"]
+    # Verify 6.26/6.28 -> 6.01 lean sync: 3.5K OG Photo-mode playback fix & Still-Photo 4-dial Custom Creative Look
+    mpr_src = (OG_DIR / "og_mpr_branch.S").read_text("utf-8")
+    assert "IntegPlayGetRecordInfoFromMp4" in mpr_src and "0x0db0" in mpr_src
+    uipc_src = (OG_DIR / "src/ap/ap_lut_uipc.c").read_text("utf-8")
+    assert "ap_dial_exec_custcl(" in uipc_src and "native_shoot_open_screen(" in uipc_src
+    bridge_s = (OG_DIR / "src/ap/event_bridge.S").read_text("utf-8")
+    assert "port_dial_lock_custcl:" in bridge_s and "port_dial_exec_custcl:" in bridge_s
+    assert "0x01be803c" in og_manifest["ap"]["native_3d_lut_uipc_and_menu"]["custcl_still_4dial_hooks"]
+    assert "0x01be81ec" in og_manifest["ap"]["native_3d_lut_uipc_and_menu"]["custcl_still_4dial_hooks"]
+    assert og_manifest["mpr"]["cross_mode_35k_playback_hooks"]["H8_prof_avc"] == "0x225728"
     for doc_rel in (
         "README.md",
         "README.en.md",

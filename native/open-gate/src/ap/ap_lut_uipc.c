@@ -29,6 +29,10 @@ extern u32  ap_send_lut_dmm(u32 sel, u32 exist, u32 *out_h, u32 *out_sz);
 extern void lut_n6_capture(const u32 *tuple);
 extern void ap_log_print_37258d4(const char *fmt, u32 arg);
 extern s32  libc_remove(const char *path);
+extern void native_caution_guard_enter(void *guard);
+extern void native_dial_inhibit_caution(void *guard);
+extern void native_caution_guard_leave(void *guard);
+extern void native_shoot_open_screen(void *ctrl, const u32 *open_scr, const u32 *ret_scr);
 
 extern volatile u32 lut_n6_context_sequence; /* 0x08F77400 */
 extern volatile u32 lut_n6_context_words[3]; /* 0x08F77404..0x08F7740C */
@@ -628,4 +632,35 @@ void port_user_lut_delete_cleanup(const char *fmt, u32 slot1)
         remove_lut_slot_file("/log/lut/.slot", slot1, ".tmp");
         remove_lut_slot_file("/log/lut/.slot", slot1, ".bak");
     }
+}
+
+/* Main 6.28: Runtime handler when turning any of the 4 Still-Photo dials (Front Dial, Rear Dial L,
+ * Rear Dial R, Control Wheel) assigned to Custom Creative Look (MID 1589 = 0x635) inside
+ * Shoot_controller::execute_dial_function (0x01be7f04):
+ *   - Ignores step == 0 or null ctrl.
+ *   - When inhibited (Picture Profile ON or Movie/S&Q Log Shooting ON), displays Sony's standard
+ *     dial-inhibit caution (0x026e898c, identical to stock Creative Look dial handler 0x01baec44).
+ *   - Otherwise requests menu screen 0x2d6 (return screen 0x351) via Shoot_controller::request_open_screen
+ *     (0x01b8ec90) and stamps queue_record[+0x12] = 2 (matching menu_request.S @ 0x08fba100) so
+ *     0x08fba1e8 -> 0x02217fd4(0x635) opens the Custom Creative Look selector 0xD9, where Issue #52
+ *     (0x0904fc00) maps all 4 dials directly to scroll looks with live preview. */
+void ap_dial_exec_custcl(void *ctrl, s32 step, u32 dial_type)
+{
+    (void)dial_type;
+    if (!ctrl || step == 0)
+        return;
+    if (ap_custcl_menu_disabled()) {
+        u64 guard[4];
+        native_caution_guard_enter(guard);
+        native_dial_inhibit_caution(guard);
+        native_caution_guard_leave(guard);
+        return;
+    }
+    uint8_t *mgr = *(uint8_t **)((uint8_t *)ctrl + 8u);
+    uint8_t *old_tail = mgr ? *(uint8_t **)(mgr + 0x1c8u) : (uint8_t *)0;
+    u32 s_open = 0x2d6u;
+    u32 s_ret = 0x351u;
+    native_shoot_open_screen(ctrl, &s_open, &s_ret);
+    if (mgr && old_tail && *(uint8_t **)(mgr + 0x1c8u) != old_tail)
+        old_tail[0x12] = 2u;
 }

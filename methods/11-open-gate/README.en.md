@@ -100,6 +100,7 @@ Blocks width > 4096 (5.7K) safely"]
   - **Independent carrier bitrate slots (`6.20`)**: Tracks per-format bitrates (`ad_s4k_qual_slots` / `ad_shd_qual_slots`) so changing one OpenGate format's bitrate no longer mutates other OG modes;
   - **Clean 16:9 live-view exit from `4K/5.7K OG` (`6.20`)**: Forces an immediate VDF layout refresh when switching from 4K/5.7K OG back to non-OG 16:9 formats in menu (no longer stays stuck in 3:2 until entering/exiting Playback);
   - **SD Card `M1–M4` custom slot save/recall (`6.20`)**: Hooks `0x26ae568` (`port_og_save_expand_mr`) and extends `/setting/og_mr_slots.dat` across Card `M1–M4` slots so custom OG/3.5K/5.8K formats save and recall cleanly instead of reverting to XAVC S 4K;
+  - **`3.5K OG (S/HS)` & `3.5K HS HD 4:2:2` Photo-mode / cross-mode in-camera playback fix (`6.26 / 6.01`)**: `libmpr.so` hooks `H8/H9/H10` (`0x225728`/`0x225b64`/`0x225ba8` inside `fn 0x2256fc`) previously gated width remapping on `og_mpr_state.mode ∈ {3, 4}` (and `mode == 6` for `H9` `1920`), causing `IntegPlayGetRecordInfoFromMp4 (0x228d4c)` / `GetRecordInfoFromMp4 (0x228fa8)` to fail when playing 3.5K OG clips in Photo mode (`mode == 0`) or another Movie format; `H8..H10` now unconditionally map `3456`/`3504` (and `1920` in `H9`) → `3840` while keeping `5760` gated on `mode == 2`;
   - **Custom shutter burst cadence, boot/STR startup latency & AutoReview burst hang fix (`6.20–6.21`)**: See [Method 06: Custom Sounds](../06-custom-sounds/README.en.md#shutter-sound-during-high-speed-bursts).
 
 ---

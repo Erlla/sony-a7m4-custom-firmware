@@ -57,7 +57,21 @@ python native/custom-lut/fn-menu/rename_uxc.py --input-dir local/uxc-in --output
 
 ---
 
-## 三、验证范围与边界
+## 三、拍照模式四转盘（前转盘 / 后转盘L / 后转盘R / 控制波轮）接入
+
+在 **设置 → 转盘自定义 → （拍照模式）自定键/转盘设置** 中，前转盘、后转盘L、后转盘R（`menu_type = 0x0a`）与控制波轮（`menu_type = 0x0b`）的候选列表均由 `ds_menu_custom_key_setting_function`（`0x03F1DBC8`）Group 21 第 6 行（`0x03F450C8`，`MID 1589`）控制。
+
+| 修改位置（AP ELF VA） | 原值校验 | 修改内容 | 作用 |
+|---|---|---|---|
+| `0x03F450C8`（284 B） | `<I>(1589)` + 20 槽 `[1,1,0,0,0,1,1,1,0,0,0,1,0,0]` | 20 槽均开启 `+2`（`0x0a`）与 `+4`（`0x0b`）为 `1` | 仅放行拍照模式四转盘（M 与 P/A/S/Auto），不改动视频转盘列（`0x10`/`0x11` 保持 `0`） |
+| `0x01BE803C`（4 B） | `9f6e1671`（`cmp w20, #0x59b`） | `b port_dial_lock_custcl` | 将 `0x635` 纳入 `execute_dial_function` 转盘锁（`w25 != 0`）提示 `0x3EA` 白名单 |
+| `0x01BE81EC`（4 B） | `a1f6ff54`（`b.ne 0x1be80c0`） | `b port_dial_exec_custcl` | 拨动已绑定 `0x635` 的任意四转盘时转入 `ap_dial_exec_custcl`（[`ap_lut_uipc.c`](../../native/open-gate/src/ap/ap_lut_uipc.c)） |
+
+- **运行期行为**：实时取景下拨动绑定了 `0x635` 的任一转盘（`step != 0`）时，若开启了图片配置文件（PP）或 Log Shooting 则调用原厂转盘禁用提示（`0x0258271C → 0x026E898C → 0x0258272C`）；否则调用 `Shoot_controller::request_open_screen (0x01B8EC90)` 打开 `0x2D6`（返回 `0x351`）并写入队列标记 `old_tail[+0x12] = 2`，拉起自定义创意外观选择器 `0xD9`，随后由 [Issue #52 输入适配](INPUT.md) 接管全部四转盘直接滚动切换与实时预览。
+
+---
+
+## 四、验证范围与边界
 
 - **已完成离线验证**：
   - 全 102 个 UXC（34 通用 + 68 横竖屏）原地替换后逐项解析比对，确认仅目标 ID 变化、其余全部字符串与去重记录字节一致，且无 16 位偏移溢出。

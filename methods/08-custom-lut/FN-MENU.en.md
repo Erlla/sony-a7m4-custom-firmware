@@ -35,7 +35,19 @@ All addresses below are `appFw.so` ELF VAs (map via containing `PT_LOAD`: `p_off
 
 Hook `0x021AE62C` (`bl 0x021ADB9C` → `bl port_fn_grid_req`) using [`native/custom-lut/fn-menu/fn_grid_req.c`](../../native/custom-lut/fn-menu/fn_grid_req.c), bound to `native_fn_grid_mid_ptr = 0x028F18F0` and `previous_fn_grid_req = 0x021ADB9C`. When `*cur_mid == 1589` and `*s1 == 0x16D`, the hook rewrites the requested page to `0x2D6` and writes `tag = 2` to `+0x12` of the old tail record in `scene_mgr = *(pres + 0x180)` (`*(scene_mgr + 0x1C8)`). When combined with custom sound Fn tiles, the same hook also handles `MID 1592` (`tag = 3`) and `MID 1595` (`tag = 4`). All stock Fn items pass through untouched.
 
-## 3. Validation limits
+## 3. Still-Photo 4-Dial (Front / Rear L / Rear R / Control Wheel) Assignment
+
+In **Setup → Dial Customize → Custom Key/Dial Set. (Still)**, candidate functions for Front Dial, Rear Dial L, Rear Dial R (`menu_type = 0x0a`) and Control Wheel (`menu_type = 0x0b`) are controlled by `ds_menu_custom_key_setting_function` (`0x03F1DBC8`) Group 21 row 6 (`0x03F450C8`, `MID 1589`).
+
+| AP ELF VA | Expected original | Replacement | Purpose |
+|---|---|---|---|
+| `0x03F450C8` (284 B) | `<I>(1589)` + 20 slots `[1,1,0,0,0,1,1,1,0,0,0,1,0,0]` | Set `+2` (`0x0a`) & `+4` (`0x0b`) to `1` across all 20 slots | Expose Custom Creative Look on all 4 Still-Photo dials (M and P/A/S/Auto) while keeping Movie dial cols (`0x10`/`0x11`) at `0` |
+| `0x01BE803C` (4 B) | `9f6e1671` (`cmp w20, #0x59b`) | `b port_dial_lock_custcl` | Include `0x635` in `execute_dial_function` Operation Lock (`0x3EA`) caution whitelist |
+| `0x01BE81EC` (4 B) | `a1f6ff54` (`b.ne 0x1be80c0`) | `b port_dial_exec_custcl` | Dispatch `0x635` to `ap_dial_exec_custcl` ([`ap_lut_uipc.c`](../../native/open-gate/src/ap/ap_lut_uipc.c)) |
+
+Turning any bound dial in Live View (`step != 0`) checks `ap_custcl_menu_disabled()` (displaying stock dial-inhibit caution `0x026E898C` when Picture Profile or Log Shooting is On); otherwise it calls `Shoot_controller::request_open_screen (0x01B8EC90)` with `0x2D6`/`0x351` and tags `old_tail[+0x12] = 2`, opening the `0xD9` Custom Creative Look selector where [Issue #52 input routing](INPUT.en.md) maps all 4 dials directly to scroll looks with live preview.
+
+## 4. Validation limits
 
 - Verified offline across all 102 renamed UXC banks (full round-trip parsing, unchanged unrelated entries, no 16-bit offset overflow) and under dual-ASLR AArch64 emulation (`0x0` and `0x7100000000`) confirming Group 21 slot 6, icon `0x02002290`, `MID 1589` tag-2 rewrite, and stock `MID 318` / `498` pass-through.
 - **Not yet camera-verified**: on-body rendering, truncation/wrapping in longer languages, and physical Fn-grid confirmation/touch remain pending hardware acceptance.

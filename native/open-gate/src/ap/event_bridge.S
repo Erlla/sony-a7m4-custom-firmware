@@ -1002,3 +1002,38 @@ port_dcal_menu_commit_bypass:
 1:
     b    dcal_menu_commit_skip_ret
     .size port_dcal_menu_commit_bypass,.-port_dcal_menu_commit_bypass
+
+/* Main 6.28: Still-Photo 4-Dial (Front Dial, Rear Dial L, Rear Dial R, Control Wheel) Custom Creative Look
+ * (MID 1589 = 0x635) runtime support inside execute_dial_function (0x01be7f04):
+ *   1) port_dial_lock_custcl @ 0x01be803c (replaces `cmp w20, #0x59b`):
+ *      includes 0x635 in the dial-lock (w25 != 0) Operation Lock caution (0x3ea) whitelist.
+ *   2) port_dial_exec_custcl @ 0x01be81ec (replaces `b.ne #0x1be80c0` right after `cmp w20, #0x59b`):
+ *      dispatches 0x635 to ap_dial_exec_custcl(ctrl=x21, step=w22, dial_type=w24) and returns cleanly. */
+    .global port_dial_lock_custcl
+    .type port_dial_lock_custcl,%function
+port_dial_lock_custcl:
+    cmp  w20,#0x59b
+    b.eq 1f
+    cmp  w20,#0x635
+    b.eq 1f
+    b    dial_lock_not_locked
+1:
+    b    dial_lock_caution_3ea
+    .size port_dial_lock_custcl,.-port_dial_lock_custcl
+
+    .global port_dial_exec_custcl
+    .type port_dial_exec_custcl,%function
+port_dial_exec_custcl:
+    b.eq 1f
+    cmp  w20,#0x635
+    b.ne 2f
+    mov  x0,x21
+    mov  w1,w22
+    mov  w2,w24
+    bl   ap_dial_exec_custcl
+    b    dial_exec_done_cont
+1:
+    b    dial_exec_59b_cont
+2:
+    b    dial_exec_assert_cont
+    .size port_dial_exec_custcl,.-port_dial_exec_custcl
