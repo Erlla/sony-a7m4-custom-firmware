@@ -633,6 +633,7 @@ def test_k60_copy1_zero_sp_delta_fix_and_method19_usb_ssd(tmp_path: Path):
         "native/usb-ssd-recording/README.md",
         "methods/19-usb-ssd-recording/README.md",
         "methods/19-usb-ssd-recording/README.en.md",
+        "methods/19-usb-ssd-recording/images/setup-usb-ssd-menu.jpg",
     ]
     for rel in required_files:
         assert (ROOT / rel).exists(), f"Missing Method 19 file: {rel}"
@@ -708,6 +709,7 @@ def test_autoreview_cl_fix_method20_waveform_v2_and_sharpness7():
         "native/exposure-waveform-v2/README.md",
         "methods/20-exposure-waveform-v2/README.md",
         "methods/20-exposure-waveform-v2/README.en.md",
+        "methods/20-exposure-waveform-v2/images/waveform-v2-level-overlay.jpg",
     ):
         assert (ROOT / rel).exists(), f"Missing Method 20 file: {rel}"
 

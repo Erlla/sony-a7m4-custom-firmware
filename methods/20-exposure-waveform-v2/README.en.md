@@ -6,6 +6,14 @@ Ports and adapts **Real-Time Exposure Waveform V2** and the **Display Option "Le
 
 ---
 
+## On-Camera Preview
+
+With both **Waveform Display** and **Level on Histogram** enabled under `Setup → Display Option`, the Live View DISP Histogram screen renders the real-time exposure waveform V2 (`0–50–100`, bottom right) simultaneously with Sony's native dual-axis electronic level gauge in the center:
+
+![Real-Time Exposure Waveform V2 overlaid simultaneously with Sony's dual-axis electronic level in Live View](images/waveform-v2-level-overlay.jpg)
+
+---
+
 ## Architecture & Data Path
 
 ```mermaid

@@ -6,6 +6,14 @@ Stock Sony ILCE-7M4 (A7 IV) firmware restricts the camera's USB-C port strictly 
 
 ---
 
+## On-Camera Preview
+
+With **USB SSD Recording** turned On, all 7 visible items fit on a single native `Setup → USB` page: the three stock USB rows above are automatically grayed out, while the inline rows below show the active target slot (`Slot 1`), live SSD model (`WDS500G2B0C-00PXH0`), and negotiated link speed (`10 Gbps`):
+
+![Setup > USB native menu showing USB SSD Recording On, Slot 1 takeover, live SSD model and 10 Gbps link speed](images/setup-usb-ssd-menu.jpg)
+
+---
+
 ## Architecture & Data Path
 
 ```mermaid
