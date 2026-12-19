@@ -64,7 +64,7 @@ Writes standard 4K 50p XAVC HS or 1080p 50p XAVC S-I MP4 (+ optional Proxy)"]
 3. **`6.10` bug fixes (offline emulation verified)**:
    - **Fixed `XAVC S-I 5.8K->HD` receiving `3840×2160` instead of `1920×1080`**: chained CP `og_hot_memid` (`0x431888`) to `0x431891` (`cp_ret_431890`) so `k60_profile_prep_wh_bridge` (`0x431890`) executes on every `0x0882` prepare cycle.
    - **Movie-dial wire guard**: guarded `og_58k_wire_active()` and `og_58k_prepare_format_input()` on active Movie mode so pre-selecting a 5.8K format in Photo mode never rewrites Still CMD `0x4000` packets.
-   - **CP ABI hardening**: enforced 8-byte SP alignment in `k60_profile_rc_wh` and soft-float compilation (`-mcpu=cortex_a9-neon-vfp3 -mfloat-abi=soft`).
+   - **CP ABI hardening & zero-SP-delta 4K FF `0x5002` coexistence fix (`6.38`, on-camera verified)**: enforced 8-byte SP alignment in `k60_profile_rc_wh` and soft-float compilation (`-mcpu=cortex_a9-neon-vfp3 -mfloat-abi=soft`); replaced the stack push in `k60_full_format_copy_1` (`0x007d50fa → 0x00ba5bff → 0x00112e38`) with a zero-SP-delta wrapper using auto-zeroed CP BSS slot `0x015667E0` (under mutex `0x1e`), preserving both 5.8K snapshot capture and 4K FF `0x5002` N1WO binding with zero `0x0b20` fallback.
 
 ---
 

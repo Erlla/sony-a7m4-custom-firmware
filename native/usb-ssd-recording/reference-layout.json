@@ -1,0 +1,119 @@
+{
+  "schema": 1,
+  "feature": "usb-c-external-ssd-recording-stage1",
+  "target": "Sony ILCE-7M4 (A7 IV) 6.02-derived unified layout (aligned to main 6.38)",
+  "protocol": {
+    "header": "native/usb-ssd-recording/usb_ssd_proto.h",
+    "config_path": "/setting/usb_ssd.bin",
+    "config_bytes": 64,
+    "config_magic": "0x53425355",
+    "state_path": "/tmp_wbshd/usb_ssd_state.bin",
+    "state_bytes": 512,
+    "state_magic": "0x54535355"
+  },
+  "stage1a_daemon": {
+    "source": "native/usb-ssd-recording/usb_ssd_daemon.c",
+    "builder": "native/usb-ssd-recording/build_usb_ssd_daemon.py",
+    "runtime_path": "/usr/ssh/usb_ssd_daemon",
+    "target_triple": "aarch64-linux-musl",
+    "cpu": "cortex_a53",
+    "static_binary": true,
+    "hardware_controls": {
+      "beets_typec_driver": "/sys/devices/platform/1f000000.sio/spi0.0/beets",
+      "dwc3_controller": "/sys/devices/platform/f10c0000.usb",
+      "block_device": "/dev/sda",
+      "cc_orientation_map": {"CC1": 1, "CC2": 0},
+      "warm_suspend_quiesce": true
+    }
+  },
+  "stage1b_media_proxy": {
+    "builder": "native/usb-ssd-recording/build_usb_ssd_media.py",
+    "libInfraMediaCommon": {
+      "source": "native/usb-ssd-recording/media_common_hook.c",
+      "stock_sha256": "ec454c50b13aa78621fd8f0a6a9a8899b5194e446ed1b5fcefb34996b3f73a39",
+      "rx_va": "0x00080000",
+      "rw_va": "0x00090000",
+      "hooks": {
+        "0x0003be50": {"symbol": "mcmn_drv_rm_mount", "entry": "usb_cmn_rm_mount_hook"},
+        "0x0003ba78": {"symbol": "mcmn_drv_rm_open", "entry": "usb_cmn_rm_open_hook"},
+        "0x0003bd10": {"symbol": "mcmn_drv_rm_reject", "entry": "usb_cmn_rm_reject_hook"}
+      },
+      "virtual_slot_profiles": {
+        "slot_1": {"rm_index": 2, "dev_node": "/nondev/rm3", "media_type": "0x8701 (CFexpress Type A / VPG200)"},
+        "slot_2": {"rm_index": 1, "dev_node": "/nondev/rm2", "media_type": "0x8202 (SDXC UHS-II / V90)"}
+      },
+      "io_mode": "O_RDWR | O_DIRECT | O_CLOEXEC + Linux AIO (max_io = 4 MiB)"
+    },
+    "libInfraMediaDetect": {
+      "source": "native/usb-ssd-recording/media_detect_hook.c",
+      "stock_sha256": "dff074da419c39c9766cd586d714348d6cc9c27eb41d62538e37262670eca456",
+      "rx_va": "0x00030000",
+      "rw_va": "0x00040000",
+      "zero_extra_threads": true,
+      "online_gated_takeover": true,
+      "settle_gap_ms": 300,
+      "hooks": {
+        "0x0000e9a4": {"symbol": "InfraMediaDetectThreadRM::ThreadInit", "entry": "usb_det_thread_init_hook"},
+        "0x00010a00": {"symbol": "InfraMediaDetectThreadRM::ParseInternalMessage", "entry": "usb_det_parse_msg_hook"},
+        "0x0000fbf8": {"symbol": "InfraMediaDetectThreadRM::Update", "entry": "usb_det_update_hook"},
+        "0x0000c4a0": {"symbol": "InfraMediaDetectThreadBase::CyclicHander", "entry": "usb_det_cyclic_hook"}
+      }
+    }
+  },
+  "stage1c_ap_menu": {
+    "sources": [
+      "native/usb-ssd-recording/usb_ssd_ap.c",
+      "native/usb-ssd-recording/usb_ssd_hooks.S"
+    ],
+    "builder": "native/usb-ssd-recording/build_usb_ssd_ap_uxc.py",
+    "phdr_slots": "PH[28] RX @ 0x09400000 (off 0x05fc0000), PH[29] RW @ 0x09420000 (off 0x05fe0000)",
+    "zero_custom_osd_or_popup": true,
+    "setup_usb_group": {
+      "va": "0x0510c5a8",
+      "group_id": "0x3d",
+      "item_count": "6 -> 9 (7 visible rows fit on 1 page)",
+      "rows": {
+        "5": {"mid": "0x45d", "leaf_va": "0x0594e548", "label": "USB SSD Recording", "type": "On/Off toggle"},
+        "6": {"mid": "0x45c", "leaf_va": "0x0596b110", "label": "USB SSD Target Slot", "type": "Slot 1 / Slot 2"},
+        "7": {"mid": "0x45b", "public_id": "0x448", "leaf_va": "0x0596b050", "label": "USB SSD Name", "type": "inline read-only (0x4cf + 0x1c07fd0)"},
+        "8": {"mid": "0x45e", "public_id": "0x44b", "leaf_va": "0x05960400", "opts_va": "0x0405fbf0", "label": "USB Link Speed", "type": "inline read-only (0x4cf + 0x1c07fd0)"}
+      },
+      "preserved_stock_usb_power_supply": {
+        "mid": "0x461",
+        "leaf_va": "0x05907770",
+        "stock_opts_va": "0x03ff9070"
+      }
+    },
+    "global_usb_interlock_mids": [1113, 1120, 1121],
+    "single_port_pc_usb_fix": {
+      "probe_id": "0x449",
+      "hooks": ["0x01c14cb0", "0x01c14b90"]
+    },
+    "menu_stay_open_hooks": {
+      "target": "0x01b97d78",
+      "callers": ["0x01ba8e2c", "0x01ba8fac", "0x01ba9178", "0x01ba92f0"]
+    },
+    "warm_suspend_resume_vtable_hooks": {
+      "0x059cd9f8": "usb_power_off_run_hook",
+      "0x059cdb10": "usb_power_on_run_hook",
+      "0x059cdac0": "usb_power_off_cancel_run_hook"
+    },
+    "uxc_strings": {
+      "range": "0x0204e8a5..0x0204e8bf",
+      "count": 27,
+      "banks": 34
+    }
+  },
+  "verification": {
+    "offline_emulation": "Stage 1A mock-root state machine, Stage 1B Unicorn ARM64 mount/open/AIO/VPG/V90/detect takeover, and Stage 1C Unicorn ARM64 menu/interlock/0x449/0x1c07fd0/Warm-STR regressions verified.",
+    "on_camera_verified": true,
+    "on_camera_milestones": [
+      "6.25: USB-C SSD mount, photo capture, and movie recording (~9.72 GiB written, last_errno=0)",
+      "6.29: Stock PC USB MSC connectivity verified when USB SSD Recording is Off",
+      "6.30: Online-gated takeover (physical card stays mounted until SSD connects) & menu stay-open on media switch",
+      "6.31: Warm Suspend / Resume quiesce eliminates double-boot / cold-start delay",
+      "6.36: Inline live SSD model name & 10 Gbps link speed display, USB Power Supply restored to On, 4K FF recording OK",
+      "6.38: Verified alongside CP zero-SP-delta 4K FF 0x5002 fix"
+    ]
+  }
+}

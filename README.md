@@ -132,6 +132,7 @@ Fastboot 路线需要 **Multi 接口刷机线与 RP2040-Zero 启动桥**，普�
 | 原生 17³ 3D-LUT（Log 拍摄与用户 LUT） | 激活 A7 IV 原生 17×17×17 硬件 VFX MLUT（移植自 `xcsilent/a7iv-video-extensions`）：支持标准 `17³/33³ .cube` 机内导入（16 槽持久化）、Log 拍摄（灵活 ISO / S-Log3 基准 ISO 800）+ `显示 LUT` 监看分离、`PPLUT1–4` 烘焙直出、「颜色/色调」菜单重组、`选择 LUT` Fn/自定义键绑定及 `6.10` 状态恢复修复。 | [使用方法](methods/16-native-3d-lut/README.md) |
 | 5.8K 超采 PAL 50P 视频 | 启用传感器 `0x0882`（`5760×3240`）SplitEE 双 EE 管线（移植自 `xcsilent/a7iv-video-extensions`），在 PAL 50P 下新增 `XAVC HS 5.8K->4K`（H.265 4K）与 `XAVC S-I 5.8K->HD`（All-Intra 1080P），含 NTSC 专属切制式提示、1:1 SplitEE DDX、拍照预选、代理录制与原生回放。 | [使用方法](methods/17-oversampled-58k-pal50p/README.md) |
 | 机内 LCD 屏幕校色 | 挂接 CP VPH P1 后混叠硬件色彩管线（RGB 增益 + 列主序 3×3 `MTX2` + 49 点 3 通道 Gamma），仅校准 LCD 且保持 EVF 原厂色、零 NV 写入；在设置菜单（`MID 0x42c`）集成基于实拍回放的 60 fps 零闪烁触控/波轮校色工作台（界面布局参考 `nolan2628/ZVE10-Plugin`），支持冷启动/休眠事件驱动自动重应用与 SD 卡校色仪档案导入。 | [使用方法](methods/18-display-color-calibration/README.md) |
+| USB-C 外置固态硬盘录制 | 启用机身 USB-C 10 Gbps 主机模式直连外置固态硬盘，通过 `usb_ssd_daemon` + `libInfraMediaCommon/Detect` 双槽对称 AIO/`O_DIRECT` 媒体代理虚拟接管插槽 1（CFexpress VPG200）或插槽 2（SDXC V90），支持照片与全部原厂/自定义视频直录外置 SSD；在 `设置 → USB` 新增 4 行纯原生内联菜单（外录开关与全局互斥、接管插槽选择、实时硬盘型号与连接速率），含单口 PC MSC 修复、菜单防回退与暖休眠/唤醒联动。 | [使用方法](methods/19-usb-ssd-recording/README.md) |
 
 ### 文档导航
 

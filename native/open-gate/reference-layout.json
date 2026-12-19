@@ -440,6 +440,15 @@
         "0x00ac25e2": "dcal_vph_rgb_gain_bridge",
         "0x004c06ec": "dcal_vph_mtx2_bridge",
         "0x004c06fc": "dcal_vph_gamma_bridge"
+      },
+      "k60_copy1_zero_sp_delta_fix": {
+        "hook_va": "0x007d50fa",
+        "chained_target": "0x00ba5bff",
+        "r356_wrapper_va": "0x00112e38",
+        "n1wo_bind_va": "0x0011264c",
+        "save_slot_va": "0x015667e0",
+        "mutex_id": 30,
+        "purpose": "Avoid pushing to SP before calling 0x00ba5bff so 0x00112e96 ldr r2,[sp,#0x108] reads exact caller frame_id [SP_4484bc+0xB0] for 4K FF 0x5002 N1WO binding"
       }
     },
     "rw_shadow_pool": {

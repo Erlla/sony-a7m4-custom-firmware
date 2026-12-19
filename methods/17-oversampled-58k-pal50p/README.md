@@ -64,7 +64,7 @@ og_hot_memid -> 0x431890 输出精准 3840x2160 / 1920x1080
 3. **`6.10` 关键缺陷修复（离线仿真验证）**：
    - **修复 `XAVC S-I 5.8K->HD` 输出宽高回落为 4K 的问题**：修正 CP `og_hot_memid`（`0x431888`）返回目标从 `0x43188D` 改为 `0x431891`（`cp_ret_431890`），使其正确串联至 `k60_profile_prep_wh_bridge`（`0x431890`），确保 `XAVC S-I 5.8K->HD` 精准配置为 `1920×1080` 而非 `3840×2160`；
    - **修复非视频挡位误触发 5.8K 线缆改写**：为 `og_58k_wire_active()` 与 `og_58k_prepare_format_input()` 增加严格视频挡位守卫，防止拍照模式预选 5.8K 时污染拍照态 CMD `0x4000`；
-   - **CP ABI 加固**：`k60_profile_rc_wh` 与全部 CP 钩子统一 8 字节栈对齐并强制软浮点编译（`-mcpu=cortex_a9-neon-vfp3 -mfloat-abi=soft`）。
+   - **CP ABI 加固与 4K FF `0x5002` 零栈偏移共生修复（`6.38` 已实机验证）**：`k60_profile_rc_wh` 与全部 CP 钩子统一 8 字节栈对齐并强制软浮点编译（`-mcpu=cortex_a9-neon-vfp3 -mfloat-abi=soft`）；`k60_full_format_copy_1`（`0x007d50fa → 0x00ba5bff → 0x00112e38`）改用互斥锁 `0x1e` 保护下的 CP BSS 保存槽 `0x015667E0` 实现零 `SP` 偏移，确保同时保留 5.8K 快照捕获与 4K FF `0x5002` N1WO 绑定（消除 `0x0b20` 退化）。
 
 ---
 

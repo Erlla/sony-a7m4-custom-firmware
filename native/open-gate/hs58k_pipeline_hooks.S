@@ -122,7 +122,56 @@ k60_full_format_end:
     str r5,[r12]
 2:  pop {r4-r6,pc}
 .endm
-fmt_copy k60_full_format_copy_1, 0x00ba5bff
+/* Dedicated 16-byte CP BSS save slot @ 0x015667E0..0x015667EF (auto-zeroed by 0x00574CE4,
+ * strictly past dcal_cp_state_t end ~0x0156656C and compile-time guarded by _Static_assert
+ * in dcal_cp.c). Serialized by non-recursive mutex 0x1e held across 0x007d50e6..0x007d5128.
+ *
+ * CRITICAL (4K FF 0x5002 N1WO binding regression fix):
+ *   0x007d50fa -> 0x00ba5bff -> 0x00112e38 reads [sp + 0x108] (caller's [SP_4484bc + 0xB0]
+ *   = 4K FF frame_id) plus caller's r6 & r7 to bind the 164B CMD 0x4000 N1WO owner in
+ *   0x0011264c. Pushing ANY bytes onto SP before calling 0x00ba5bff shifts [sp + 0x108] off
+ *   frame_id, breaking N1WO bind and forcing 4K FF fallback to 0x0b20 + GetInfo.cpp:1891.
+ *   Keep SP, r0..r2, and r4..r11 100% UNCHANGED on entry to 0x00ba5bff!
+ */
+.equ K60_COPY1_SAVE_VA, 0x015667e0
+
+.global k60_full_format_copy_1
+.type k60_full_format_copy_1,%function
+.thumb_func
+k60_full_format_copy_1:
+    ldr r12,=K60_COPY1_SAVE_VA
+    str lr,[r12,#0]
+    str r0,[r12,#4]
+    ldr r3,=k60_full_format_desired
+    ldr r3,[r3]
+    dmb ish
+    str r3,[r12,#8]
+    ldr r12,=0x00ba5bff
+    blx r12
+    ldr r12,=K60_COPY1_SAVE_VA
+    ldr r1,[r12,#4]
+    ldr r2,=0x011cf8b8
+    cmp r1,r2
+    bne 2f
+    ldr r2,[r12,#8]
+    ldr r3,=k60_full_format_desired
+    ldr r1,[r3]
+    dmb ish
+    cmp r2,r1
+    it ne
+    movne r2,#0
+    and r3,r2,#7
+    sub r3,r3,#5
+    cmp r3,#1
+    it hi
+    movhi r2,#0
+    dmb ish
+    ldr r3,=k60_full_format_snapshot
+    str r2,[r3]
+2:  ldr lr,[r12,#0]
+    bx lr
+.size k60_full_format_copy_1,.-k60_full_format_copy_1
+
 fmt_copy k60_full_format_copy_2, 0x00ba5cd7
 
 /* 2. UHD selector=3 & profile WH hooks (0x445664, 0x4312A2, 0x431890, 0x4456B4) */

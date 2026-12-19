@@ -77,7 +77,8 @@ typedef struct {
     dcal_cp_slot_t slot[2]; /* [0]=LCD (L=0), [1]=EVF (L=2) */
 } dcal_cp_state_t;
 
-_Static_assert(sizeof(dcal_cp_state_t) <= (0x01566800u - DCAL_STATE_ADDR), "dcal_cp_state_t exceeds CP BSS slice");
+/* Reserve 0x015667E0..0x015667FF (32 B) for hs58k_pipeline_hooks.S K60_COPY1_SAVE_VA. */
+_Static_assert(sizeof(dcal_cp_state_t) <= (0x015667E0u - DCAL_STATE_ADDR), "dcal_cp_state_t overlaps K60_COPY1_SAVE_VA");
 
 typedef u32  (*cp_ipc_chan_fn)(const void *req);
 typedef void (*cp_ipc_reply_fn)(const void *rep, u32 len, u32 chan);

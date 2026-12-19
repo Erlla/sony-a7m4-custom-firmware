@@ -592,3 +592,85 @@ def test_display_color_calibration_method18_and_619_fixes(tmp_path: Path):
         assert "nolan2628/ZVE10-Plugin" in (ROOT / doc_rel).read_text("utf-8"), doc_rel
 
 
+def test_k60_copy1_zero_sp_delta_fix_and_method19_usb_ssd(tmp_path: Path):
+    # 1. Verify CP zero-SP-delta k60_full_format_copy_1 fix (restores 4K FF 0x5002 N1WO binding)
+    hooks_s = (OG_DIR / "hs58k_pipeline_hooks.S").read_text("utf-8")
+    assert ".equ K60_COPY1_SAVE_VA, 0x015667e0" in hooks_s
+    assert "fmt_copy k60_full_format_copy_1" not in hooks_s
+    c1_start = hooks_s.index("k60_full_format_copy_1:")
+    c1_end = hooks_s.index(".size k60_full_format_copy_1", c1_start)
+    c1_body = hooks_s[c1_start:c1_end]
+    assert "push" not in c1_body and "pop" not in c1_body
+    assert "blx r12" in c1_body and "0x00ba5bff" in c1_body
+
+    dcal_cp_src = (ROOT / "native/display-color-calibration/dcal_cp.c").read_text("utf-8")
+    assert "0x015667E0u - DCAL_STATE_ADDR" in dcal_cp_src
+
+    og_manifest = json.loads((OG_DIR / "reference-layout.json").read_text("utf-8"))
+    c1_fix = og_manifest["cp"]["cp_ext_vfx_mlut_and_58k"]["k60_copy1_zero_sp_delta_fix"]
+    assert c1_fix["hook_va"] == "0x007d50fa"
+    assert c1_fix["save_slot_va"] == "0x015667e0"
+
+    # 2. Verify Method 19 (External USB-C SSD Recording) files, manifest, builders & UXC roundtrip
+    usb_dir = ROOT / "native" / "usb-ssd-recording"
+    layout = json.loads((usb_dir / "reference-layout.json").read_text("utf-8"))
+    assert layout["verification"]["on_camera_verified"] is True
+    assert layout["stage1c_ap_menu"]["zero_custom_osd_or_popup"] is True
+    assert layout["stage1c_ap_menu"]["uxc_strings"]["count"] == 27
+    assert layout["stage1c_ap_menu"]["setup_usb_group"]["preserved_stock_usb_power_supply"]["stock_opts_va"] == "0x03ff9070"
+
+    required_files = [
+        layout["protocol"]["header"],
+        layout["stage1a_daemon"]["source"],
+        layout["stage1a_daemon"]["builder"],
+        layout["stage1b_media_proxy"]["builder"],
+        layout["stage1b_media_proxy"]["libInfraMediaCommon"]["source"],
+        layout["stage1b_media_proxy"]["libInfraMediaDetect"]["source"],
+        *layout["stage1c_ap_menu"]["sources"],
+        layout["stage1c_ap_menu"]["builder"],
+        "native/usb-ssd-recording/README.md",
+        "methods/19-usb-ssd-recording/README.md",
+        "methods/19-usb-ssd-recording/README.en.md",
+    ]
+    for rel in required_files:
+        assert (ROOT / rel).exists(), f"Missing Method 19 file: {rel}"
+
+    for builder in ("build_usb_ssd_daemon.py", "build_usb_ssd_media.py", "build_usb_ssd_ap_uxc.py"):
+        py_compile.compile(str(usb_dir / builder), doraise=True)
+
+    # Round-trip test of Method 19 shared UXC extension (27 strings 0x0204E8A5..0x0204E8BF after 0x0204E8A4)
+    og_uxc_mod = _load_module("build_og_uxc_m19", OG_DIR / "build_og_uxc.py")
+    usb_ap_mod = _load_module("build_usb_ssd_ap_uxc", usb_dir / "build_usb_ssd_ap_uxc.py")
+    base_common = _make_synthetic_common_uxc(count=10, first_rid=0x0204E886)
+    _, after_og = og_uxc_mod.extend_shared_uxc(base_common, "string_simplifiedchinese.uxc")
+    after_usb_sc = usb_ap_mod.extend_usb_uxc_bank(after_og, "string_simplifiedchinese.uxc")
+    parsed_sc = usb_ap_mod.parse_uxc(after_usb_sc)
+    assert parsed_sc[0x0204E8A4] == "清除已保存的屏幕校色并恢复原厂色彩。"
+    assert parsed_sc[0x0204E8A5] == "USB硬盘外录"
+    assert parsed_sc[0x0204E8AC] == "USB硬盘名称"
+    assert parsed_sc[0x0204E8B3] == "USB硬盘接管插槽"
+    assert parsed_sc[0x0204E8B9] == "USB连接速率"
+    assert parsed_sc[0x0204E8BB] == "${v1}"
+    assert parsed_sc[0x0204E8BD] == "10 Gbps"
+    assert parsed_sc[0x0204E8BF] == "480 Mbps"
+
+    _, after_og_en = og_uxc_mod.extend_shared_uxc(base_common, "string_english.uxc")
+    after_usb_en = usb_ap_mod.extend_usb_uxc_bank(after_og_en, "string_english.uxc")
+    parsed_en = usb_ap_mod.parse_uxc(after_usb_en)
+    assert parsed_en[0x0204E8A5] == "USB SSD Recording"
+    assert parsed_en[0x0204E8B3] == "USB SSD Target Slot"
+    assert parsed_en[0x0204E8AC] == "USB SSD Name"
+    assert parsed_en[0x0204E8B9] == "USB Link Speed"
+
+    in_uxc = tmp_path / "uxc_in"
+    out_uxc = tmp_path / "uxc_out"
+    in_uxc.mkdir()
+    (in_uxc / "string_english.uxc").write_bytes(after_og_en)
+    (in_uxc / "string_simplifiedchinese.uxc").write_bytes(after_og)
+    rep_path = tmp_path / "usb_uxc_report.json"
+    assert usb_ap_mod.main(["--input-uxc-dir", str(in_uxc), "--output-uxc-dir", str(out_uxc), "--report", str(rep_path)]) == 0
+    rep = json.loads(rep_path.read_text("utf-8"))
+    assert rep["shared_uxc_count"] == 2
+
+
+
