@@ -107,32 +107,58 @@ If a problem occurs, actively investigate using this session's logs, the source 
 
 Download firmware packages (`BODYDATA.DAT`), the Windows M4 Camera Tool, and the Fastboot toolkit from [Releases](https://github.com/Erlla/sony-a7m4-custom-firmware/releases). None of the host tools validate the firmware package on your SD card—always verify file hashes and prerequisites before updating.
 
-## 2. Modification methods
+<a id="2-modification-methods"></a>
 
-The Fastboot route requires a **Multi-port flashing cable and an RP2040-Zero boot bridge**; a normal USB cable is insufficient. Complete [wiring](docs/wiring.en.md), [setup](docs/setup.en.md) and your camera's backup before using a method below. Feature source and installation routes are documented separately; consult each method's integration notes when combining features.
+## 2. New features
 
-| Method | Function | Guide |
+> [!NOTE]
+> All **20 custom firmware features and system extensions** for Sony ILCE-7M4 (A7 IV), grouped by workflow. Source code and installation paths are documented per feature; see individual integration notes when combining them.
+> The Fastboot maintenance/recovery route requires a **Multi-port flashing cable and an RP2040-Zero boot bridge** (a regular USB cable cannot substitute). Complete [wiring](docs/wiring.en.md), [setup](docs/setup.en.md), and a full backup first.
+
+### 🎬 Video & Recording
+
+| Feature | Highlights | Guide |
 |---|---|---|
-| SD update recovery | Trigger the camera's SD recovery updater from Fastboot while preserving same-body settings. | [Instructions](methods/00-sd-recovery/README.en.md) |
-| Custom update signing | Replace the update key and modify key verification for self-signed packages, plus a standalone `BODYDATA.DAT` embedded-updater patch and 12-point deep-verify tool. | [Instructions](methods/01-custom-signing/README.en.md) |
-| Firmware version display | Set the firmware version reported by the camera. | [Instructions](methods/02-firmware-version/README.en.md) |
-| FL2 / FL3 port | Port FX2 FL2/FL3 Creative Looks and colour configuration, and embed two alternative parameter sets in RAW files for direct selection in Edit. | [Instructions](methods/03-fl2-fl3/README.en.md) |
-| Third-party batteries | Show battery percentage and suppress the caution while retaining charging and temperature protection. Updates still require a Sony battery. | [Instructions](methods/04-third-party-battery/README.en.md) |
-| Lens AF capability filtering | Retain lens-reported capabilities and speed profiles; no focus-speed improvement is promised. | [Instructions](methods/05-third-party-lens-af/README.en.md) |
-| Custom sounds | Import WAVs from SD for mechanical/electronic shutters; focus and shutter sounds preempt each other with separate clips/volumes, custom buttons and Fn-menu (Shutter/Silent) support, plus `6.17` focus-reservation deadlock fix and hardware-safe async burst retrigger. May take a few seconds to activate after power-on. | [Instructions](methods/06-custom-sounds/README.en.md) |
-| Custom aspect ratios | Add 17:6, 65:24, 5:4, 7:6, 21:9 and 2.35:1 with matching menu icons and JPEG / HEIF cropping; preserve RAW area and photo proportions in normal automatic review. | [Instructions](methods/07-custom-aspect-ratios/README.en.md) |
-| Custom LUTs (Custom Creative Look) | Import converted JSON LUTs individually from SD; 16 replaceable slots placed directly after Creative Look with touch selection, 8 adjustments + strength, 34-language renaming, Fn-menu integration, auto gray-out & Sony inhibit-reason popup under PP/Log (`MR → PP` oversaturation fixed), and ~1 s first load. | [Instructions](methods/08-custom-lut/README.en.md) |
-| Shell / SSH | Activation and integration of network Telnet, USB shell, SSH / SFTP (including the 8-file bounded RAM-log upgrade) and Multi UART root terminals. | [Instructions](methods/09-shell-access/README.en.md) |
-| White-balance tuning | Set Ambience to −1, retain Standard at 0, and set White priority to 97 using the existing AWB settings. | [Instructions](methods/10-awb-priority/README.en.md) |
-| OpenGate (3:2 full-sensor video) | Native Movie File Format entries for 4K (3840×2560, 24/25p), 5.7K (5760×3840, 24/25p), and **3.5K (3456×2304, 24–60p H.264/H.265 full bitrates)** 3:2 OpenGate; four-core pure firmware-branch, unified DDX, `DmmCfg` Pool `0xaa` 8-buffer 5.7K+S-Log3 fix, PAL `MR3 <-> AUTO` CP HD-park fix, Photo Direct Rec stop color fix, cold-boot 3:2 stretch & post-sleep fixes, independent S4K FPS slots, `MR1/2/3`, and 5.7K playback guard. | [Instructions](methods/11-open-gate/README.en.md) |
-| Uncropped Full-Frame 4K 60P / 50P | Unified STBY/REC full-frame `0x5002` (3504×2336) and dual-core `SRC1` scaling adding `XAVC S` (5 H.264 profiles incl. `140M/50M`) and `XAVC HS` (5 H.265 profiles) 4K 60P/50P with proportional `3824×2152` zero-shift preview, native CP `SRC2` 720p/1080p proxy, `< 1/25s` slow-shutter CP guard & DMM fix, DDX, and retired-slot reclamation. | [Instructions](methods/12-uncropped-4k60-ff/README.en.md) |
-| Suppress common modal popups | In-place `appFw.so` patches skipping the "Running on NTSC / PAL." boot dialogs (2 sites) and the XAVC HS 4:2:2 10bit playback environment caution `0x45c` (**31 sites**, incl. all Recording Setting option rows), selectable individually or together. | [Instructions](methods/13-suppress-ntsc-pal-popup/README.en.md) |
-| Bypass movie card speed checks | Single 4-byte `libmpr.so` patch (`RateCheck::GetMediaTransferRateInh`) bypassing SD/CFexpress speed-class limits across all stock, custom, and S&Q movie formats while preserving empty-slot, write-protect, full, and unformatted safety checks. | [Instructions](methods/14-bypass-media-speed-check/README.en.md) |
-| 3.5K oversampled full-frame 1080P | Reuses true full-frame `0x5002` (3504×1972 → 1920×1080, with unified DDX bad-pixel correction) oversampling to add `XAVC S 3.5K HD` (H.264) and `XAVC HS 3.5K HD` (H.265 10-bit 4:2:2 `comb=8`) at 24–60P with Photo-mode pre-selection, proxy recording, native playback, and a custom `XAVC HS HD` album badge. | [Instructions](methods/15-oversampled-35k-1080p/README.en.md) |
-| Native 17³ 3D-LUT (Log Shooting & User LUTs) | Enables native 17×17×17 hardware VFX MLUT (ported from `xcsilent/a7iv-video-extensions`): direct `17³/33³ .cube` import (16 persistent slots), Log Shooting (Flexible ISO / S-Log3 Base ISO 800) + `Display LUT` monitor split, `PPLUT1–4` baked output, Color/Tone menu reorg, `Select LUT` Fn/Custom Key binding, and `6.10` restore fixes. | [Instructions](methods/16-native-3d-lut/README.en.md) |
-| 5.8K oversampled PAL 50p video | Enables sensor `0x0882` (`5760×3240`) SplitEE dual-EE pipeline (ported from `xcsilent/a7iv-video-extensions`) adding PAL 50p `XAVC HS 5.8K->4K` (H.265 4K) and `XAVC S-I 5.8K->HD` (All-Intra 1080p) with dedicated NTSC switch-to-PAL prompt, 1:1 SplitEE DDX, Photo pre-selection, proxy recording, and native playback. | [Instructions](methods/17-oversampled-58k-pal50p/README.en.md) |
-| In-camera LCD color calibration | Hooks CP VPH P1 post-blend hardware color blocks (RGB gain + column-major 3×3 `MTX2` + 49-pt 3-ch Gamma) for LCD-only calibration with untouched factory EVF and zero NV writes; adds a 60 fps zero-flicker playback-photo workbench under Setup Menu (`MID 0x42c`, UI inspired by `nolan2628/ZVE10-Plugin`), event-driven boot/STR reapply, and SD colorimeter profile import. | [Instructions](methods/18-display-color-calibration/README.en.md) |
-| External USB-C SSD recording | Enables 10 Gbps USB-C Host mode via `usb_ssd_daemon` and a symmetric dual-slot AIO/`O_DIRECT` media proxy (`libInfraMediaCommon.so` + `libInfraMediaDetect.so`) emulating Slot 1 (CFexpress VPG200) or Slot 2 (SDXC V90) for direct photo and movie recording; adds 4 pure-native inline rows under `Setup → USB` (toggle + global interlock, target slot, live SSD model name & link speed), single-port PC MSC fix, menu stay-open, and Warm Suspend/Resume hooks. | [Instructions](methods/19-usb-ssd-recording/README.en.md) |
+| **OpenGate (3:2 Full-Sensor Video)** | Native menu entries for **4K (`3840×2560` 24/25p)**, **5.7K (`5760×3840` 24/25p)**, and **3.5K (`3456×2304` 24–60p H.264/H.265 full bitrates)**; four-core pure firmware-branch, unified DDX, `MR1–3` persistence, and 5.7K playback guard. | [Guide](methods/11-open-gate/README.en.md) |
+| **Uncropped Full-Frame 4K 60P / 50P** | Unified STBY/REC `0x5002` (`3504×2336`) full-frame readout across 10 `XAVC S` / `XAVC HS` bitrate profiles; zero REC-start framing shift, native 720p/1080p real proxy, slow-shutter guard, and DDX. | [Guide](methods/12-uncropped-4k60-ff/README.en.md) |
+| **5.8K Oversampled PAL 50p Video** | Enables `0x0882` (`5760×3240`) SplitEE dual-EE pipeline (ported from `xcsilent/a7iv-video-extensions`), adding PAL 50p `XAVC HS 5.8K→4K` and `XAVC S-I 5.8K→HD` (All-Intra) with proxy and native playback. | [Guide](methods/17-oversampled-58k-pal50p/README.en.md) |
+| **3.5K Oversampled Full-Frame 1080p** | Reuses true `0x5002` (`3504×1972 → 1920×1080`) oversampling to add `XAVC S / HS 3.5K HD` (24–60p, 10-bit 4:2:2) with Photo pre-selection, proxy recording, native playback, and a custom `XAVC HS HD` album badge. | [Guide](methods/15-oversampled-35k-1080p/README.en.md) |
+| **External USB-C SSD Recording** | Enables **10 Gbps USB-C Host mode** with a symmetric dual-slot AIO/`O_DIRECT` media proxy emulating Slot 1 (CFexpress VPG200) or Slot 2 (SDXC V90) for direct photo and movie recording; 4 pure-native inline rows under `Setup → USB` show live model & link speed, with single-port PC MSC fix, menu stay-open, and Warm Suspend/Resume hooks. | [Guide](methods/19-usb-ssd-recording/README.en.md) |
+| **Bypass Movie Card Speed Checks** | Single 4-byte patch lifting SD/CFexpress speed-class blocks across all stock, custom, and S&Q formats while retaining empty-slot, write-protect, full, and unformatted safety checks. | [Guide](methods/14-bypass-media-speed-check/README.en.md) |
+
+### 🎨 Color, LUTs & Display
+
+| Feature | Highlights | Guide |
+|---|---|---|
+| **Custom Creative Look (Custom LUTs)** | Import 16 replaceable JSON LUT slots from SD directly after Creative Look; supports touch bar, 8 adjustments + strength, Fn menu & Still 4-dial support, auto gray-out with stock inhibit prompt under PP/Log, and ~1 s first load. | [Guide](methods/08-custom-lut/README.en.md) |
+| **Native 17³ 3D-LUT (Log Shooting)** | Activates native hardware VFX MLUT (ported from `xcsilent/a7iv-video-extensions`): `17³/33³ .cube` import (16 persistent slots), Log Shooting (Flexible ISO / S-Log3 Base ISO 800) + `Display LUT` monitor split, and `PPLUT1–4` baked output. | [Guide](methods/16-native-3d-lut/README.en.md) |
+| **FL2 / FL3 Creative Look Port** | Ports FX2 FL2/FL3 Creative Looks and color profiles, embedding two alternative parameter sets in RAW files for direct selection in Sony Edit. | [Guide](methods/03-fl2-fl3/README.en.md) |
+| **White-Balance Priority Tuning** | Retunes existing AWB priority settings to Ambience `−1`, Standard `0`, and White priority `97`. | [Guide](methods/10-awb-priority/README.en.md) |
+| **In-Camera LCD Color Calibration** | Hooks CP VPH P1 hardware color blocks (RGB gain + column-major 3×3 `MTX2` + 49-pt Gamma) for LCD-only calibration with untouched factory EVF and zero NV writes; adds a 60 fps playback-photo workbench (UI inspired by `nolan2628/ZVE10-Plugin`) and SD colorimeter import. | [Guide](methods/18-display-color-calibration/README.en.md) |
+
+### 📸 Stills, Audio & Menu UI
+
+| Feature | Highlights | Guide |
+|---|---|---|
+| **Custom Aspect Ratios** | Adds `17:6`, `65:24`, `5:4`, `7:6`, `21:9`, and `2.35:1` with matching icons; crops JPEG/HEIF while preserving full RAW area and aspect-matched automatic review. | [Guide](methods/07-custom-aspect-ratios/README.en.md) |
+| **Custom Shutter & Focus Sounds** | Import WAVs from SD for mechanical/electronic shutters; separate clips/volumes with last-trigger preemption, custom buttons, Fn menu, and hardware-safe async burst retrigger. | [Guide](methods/06-custom-sounds/README.en.md) |
+| **Suppress Common Modal Popups** | In-place patches skipping the NTSC/PAL boot dialog (2 sites) and the XAVC HS 10-bit playback caution (31 sites), toggleable individually or together. | [Guide](methods/13-suppress-ntsc-pal-popup/README.en.md) |
+
+### 🔋 Hardware & Accessories
+
+| Feature | Highlights | Guide |
+|---|---|---|
+| **Third-Party Battery Support** | Displays battery percentage and suppresses the third-party caution while retaining charging and temperature protection (updates still require a Sony battery). | [Guide](methods/04-third-party-battery/README.en.md) |
+| **Lens AF Capability Filtering** | Retains lens-reported compatibility flags and speed profiles (no focus-speed improvement is promised). | [Guide](methods/05-third-party-lens-af/README.en.md) |
+
+### 🛠️ Signing, Shell & Maintenance
+
+| Feature | Highlights | Guide |
+|---|---|---|
+| **SD Update Recovery** | Triggers the camera's internal SD recovery updater from Fastboot while preserving same-body settings. | [Guide](methods/00-sd-recovery/README.en.md) |
+| **Custom Update Signing** | Replaces the update public key and key verifier for self-signed packages, plus a standalone `BODYDATA.DAT` embedded-updater patcher and 12-point deep verifier. | [Guide](methods/01-custom-signing/README.en.md) |
+| **Firmware Version Display** | Sets the firmware version string reported by the camera. | [Guide](methods/02-firmware-version/README.en.md) |
+| **Shell / SSH Access** | Enables network Telnet, USB shell, SSH / SFTP (8-file bounded RAM-log service), and Multi UART root terminals. | [Guide](methods/09-shell-access/README.en.md) |
 
 ### Documentation navigation
 
