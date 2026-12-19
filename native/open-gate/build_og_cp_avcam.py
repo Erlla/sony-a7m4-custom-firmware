@@ -440,6 +440,8 @@ def build_cp(
     include_gamma_endpoints: bool = True,
     include_cp_ext: bool = True,
     include_shutter_burst: bool = True,
+    include_autoreview_cl: bool = True,
+    include_wfm2: bool = True,
 ) -> dict:
     raw = input_cp.read_bytes()
     assert not any(raw[CP_RX_LO - CP_BASE:CP_RX_HI - CP_BASE]), "CP RX cave 0x10a000..0x10d000 not zero"
@@ -749,7 +751,15 @@ def build_cp(
                 "dcal_cmd4000_main_bridge", "dcal_cmd4000_pre_bridge",
                 "dcal_vph_rgb_gain_bridge", "dcal_vph_mtx2_bridge", "dcal_vph_gamma_bridge",
             ]
+            if include_autoreview_cl:
+                ext_roots.extend(["arcl_prereview_tone_bridge", "arcl_prereview_grid_bridge"])
+            if include_wfm2:
+                ext_roots.extend([
+                    "wfm2_cp_opd_publish_bridge", "wfm2_cp_vsync_arm_bridge",
+                    "wfm2_cp_vdf_div_bridge", "wfm2_cp_notify_bridge", "wfm2_cp_orient_rx_bridge",
+                ])
             dcal_dir = HERE.parent / "display-color-calibration"
+            wfm2_dir = HERE.parent / "exposure-waveform-v2"
             ext_res_ld = work / "cp_ext_res.ld"
             ext_res_ld.write_text(
                 f"og_gate_outwh_sym         = {(syms['og_gate_outwh'] | 1):#x};\n"
@@ -770,18 +780,26 @@ def build_cp(
                 encoding="ascii",
             )
             ext_res_elf_path = work / "cp_ext_res.elf"
+            ext_sources = [
+                str(HERE / "vfx_mlut.c"), str(HERE / "vfx_mlut_hooks.S"),
+                str(HERE / "hs58k_catalog.c"), str(HERE / "hs58k_hooks.S"),
+                str(HERE / "hs58k_splitee.c"), str(HERE / "hs58k_pipeline.c"), str(HERE / "hs58k_pipeline_hooks.S"),
+                str(dcal_dir / "dcal_cp.c"), str(dcal_dir / "dcal_cp_hooks.S"),
+            ]
+            if include_autoreview_cl:
+                ext_sources.extend([str(HERE / "autoreview_cl.c"), str(HERE / "autoreview_cl_hooks.S")])
+            if include_wfm2:
+                ext_sources.extend([str(wfm2_dir / "wfm2_cp.c"), str(wfm2_dir / "wfm2_cp_hooks.S")])
             run_cmd([
                 zig, "cc", "-target", "thumb-freestanding-eabi", "-mcpu=cortex_a9-neon-vfp3",
                 "-mfloat-abi=soft", "-Oz", "-g", "-ffreestanding", "-fno-builtin", "-fno-stack-protector",
                 "-fno-unwind-tables", "-fno-asynchronous-unwind-tables", "-fno-jump-tables",
                 "-ffunction-sections", "-fdata-sections", "-Wall", "-Wextra", "-Werror",
-                "-I", str(HERE), "-I", str(dcal_dir), "-nostdlib", "-Wl,--gc-sections", "-Wl,--build-id=none",
+                "-I", str(HERE), "-I", str(dcal_dir), "-I", str(wfm2_dir), "-nostdlib",
+                "-Wl,--gc-sections", "-Wl,--build-id=none",
                 *(f"-Wl,-u,{s}" for s in ext_roots),
                 "-Wl,-T," + str(ext_res_ld),
-                str(HERE / "vfx_mlut.c"), str(HERE / "vfx_mlut_hooks.S"),
-                str(HERE / "hs58k_catalog.c"), str(HERE / "hs58k_hooks.S"),
-                str(HERE / "hs58k_splitee.c"), str(HERE / "hs58k_pipeline.c"), str(HERE / "hs58k_pipeline_hooks.S"),
-                str(dcal_dir / "dcal_cp.c"), str(dcal_dir / "dcal_cp_hooks.S"),
+                *ext_sources,
                 "-o", str(ext_res_elf_path),
             ])
             er_elf = ELFFile(io.BytesIO(ext_res_elf_path.read_bytes()))
@@ -1100,6 +1118,22 @@ def build_cp(
         ):
             put_ext(va, old_hex, thumb_branch(va, er_syms[sym_name], link=True))
 
+        # Auto Review (PreReview) Custom Creative Look fix (v6.39, zero CRC impact on 0x00118000..0x0011e000)
+        if include_autoreview_cl:
+            put_ext(0x0079D918, "f0b503af", thumb_branch(0x0079D918, er_syms["arcl_prereview_tone_bridge"], link=False))
+            put_ext(0x0022325C, "82f1b099", thumb_branch(0x0022325C, er_syms["arcl_prereview_grid_bridge"], link=False))
+
+        # Real-Time Exposure Waveform V2 CP hooks (ported from Hearts-Ace/sony-a7r5-custom-firmware)
+        if include_wfm2:
+            for sym_name, va, is_bl, old_hex in (
+                ("wfm2_cp_opd_publish_bridge", 0x002B402A, True,  "88f850a6"),
+                ("wfm2_cp_vsync_arm_bridge",   0x00AA8A96, False, "45ea0104"),
+                ("wfm2_cp_vdf_div_bridge",     0x0062BCA2, True,  "99f8cd01"),
+                ("wfm2_cp_notify_bridge",      0x001A8CE6, False, "0bf10a01"),
+                ("wfm2_cp_orient_rx_bridge",   0x00425EFA, False, "25f07040"),
+            ):
+                put_ext(va, old_hex, thumb_branch(va, er_syms[sym_name], link=is_bl))
+
         for va in (0x00BF27FC, 0x00BF28B0):
             put_ext(va, "45916c00", struct.pack("<I", er_syms["k60_stream_query"] | 1))
 
@@ -1174,6 +1208,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-gamma-endpoints", action="store_true", help="Omit variable LUT Gamma endpoint in-place replacement on cpapp-b.bin")
     parser.add_argument("--no-cp-ext", action="store_true", help="Omit Native 17^3 VFX MLUT 3D-LUT & 5.8K PAL 50p CP extension on cpapp-b.bin")
     parser.add_argument("--no-shutter-burst", action="store_true", help="Omit hardware-safe async burst shutter sound retrigger on cpapp-b.bin")
+    parser.add_argument("--no-autoreview-cl", action="store_true", help="Omit Auto Review (PreReview) Custom Creative Look fix on cpapp-b.bin")
+    parser.add_argument("--no-wfm2", action="store_true", help="Omit Real-Time Exposure Waveform V2 CP collector hooks on cpapp-b.bin")
     args = parser.parse_args(argv)
 
     summary = {}
@@ -1189,6 +1225,8 @@ def main(argv: list[str] | None = None) -> int:
             include_gamma_endpoints=not args.no_gamma_endpoints,
             include_cp_ext=not args.no_cp_ext,
             include_shutter_burst=not args.no_shutter_burst,
+            include_autoreview_cl=not args.no_autoreview_cl,
+            include_wfm2=not args.no_wfm2,
         )
     if not summary:
         parser.error("Provide at least one of --input-dmm, --input-av, or --input-cp")

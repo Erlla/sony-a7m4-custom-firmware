@@ -80,3 +80,15 @@ On earlier builds, selecting a Custom Creative Look while a Picture Profile was 
 Earlier builds hardcoded factory Gamma curve endpoints (`122844` for live, `130944` / `130945` for photo), rejecting migrated native parameter JSONs whose valid curve ends at another 18-bit value (e.g., `130944` on live or `131071` on photo) with AP `p4_json_compile` returning `-11 (P4J_NATIVE)`.
 
 - **Fix**: See [variable Gamma endpoints source & guide](../../native/custom-lut/gamma-endpoints/README.md) ([layout manifest](../../native/custom-lut/gamma-endpoints/reference-layout.json)). Fixed-endpoint checks are removed on both AP (`lut_gamma_endpoints.c`, replacing `0x0903bab8` `live_valid` and `0x0903d158` `gamma_valid`) and CP (`cp_gamma_endpoints.c` + `cp_gamma.ld`, in-place replacement of `0x00126070` / `0x001262a8` / `0x00126710` with CRC `0x00ba5a14` recomputed), allowing any nonzero 18-bit endpoint (`1..262143`) while keeping strict validation of `Y[0] == 0`, monotonicity, 128 intervals, `0x220 == Y[128]`, non-endpoint template bytes, and CP `10%..100%` strength blend bounds. Verified offline across dual-ASLR AP emulation and full-range CP emulation.
+
+## Auto Review Custom Creative Look Fallback-to-ST Fix
+
+When shooting stills with Custom Creative Look ON and Auto Review enabled on earlier builds (`≤ 6.38`), the saved photo carried the Custom Creative Look color while the immediate Auto Review preview fell back to stock **ST (Standard)** color.
+
+- **Root cause (`cpapp-b.bin`)**: Mechanical-shutter Auto Review runs through the PreReview pipeline (`0x0041fe30..0x00420238`), which missed two Custom Creative Look hooks:
+  1. The PreReview Tone/Gamma builder at `0x0079d918` did not call `p3_photo_tone_defaults` (`0x00119805`).
+  2. The 3D-LUT grid bind site at `0x0022325c` calls `p3_grid_bind_frame` (`0x0011c4cd`), which only admitted main still frames (`q[12] == 6, meta[11] == 3`) and rejected PreReview frames (`q[12] == 0x0b, meta[11] == 1`).
+- **Fix**: Implemented in [`native/open-gate/autoreview_cl.c`](../../native/open-gate/autoreview_cl.c) and [`autoreview_cl_hooks.S`](../../native/open-gate/autoreview_cl_hooks.S) (built into the CP Extension by [`build_og_cp_avcam.py`](../../native/open-gate/build_og_cp_avcam.py)):
+  - Hooks `0x0079d918` to invoke `p3_photo_tone_defaults` on PreReview Tone/Gamma builds;
+  - Hooks `0x0022325c` to pass stack-copied `q_copy[12] = 6, meta_copy[11] = 3` into `0x0011c4cd`, write `ready[1] = enable`, and resume `0x002233a9` with the exact stock register contract (non-PreReview frames chain unchanged to `0x00ba55c1`);
+  - Zero bytes touched inside `0x00118000..0x0011e000` (zero CRC impact). Verified via CP Unicorn emulation and on-camera testing on ILCE-7M4 (`6.39`).

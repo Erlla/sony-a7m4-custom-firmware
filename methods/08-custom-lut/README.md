@@ -92,3 +92,15 @@
 早期固件将照片与取景 Gamma 曲线末点固定为原厂常量（取景 `122844`，照片 `130944` / `130945`），导致部分原生参数迁移 JSON（例如 `live.gamma` 末点为 `130944` 或 R5 照片末点为 `131071`）在导入时触发 AP `p4_json_compile` 返回 `-11 (P4J_NATIVE)`（快扫模式下表现异常）。
 
 - **修复实现**：详见 [Gamma 可变末点说明与独立源码](../../native/custom-lut/gamma-endpoints/README.md)（[布局清单](../../native/custom-lut/gamma-endpoints/reference-layout.json)）。在 AP（`lut_gamma_endpoints.c`，跳转替换 `0x0903bab8` `live_valid` 与 `0x0903d158` `gamma_valid`）和 CP（`cp_gamma_endpoints.c` + `cp_gamma.ld`，原地替换 `0x00126070` / `0x001262a8` / `0x00126710` 并重算 CRC `0x00ba5a14`）同步移除固定末点值检查，允许任意非零 18 位末点（`1..262143`），仍严格校验起点为 `0`、单调非递减、128 采样分段、`0x220` 控制字等于 `Y[128]`、非末点控制模板字节及 CP 10%–100% 强度混合可达范围。该修改已完成 AP 双 ASLR 与 CP 全路径离线仿真验证。
+
+## 自动检视（Auto Review）自定义创意外观回退 ST 色彩修复
+
+开启「自定义创意外观」并打开「自动检视」进行拍照时，此前版本（`≤ 6.38`）成片文件色彩正常，但拍摄后即刻弹出的自动检视预览画面会回退显示为原厂 **ST（标准）** 色彩。
+
+- **根因定位（`cpapp-b.bin`）**：机械快门拍摄后的自动检视走 PreReview 管线（`0x0041fe30..0x00420238`），遗漏了两处自定义创意外观接入：
+  1. PreReview Tone/Gamma 构建入口 `0x0079d918` 未调用 `p3_photo_tone_defaults`（`0x00119805`）；
+  2. 3D-LUT 网格绑定入口 `0x0022325c` 调用 `p3_grid_bind_frame`（`0x0011c4cd`）时仅放行主拍照帧（`q[12]==6, meta[11]==3`），而 PreReview 帧携带 `q[12]==0x0b, meta[11]==1`，被直接拒接回退到默认 ST。
+- **修复实现**：[`native/open-gate/autoreview_cl.c`](../../native/open-gate/autoreview_cl.c) 与 [`autoreview_cl_hooks.S`](../../native/open-gate/autoreview_cl_hooks.S)（由 [`build_og_cp_avcam.py`](../../native/open-gate/build_og_cp_avcam.py) 编入 CP Extension）：
+  - 在 `0x0079d918` 注入 PreReview Tone/Gamma 钩子；
+  - 在 `0x0022325c` 针对 PreReview 帧在栈上构造副本（`q_copy[12]=6, meta_copy[11]=3`）送入 `0x0011c4cd`，同步写入 `ready[1] = enable` 并严格按原厂寄存器契约跳回 `0x002233a9`（非 PreReview 帧保持原样链回 `0x00ba55c1`）；
+  - 对既有自定义外观区域 `0x00118000..0x0011e000` 保持零字节修改，不影响既有 CRC。已在 CP Unicorn 离线仿真与 ILCE-7M4 `6.39` 实机验收通过。

@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "feature": "usb-c-external-ssd-recording-stage1",
-  "target": "Sony ILCE-7M4 (A7 IV) 6.02-derived unified layout (aligned to main 6.38)",
+  "target": "Sony ILCE-7M4 (A7 IV) 6.02-derived unified layout (aligned to main 6.39)",
   "protocol": {
     "header": "native/usb-ssd-recording/usb_ssd_proto.h",
     "config_path": "/setting/usb_ssd.bin",
@@ -63,7 +63,9 @@
   "stage1c_ap_menu": {
     "sources": [
       "native/usb-ssd-recording/usb_ssd_ap.c",
-      "native/usb-ssd-recording/usb_ssd_hooks.S"
+      "native/usb-ssd-recording/usb_ssd_hooks.S",
+      "native/exposure-waveform-v2/wfm2_ap.c",
+      "native/exposure-waveform-v2/wfm2_ap_hooks.S"
     ],
     "builder": "native/usb-ssd-recording/build_usb_ssd_ap_uxc.py",
     "phdr_slots": "PH[28] RX @ 0x09400000 (off 0x05fc0000), PH[29] RW @ 0x09420000 (off 0x05fe0000)",
@@ -99,10 +101,15 @@
       "0x059cdac0": "usb_power_off_cancel_run_hook"
     },
     "uxc_strings": {
-      "range": "0x0204e8a5..0x0204e8bf",
-      "count": 27,
+      "range": "0x0204e8a5..0x0204e8c7",
+      "count": 35,
+      "usb_ssd_range": "0x0204e8a5..0x0204e8bf",
+      "usb_ssd_count": 27,
+      "waveform_level_range": "0x0204e8c0..0x0204e8c7",
+      "waveform_level_count": 8,
       "banks": 34
-    }
+    },
+    "cohosted_method20_manifest": "native/exposure-waveform-v2/reference-layout.json"
   },
   "verification": {
     "offline_emulation": "Stage 1A mock-root state machine, Stage 1B Unicorn ARM64 mount/open/AIO/VPG/V90/detect takeover, and Stage 1C Unicorn ARM64 menu/interlock/0x449/0x1c07fd0/Warm-STR regressions verified.",

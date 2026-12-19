@@ -1,7 +1,7 @@
 {
   "schema": 3,
   "feature": "open-gate-and-35k-pure-firmware-branch",
-  "target": "Sony ILCE-7M4 (A7 IV) 6.02-derived unified layout (aligned to main 6.01 lean / no-SSH release: OpenGate + 3.5K/5.8K + Native 17^3 VFX MLUT 3D-LUT + In-Camera LCD Color Calibration + 3.5K OG Photo-mode playback fix + Still-Photo 4-dial Custom Creative Look)",
+  "target": "Sony ILCE-7M4 (A7 IV) 6.02-derived unified layout (aligned to main 6.39: OpenGate + 3.5K/5.8K + Native 17^3 VFX MLUT 3D-LUT + In-Camera LCD Color Calibration + 3.5K OG Photo-mode playback fix + Still-Photo 4-dial Custom Creative Look + Auto Review Custom Creative Look fix + Exposure Waveform V2 & Histogram Level Overlay)",
   "pure_firmware_branch": true,
   "runtime_injection_eliminated": true,
   "ap": {
@@ -434,12 +434,36 @@
         "native/open-gate/hs58k_pipeline.c",
         "native/open-gate/hs58k_pipeline_hooks.S",
         "native/display-color-calibration/dcal_cp.c",
-        "native/display-color-calibration/dcal_cp_hooks.S"
+        "native/display-color-calibration/dcal_cp_hooks.S",
+        "native/open-gate/autoreview_cl.c",
+        "native/open-gate/autoreview_cl_hooks.S",
+        "native/exposure-waveform-v2/wfm2_protocol.h",
+        "native/exposure-waveform-v2/wfm2_cp.c",
+        "native/exposure-waveform-v2/wfm2_cp_hooks.S"
       ],
       "dcal_vph_hooks": {
         "0x00ac25e2": "dcal_vph_rgb_gain_bridge",
         "0x004c06ec": "dcal_vph_mtx2_bridge",
         "0x004c06fc": "dcal_vph_gamma_bridge"
+      },
+      "autoreview_custom_cl_fix": {
+        "sources": [
+          "native/open-gate/autoreview_cl.c",
+          "native/open-gate/autoreview_cl_hooks.S"
+        ],
+        "zero_crc_impact_range": "0x00118000..0x0011e000",
+        "hooks": {
+          "0x0079d918": {"bridge": "arcl_prereview_tone_bridge", "purpose": "Invoke p3_photo_tone_defaults (0x00119805) in PreReview Tone/Gamma builder"},
+          "0x0022325c": {"bridge": "arcl_prereview_grid_bridge", "chained_target": "0x00ba55c1", "purpose": "Adapt PreReview (q[12]==0x0b, meta[11]==1) via stack copy q_copy[12]=6, meta_copy[11]=3 into p3_grid_bind_frame (0x0011c4cd) and set ready[1]=enable"}
+        }
+      },
+      "waveform_v2_cp_hooks": {
+        "manifest": "native/exposure-waveform-v2/reference-layout.json",
+        "0x002b402a": "wfm2_cp_opd_publish_bridge",
+        "0x00aa8a96": "wfm2_cp_vsync_arm_bridge",
+        "0x0062bca2": "wfm2_cp_vdf_div_bridge",
+        "0x001a8ce6": "wfm2_cp_notify_bridge",
+        "0x00425efa": "wfm2_cp_orient_rx_bridge"
       },
       "k60_copy1_zero_sp_delta_fix": {
         "hook_va": "0x007d50fa",
@@ -467,7 +491,8 @@
       "drive_rec_5002_24p": "0x00117320",
       "lcdfill_shadow": "0x00117480",
       "drive_rec_ntsc": "0x00117600",
-      "drive_rec_pal": "0x00117760"
+      "drive_rec_pal": "0x00117760",
+      "wfm2_state": "0x001178c0..0x00117eb4"
     },
     "ddx_bad_pixel_correction": {
       "source": "native/open-gate/og_cp_ddx.c",

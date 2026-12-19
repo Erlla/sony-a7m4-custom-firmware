@@ -1,0 +1,112 @@
+{
+  "schema": 1,
+  "feature": "exposure-waveform-v2-and-histogram-level-overlay",
+  "target": "Sony ILCE-7M4 (A7 IV) 6.02-derived unified layout (aligned to main 6.39)",
+  "upstream_attribution": {
+    "project": "Hearts-Ace/sony-a7r5-custom-firmware",
+    "url": "https://github.com/Hearts-Ace/sony-a7r5-custom-firmware",
+    "ported_features": [
+      "Real-Time Exposure Waveform V2 (OPD 1200+ zone metering -> WFM3 Stars-and-Bars renderer)",
+      "Display Option Histogram Level Overlay switch (EVF & LCD DISP Histogram electronic level)"
+    ],
+    "excluded_upstream_features": [
+      "LensWB (0xe7 LWBC)"
+    ]
+  },
+  "protocol": {
+    "header": "native/exposure-waveform-v2/wfm2_protocol.h",
+    "notify_magic": "WFM3",
+    "notify_tail_offset": "0x10a",
+    "notify_payload_bytes": 748,
+    "orient_ipc_cmd": "0xe8",
+    "orient_ipc_magic": "WFMO",
+    "orient_ipc_bytes": 12,
+    "aspect_ratios": {
+      "0": "3:2 (native)",
+      "1": "16:9 (native)",
+      "2": "4:3 (native)",
+      "3": "1:1 (native)",
+      "4": "17:6 (custom, 0x0011d000)",
+      "5": "65:24 (custom, 0x0011d000)",
+      "6": "5:4 (custom, 0x0011d000)",
+      "7": "7:6 (custom, 0x0011d000)",
+      "8": "7:3 / 21:9 (custom, 0x0011d000)",
+      "9": "47:20 / 2.35:1 (custom, 0x0011d000)"
+    },
+    "open_gate_32_movie_aware": true
+  },
+  "cp": {
+    "sources": [
+      "native/exposure-waveform-v2/wfm2_cp.c",
+      "native/exposure-waveform-v2/wfm2_cp_hooks.S"
+    ],
+    "builder": "native/open-gate/build_og_cp_avcam.py",
+    "rw_state_range": "0x001178c0..0x00117eb4",
+    "verified_a7m4_constants": {
+      "OPD_SCALE_B2C_VA": "0x01a0c4c2",
+      "OPD_RUN_STATE_VA": "0x01451ac8",
+      "OPD_BLACK_FLOOR": 5,
+      "CP_ASPECT_CUSTOM_VA": "0x0011d000",
+      "OG_STATE_ADDR": "0x00117100"
+    },
+    "hooks": {
+      "0x002b402a": {"bridge": "wfm2_cp_opd_publish_bridge", "type": "BL", "purpose": "OPD smap publish (ctrl + 0x180)"},
+      "0x00aa8a96": {"bridge": "wfm2_cp_vsync_arm_bridge", "type": "B", "purpose": "VFXMIX0 VSYNC progressive arm"},
+      "0x0062bca2": {"bridge": "wfm2_cp_vdf_div_bridge", "type": "BL", "purpose": "VDF histogram divider clamp <= 2"},
+      "0x001a8ce6": {"bridge": "wfm2_cp_notify_bridge", "type": "B", "purpose": "LiveView histogram notify WFM3 tail pack + stale zeroing"},
+      "0x00425efa": {"bridge": "wfm2_cp_orient_rx_bridge", "type": "B", "purpose": "CP queue 0x90030001 orient 0xe8 WFMO RX"}
+    }
+  },
+  "ap": {
+    "sources": [
+      "native/exposure-waveform-v2/wfm2_ap.c",
+      "native/exposure-waveform-v2/wfm2_ap_hooks.S"
+    ],
+    "builder": "native/usb-ssd-recording/build_usb_ssd_ap_uxc.py",
+    "shared_phdr_slots": "PH[28] RX @ 0x09400000, PH[29] RW @ 0x09420000",
+    "playback_histogram_preserved": {
+      "geom_indices": [5, 6, 7, 8],
+      "behavior": "100% stock Y/R/G/B playback histogram untouched"
+    },
+    "display_option_menu": {
+      "group_id": "0x3a",
+      "waveform_toggle": {
+        "mid": "0x0443",
+        "apid": "0x081b",
+        "desc_va": "0x059147f8",
+        "native_val_va": "0x07ff19f8",
+        "validator_rela_va": "0x05618398",
+        "options_va": ["0x03feea70 (On=0)", "0x03feeaf0 (Off=1)"]
+      },
+      "histogram_level_toggle": {
+        "mid": "0x0446",
+        "apid": "0x081d",
+        "desc_va": "0x059489f8",
+        "native_val_va": "0x07ff1a38",
+        "validator_rela_va": "0x056183c8",
+        "swapped_with_dormant_mid": "0x0444 (Group 0x3a[12] <-> Group 0x3b[1])",
+        "swap_rela_vas": ["0x0510be40", "0x0510c018"],
+        "options_va": ["0x04037770 (On=1)", "0x040377f0 (Off=0, NVRAM default)"]
+      }
+    },
+    "branch_hooks": {
+      "0x035c1490": {"entry": "wfm2_ap_on_notify", "type": "BL", "purpose": "Intercept LiveView histogram notify WFM3 tail"},
+      "0x018856fc": {"entry": "wfm2_ap_setup_entry", "type": "B", "purpose": "view_histogram_data::setup V2 renderer + hot toggle"},
+      "0x018857d4": {"entry": "wfm2_ap_update_entry", "type": "B", "purpose": "view_histogram_data::update V2 renderer + orientation IPC"},
+      "0x0218538c": {"entry": "wfm2_evf_hist_disp_hook", "type": "B", "purpose": "A7M4 EVF DISP Histogram level visibility (5-col table, x1==30)"},
+      "0x02195fe4": {"entry": "wfm2_lcd_hist_disp_hook", "type": "B", "purpose": "A7M4 LCD DISP Histogram level visibility (8-col table, w1==5)"}
+    },
+    "uxc_strings": {
+      "range": "0x0204e8c0..0x0204e8c7",
+      "count": 8,
+      "banks": 34,
+      "locales": ["sc", "tc", "ja", "en (fallback for remaining 30 banks)"],
+      "text_sprite_hook_needed": false
+    }
+  },
+  "verification": {
+    "offline_emulation": "CP Unicorn verification (5 hooks, WFM3 packing, 10 aspect ratios + OpenGate 3:2, stale zeroing, 0xe8 orientation RX) + 2x-ASLR AP Unicorn verification (0x7000000000 & 0x7f12340000: validators, EVF/LCD level overlay, Playback geom_idx 5..8 bypass, 2938-rect waveform draw, flip-screen mapping==4 mirror, ON->OFF->ON hot toggle).",
+    "on_camera_verified": true,
+    "on_camera_milestone": "6.39: Verified on ILCE-7M4 alongside Auto Review Custom Creative Look fix and 4K FF 0x5002 recording (live ulogio confirmed active=0x5002, STP 3504x2304, zero degradation)."
+  }
+}

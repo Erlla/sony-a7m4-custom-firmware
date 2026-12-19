@@ -112,7 +112,7 @@ https://github.com/Erlla/sony-a7m4-custom-firmware/blob/main/no-fastboot-install
 ## 二、新增功能
 
 > [!NOTE]
-> 以下为本项目面向 Sony ILCE-7M4（A7 IV）整理的 **20 项固件新增功能与底层扩展**，按使用场景分类排列。各功能源码与安装方式在独立文档中分别说明，组合集成请查看对应文档。
+> 以下为本项目面向 Sony ILCE-7M4（A7 IV）整理的 **21 项固件新增功能与底层扩展**，按使用场景分类排列。各功能源码与安装方式在独立文档中分别说明，组合集成请查看对应文档。
 > 若需走 Fastboot 底层维护/救砖路线（需 **Multi 接口刷机线 + RP2040-Zero 启动桥**，普通 USB 线不可替代），请先完成[接线](docs/wiring.md)、[环境配置](docs/setup.md)与本机备份；更易焊接的 PCB 方案见 [Sony-Fastboot 工具板](https://oshwhub.com/erlla/project_qivjuwle?jlc_vid=QwIMXwUAR1VfBAEET1VYV1EER1VfBQZfQgVbBFUFT1YxVlNfQVBZVFJXT1lbVTtWKAkaExQVTU5BCBcOAAkbBUoFGAxRDQlbHxQMSQMF)。
 
 ### 🎬 视频拍摄与录制增强
@@ -130,11 +130,12 @@ https://github.com/Erlla/sony-a7m4-custom-firmware/blob/main/no-fastboot-install
 
 | 功能 | 核心特性 | 详细文档 |
 |---|---|---|
-| **自定义创意外观（自定义 LUT）** | SD 卡独立导入 16 槽 JSON LUT，紧邻原厂创意外观排列；支持触摸编号栏、8 项微调+强度、Fn 菜单与拍照四转盘，开启 PP/Log 时自动置灰并弹原厂提示，开机约 1 秒载入。 | [查看指南](methods/08-custom-lut/README.md) |
+| **自定义创意外观（自定义 LUT）** | SD 卡独立导入 16 槽 JSON LUT，紧邻原厂创意外观排列；支持触摸编号栏、8 项微调+强度、Fn 菜单、拍照四转盘与自动检视色彩同步，开启 PP/Log 时自动置灰并弹原厂提示，开机约 1 秒载入。 | [查看指南](methods/08-custom-lut/README.md) |
 | **原生 17³ 3D-LUT（Log 拍摄）** | 激活 A7 IV 原生硬件 VFX MLUT（移植自 `xcsilent/a7iv-video-extensions`），支持 `17³/33³ .cube` 导入（16 槽持久化）、Log 拍摄（灵活 ISO / S-Log3 基准 ISO 800）+ 显示 LUT 监看分离与 `PPLUT1–4` 烘焙直出。 | [查看指南](methods/16-native-3d-lut/README.md) |
 | **FL2 / FL3 创意外观移植** | 移植 FX2 的 FL2、FL3 创意外观及色彩配置，RAW 内置两组备选参数供 Sony Edit 直接重选。 | [查看指南](methods/03-fl2-fl3/README.md) |
 | **白平衡优先优化** | 沿用原有 AWB 优先入口，优化为：氛围优先 `−1`、标准 `0`、白色优先 `97`。 | [查看指南](methods/10-awb-priority/README.md) |
 | **机内 LCD 屏幕校色** | 挂接 CP VPH P1 硬件色彩引擎（RGB 增益 + 列主序 3×3 `MTX2` + 49 点 Gamma），仅校准 LCD 且保持 EVF 原厂色、零 NV 写入；集成 60 fps 实拍对比调色工作台（布局参考 `nolan2628/ZVE10-Plugin`）与 SD 校色仪档案导入。 | [查看指南](methods/18-display-color-calibration/README.md) |
+| **实时曝光波形图 V2 与直方图水平线** | 移植自 `Hearts-Ace/sony-a7r5-custom-firmware`；在 `设置 → 显示选项` 原生新增「波形图显示」与「直方图水平线」开关，基于 CP 1200+ 分区 OPD 测光实时绘制波形图（适配全部 10 种拍照纵横比、OpenGate 3:2、横竖屏与翻转屏镜像，支持热切换且保持回放 Y/R/G/B 原厂直方图），并支持在 EVF/LCD 直方图与波形图页叠加原厂双轴电子水平仪。 | [查看指南](methods/20-exposure-waveform-v2/README.md) |
 
 ### 📸 静态拍摄、声音与菜单交互
 
@@ -240,7 +241,7 @@ py -3 -m venv .venv
 | [YuuLuo/a7c2-camera-tools](https://github.com/YuuLuo/a7c2-camera-tools) | 免 Fastboot 安装方案的研究与实现思路。 |
 | [DavidBuchanan314/ILCE-7M4-RE](https://github.com/DavidBuchanan314/ILCE-7M4-RE) | 串行启动、RP2040 桥、Fastboot payload 与 eMMC 访问。 |
 | [QAQLeonard/a7c2-fl23-research](https://github.com/QAQLeonard/a7c2-fl23-research) | FL2 / FL3 参数与安装研究。 |
-| [Hearts-Ace/sony-a7r5-custom-firmware](https://github.com/Hearts-Ace/sony-a7r5-custom-firmware) | 原生色彩参数、网格生命周期、LUT 拟合思路与合成大色卡参考；特别感谢项目作者 **Hearts-Ace 对训练方法的大力支持**。 |
+| [Hearts-Ace/sony-a7r5-custom-firmware](https://github.com/Hearts-Ace/sony-a7r5-custom-firmware) | 原生色彩参数、网格生命周期、LUT 拟合思路与合成大色卡参考，以及**实时曝光波形图 V2 与「显示选项」直方图水平线叠加开关**（方法 20）架构与协议移植来源；特别感谢项目作者 **Hearts-Ace 对训练方法与功能研究的大力支持**。 |
 | [751K/sony-look-bridge](https://github.com/751K/sony-look-bridge) | Sony Edit 的 RAW 显影算子与创意外观矩阵/Gamma 实现，为 M4 电脑模型的原生处理前段提供运算基础。 |
 | [ArcaneLantern/a7iv-open-gate-test](https://github.com/ArcaneLantern/a7iv-open-gate-test/tree/2f2a02190808797a01b31a27d5eb17cfea3d4820) | A7 IV 3:2 片门全开（OpenGate）早期测试、传感器读出与视频管线实验参考。 |
 | [leogenot/sony-a7m4-custom-firmware-open-gate](https://github.com/leogenot/sony-a7m4-custom-firmware-open-gate) | A7 IV OpenGate 自定义固件设计、传感器/编码参数表差分与原生菜单集成参考。 |

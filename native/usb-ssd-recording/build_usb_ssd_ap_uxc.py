@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""Standalone CLI builder for Stage 1C appFw.so USB SSD native menu + 34 shared UXC banks.
+"""Standalone CLI builder for Stage 1C appFw.so (USB SSD menu + Waveform V2 + Histogram Level Overlay) & 34 shared UXC banks.
 
 Layers cleanly onto a unified A7M4 main appFw.so (with 28 PHDRs @ 0x5f60000 and
 MAIN_704 OpenGate / 4K60 FF / LUT / DCAL segments) and extends all 34 shared
-string_*.uxc banks with 27 localized USB SSD strings (0x0204E8A5..0x0204E8BF).
+string_*.uxc banks with 35 localized strings:
+  - 0x0204E8A5..0x0204E8BF (27 strings): Method 19 External USB-C SSD Recording
+  - 0x0204E8C0..0x0204E8C7 (8 strings): Method 20 Real-Time Exposure Waveform V2 &
+    Histogram Level Overlay (ported from Hearts-Ace/sony-a7r5-custom-firmware)
 
 Appends PH[28] RX (va=0x9400000, off=0x5fc0000) and PH[29] RW (va=0x9420000,
 off=0x5fe0000) with zero custom OSD/popup hooks and zero added/removed .rela.dyn
@@ -13,6 +16,9 @@ entries:
       [6] MID 0x45c (USB SSD Target Slot): Slot 1 / Slot 2 selector
       [7] MID 0x45b (USB SSD Name): inline read-only row (non-clickable via 0x4cf, live ${v1} via 0x1c07fd0)
       [8] MID 0x45e (USB Link Speed): inline read-only row (non-clickable via 0x4cf, exclusive opts 0x405fbf0)
+  - Setup > Display Option (Group 0x3a):
+      [11] MID 0x443 (Waveform Display, apid 0x081b): LiveView real-time exposure waveform V2 toggle
+      [12] MID 0x446 (Level on Histogram, apid 0x081d, swapped with dormant MID 0x444): EVF/LCD level overlay
   - Preserves MID 0x461 (USB Power Supply) shared stock option array 0x3ff9070 ("On"/"Off").
   - Single-port PC USB MSC fix: hooks 0x1c14cb0 / 0x1c14b90 for dual-port probe id == 0x449 -> 0.
   - Menu stay-open on media mount/unmount: hooks 4 sole callers of 0x1b97d78.
@@ -32,6 +38,7 @@ import sys
 import tempfile
 
 HERE = Path(__file__).resolve().parent
+WFM2_DIR = HERE.parent / "exposure-waveform-v2"
 
 RX_VA, RX_OFF, RX_MAX = 0x09400000, 0x05FC0000, 0x20000
 RW_VA, RW_OFF, RW_MAX = 0x09420000, 0x05FE0000, 0x40000
@@ -56,6 +63,26 @@ COMPILE_FLAGS = [
     "-ffreestanding", "-fno-builtin", "-fno-stack-protector",
     "-fno-strict-aliasing", "-fno-sanitize=all",
     "-fno-unwind-tables", "-fno-asynchronous-unwind-tables",
+    "-fvisibility=hidden",
+]
+
+# Waveform V2 AP renderer passes float arguments to ux::gfxeng PLT calls (vec2/set_rect_size),
+# so it enables ARMv8.0 FP on Cortex-A53 while still banning LSE atomics, jump tables & ABS relocs.
+WFM2_COMPILE_FLAGS = [
+    "-target", "aarch64-freestanding-none",
+    "-mcpu=cortex_a53",
+    "-mno-outline-atomics",
+    "-mstrict-align",
+    "-mbranch-protection=none",
+    "-fpie",
+    "-Os",
+    "-g",
+    "-std=c11",
+    "-Wall", "-Wextra", "-Werror",
+    "-ffreestanding", "-fno-builtin", "-fno-stack-protector",
+    "-fno-strict-aliasing", "-fno-sanitize=all",
+    "-fno-unwind-tables", "-fno-asynchronous-unwind-tables",
+    "-fno-jump-tables",
     "-fvisibility=hidden",
 ]
 
@@ -136,6 +163,56 @@ USB_UXC_STRINGS: dict[int, dict[str, str]] = {
     0x0204E8BD: {"sc": "10 Gbps", "tc": "10 Gbps", "en": "10 Gbps"},
     0x0204E8BE: {"sc": "5 Gbps", "tc": "5 Gbps", "en": "5 Gbps"},
     0x0204E8BF: {"sc": "480 Mbps", "tc": "480 Mbps", "en": "480 Mbps"},
+    # 8 localized native strings for Method 20: Waveform V2 (MID 0x0443) & Histogram Level Overlay (MID 0x0446)
+    # Ported from Hearts-Ace/sony-a7r5-custom-firmware into native A7M4 UXC banks (0x0204E8C0..0x0204E8C7).
+    0x0204E8C0: {
+        "sc": "波形图显示",
+        "tc": "波形圖顯示",
+        "ja": "波形モニター表示",
+        "en": "Waveform Display",
+    },
+    0x0204E8C1: {
+        "sc": "开启后使用实时测光波形图替换取景直方图显示。",
+        "tc": "開啟後使用即時測光波形圖替換取景直方圖顯示。",
+        "ja": "ライブビューのヒストグラムを波形モニター表示に切り替えます。",
+        "en": "Replaces the Live View histogram with a real-time exposure waveform.",
+    },
+    0x0204E8C2: {
+        "sc": "以实时曝光波形图替代取景直方图显示。",
+        "tc": "以即時曝光波形圖替代取景直方圖顯示。",
+        "ja": "ヒストグラムの代わりに波形モニターを表示します。",
+        "en": "Displays the real-time exposure waveform instead of the histogram.",
+    },
+    0x0204E8C3: {
+        "sc": "保持原厂直方图显示样式。",
+        "tc": "保持原廠直方圖顯示樣式。",
+        "ja": "標準のヒストグラムを表示します。",
+        "en": "Displays the standard camera histogram.",
+    },
+    0x0204E8C4: {
+        "sc": "直方图水平线",
+        "tc": "直方圖水平線",
+        "ja": "ヒストグラム水準器",
+        "en": "Level on Histogram",
+    },
+    0x0204E8C5: {
+        "sc": "开启后在直方图和波形图取景界面同时显示电子水平仪。",
+        "tc": "開啟後在直方圖和波形圖取景介面同時顯示電子水平儀。",
+        "ja": "ヒストグラム／波形モニター表示時に電子水準器を同時表示します。",
+        "en": "Displays the digital level gauge together with the histogram and waveform.",
+    },
+    0x0204E8C6: {
+        "sc": "在直方图和波形图界面叠加显示电子水平仪。",
+        "tc": "在直方圖和波形圖介面疊加顯示電子水平儀。",
+        "ja": "ヒストグラムおよび波形モニター画面に電子水準器を重ねて表示します。",
+        "en": "Overlays the digital level gauge on both histogram and waveform views.",
+    },
+    0x0204E8C7: {
+        "sc": "仅在水平仪显示模式下显示电子水平仪。",
+        "tc": "僅在水平儀顯示模式下顯示電子水平儀。",
+        "ja": "電子水準器は水準器表示モードでのみ表示します。",
+        "en": "Shows the digital level gauge only in level display mode.",
+    },
 }
 
 
@@ -279,14 +356,16 @@ def append_uxc_strings(data: bytes, additions: dict[int, str]) -> bytes:
 
 
 def extend_usb_uxc_bank(data: bytes, filename: str) -> bytes:
-    """Append the 27 localized Method 19 strings (0x0204E8A5..0x0204E8BF) to a shared string_*.uxc bank."""
+    """Append the 35 localized Method 19 + Method 20 strings (0x0204E8A5..0x0204E8C7) to a shared string_*.uxc bank."""
     if "simplifiedchinese" in filename:
         lang = "sc"
     elif "traditionalchinese" in filename:
         lang = "tc"
+    elif "japanese" in filename:
+        lang = "ja"
     else:
         lang = "en"
-    additions = {sid: tr[lang] for sid, tr in USB_UXC_STRINGS.items()}
+    additions = {sid: tr.get(lang, tr["en"]) for sid, tr in USB_UXC_STRINGS.items()}
     return append_uxc_strings(data, additions)
 
 
@@ -363,6 +442,24 @@ def compile_stage1c_module(zig_exe: str, work_dir: Path, chain_targets: dict[str
         "usb_menu_045b_leaf_va": 0x596B050,
         "usb_menu_045e_leaf_va": 0x5960400,
         "usb_menu_commit_skip_ret": 0x1C15604,
+        # Waveform V2 + Histogram Level Overlay A7M4 6.02 PLT & BSS bindings
+        "ap_plt_memcpy": 0x017151A0,
+        "ap_plt_init_sprite": 0x01716110,
+        "ap_plt_vec2_init": 0x017162F0,
+        "ap_plt_set_rect_pos": 0x01716380,
+        "ap_plt_set_rect_size": 0x017176D0,
+        "ap_plt_ccolor_init": 0x01715D30,
+        "ap_plt_set_rect_color": 0x01715A70,
+        "ap_plt_osal_alloc": 0x01718130,
+        "ap_plt_osal_send": 0x017169C0,
+        "ap_plt_osal_free": 0x01718450,
+        "ap_plt_osal_set_src": 0x017153F0,
+        "ap_native_setup_cont": 0x01885700,
+        "ap_native_update_cont": 0x018857D8,
+        "wfm2_native_081b_val": 0x07FF19F8,
+        "wfm2_native_081d_val": 0x07FF1A38,
+        "wfm2_native_direction_val": 0x080E3180,
+        "wfm2_native_mapping_val": 0x07FE5208,
         **chain_targets,
     }
 
@@ -382,10 +479,16 @@ def compile_stage1c_module(zig_exe: str, work_dir: Path, chain_targets: dict[str
         ld_lines.append(f"{sym} = {addr:#x};")
     ld_path.write_text("\n".join(ld_lines) + "\n", encoding="utf-8")
 
+    compile_units = [
+        (HERE / "usb_ssd_ap.c", "usb_ssd_ap.c", COMPILE_FLAGS, HERE),
+        (HERE / "usb_ssd_hooks.S", "usb_ssd_hooks.S", COMPILE_FLAGS, HERE),
+        (WFM2_DIR / "wfm2_ap.c", "wfm2_ap.c", WFM2_COMPILE_FLAGS, WFM2_DIR),
+        (WFM2_DIR / "wfm2_ap_hooks.S", "wfm2_ap_hooks.S", WFM2_COMPILE_FLAGS, WFM2_DIR),
+    ]
     obj_paths = []
-    for src_name in ("usb_ssd_ap.c", "usb_ssd_hooks.S"):
+    for src_path, src_name, cflags, inc_dir in compile_units:
         obj_p = work_dir / f"{src_name}.o"
-        c_cmd = [zig_exe, "cc", *COMPILE_FLAGS, f"-I{HERE}", "-c", str(HERE / src_name), "-o", str(obj_p)]
+        c_cmd = [zig_exe, "cc", *cflags, f"-I{inc_dir}", "-c", str(src_path), "-o", str(obj_p)]
         cres = subprocess.run(c_cmd, capture_output=True, text=True)
         if cres.returncode != 0:
             sys.stderr.write(cres.stdout + cres.stderr)
@@ -575,6 +678,68 @@ def patch_appfw(input_ap: Path, output_ap: Path, zig_exe: str, work_dir: Path) -
         putva(opt_va + 0x6A, b"\x01\x00")
         putva(opt_va + 0x74, struct.pack("<I", 0x00121086))
 
+    # 2e. Setup > Display Option (Group 0x3a): Waveform V2 (MID 0x0443, apid 0x081b) &
+    #     Histogram Level Overlay (MID 0x0446, apid 0x081d, swapped with dormant MID 0x0444
+    #     in Group 0x3a[12] right below Waveform Display). Native UXC IDs 0x0204E8C0..0x0204E8C7.
+    #     Ported from Hearts-Ace/sony-a7r5-custom-firmware for A7M4.
+    assert getva(0x059147F8, 4) == struct.pack("<I", 0x0204E599)
+    assert getva(0x05914804, 4) == struct.pack("<I", 0x0204E59A)
+    assert getva(0x0591484A, 2) == b"\x00\x00"
+    assert getva(0x05914888, 1) == b"\x00"
+    putva(0x059147F8, struct.pack("<I", 0x0204E8C0))
+    putva(0x05914804, struct.pack("<I", 0x0204E8C1))
+    putva(0x0591484A, b"\x01\x00")
+    putva(0x05914888, b"\x01")
+    for opt_va, exp_t, exp_h, exp_raw, new_h in (
+        (0x03FEEA70, 0x0200A024, 0x0204E59B, 0, 0x0204E8C2),
+        (0x03FEEAF0, 0x0200A00F, 0x0204E59C, 1, 0x0204E8C3),
+    ):
+        assert getva(opt_va + 0x08, 4) == struct.pack("<I", exp_t)
+        assert getva(opt_va + 0x10, 4) == struct.pack("<I", exp_h)
+        assert getva(opt_va + 0x34, 4) == struct.pack("<I", exp_raw)
+        assert getva(opt_va + 0x6A, 2) == b"\x00\x00"
+        putva(opt_va + 0x10, struct.pack("<I", new_h))
+        putva(opt_va + 0x6A, b"\x01\x00")
+
+    # Swap Group 0x3a[12] (0x0444 @ 0x0592FF70) <-> Group 0x3b[1] (0x0446 @ 0x059489F8) + rev maps
+    assert getva(0x0510BE38, 16) == struct.pack("<QQ", 0x0444, 0x0592FF70)
+    assert getva(0x0510C010, 16) == struct.pack("<QQ", 0x0446, 0x059489F8)
+    assert getva(0x03EBD87C, 4) == struct.pack("<I", 0x3A)
+    assert getva(0x03EBD88C, 4) == struct.pack("<I", 0x3B)
+    assert getva(0x03EB29C4, 4) == struct.pack("<I", 0x13F)
+    assert getva(0x03EB29D4, 4) == struct.pack("<I", 0x140)
+    putva(0x0510BE38, struct.pack("<I", 0x0446))
+    putva(0x0510C010, struct.pack("<I", 0x0444))
+    putva(0x03EBD87C, struct.pack("<I", 0x3B))
+    putva(0x03EBD88C, struct.pack("<I", 0x3A))
+    putva(0x03EB29C4, struct.pack("<I", 0x140))
+    putva(0x03EB29D4, struct.pack("<I", 0x13F))
+
+    # Patch MID 0x0446 (Level on Histogram) descriptor & 2 options (On=1, Off=0 so NVRAM default 0 = Off)
+    assert getva(0x059489F8, 4) == struct.pack("<I", 0x021C6D92)
+    assert getva(0x05948A04, 4) == struct.pack("<I", 0x021C6D7F)
+    assert getva(0x05948A24, 8) == struct.pack("<II", 1, 0x10000)
+    assert getva(0x05948A4A, 2) == b"\x00\x00"
+    assert getva(0x05948A4C, 4) == struct.pack("<I", 9)
+    assert getva(0x05948A88, 1) == b"\x01"
+    putva(0x059489F8, struct.pack("<I", 0x0204E8C4))
+    putva(0x05948A04, struct.pack("<I", 0x0204E8C5))
+    putva(0x05948A24, struct.pack("<II", 0, 0))
+    putva(0x05948A4A, b"\x01\x00")
+    putva(0x05948A4C, struct.pack("<I", 2))
+    for opt_va, exp_t, new_t, exp_h, new_h, exp_raw, new_raw in (
+        (0x04037770, 0x021C6213, 0x0200A024, 0x021C6D93, 0x0204E8C6, 0, 1),
+        (0x040377F0, 0x021C6211, 0x0200A00F, 0x021C6D81, 0x0204E8C7, 1, 0),
+    ):
+        assert getva(opt_va + 0x08, 4) == struct.pack("<I", exp_t)
+        assert getva(opt_va + 0x10, 4) == struct.pack("<I", exp_h)
+        assert getva(opt_va + 0x34, 4) == struct.pack("<I", exp_raw)
+        assert getva(opt_va + 0x6A, 2) == b"\x00\x00"
+        putva(opt_va + 0x08, struct.pack("<I", new_t))
+        putva(opt_va + 0x10, struct.pack("<I", new_h))
+        putva(opt_va + 0x34, struct.pack("<I", new_raw))
+        putva(opt_va + 0x6A, b"\x01\x00")
+
     # 3. Branch hooks
     branch_hooks: list[tuple[int, int, str, bool]] = [
         (0x1922420, chain_targets["main_inhibit_caution_get_data"], "usb_inhibit_caution_get_data_hook", False),
@@ -587,6 +752,7 @@ def patch_appfw(input_ap: Path, output_ap: Path, zig_exe: str, work_dir: Path) -
         (0x1BA8FAC, 0x1B97D78, "usb_media_other_open_screen_hook", True),
         (0x1BA9178, 0x1B97D78, "usb_media_other_open_screen_hook", True),
         (0x1BA92F0, 0x1B97D78, "usb_media_other_open_screen_hook", True),
+        (0x35C1490, 0x17151A0, "wfm2_ap_on_notify", True),
     ]
     for pc in mpr_sites:
         branch_hooks.append((pc, chain_targets["main_trace_mpr_callback"], "usb_trace_mpr_callback_hook", True))
@@ -595,6 +761,18 @@ def patch_appfw(input_ap: Path, output_ap: Path, zig_exe: str, work_dir: Path) -
         w = struct.unpack("<I", getva(pc, 4))[0]
         actual_tgt = decode_branch_target(w, pc)
         assert actual_tgt == exp_tgt, f"Hook @ {pc:#x}: expected {exp_tgt:#x}, got {actual_tgt:#x}"
+        putva(pc, encode_branch(pc, syms[sym_name], link))
+
+    # Waveform V2 & Histogram Level Overlay non-branch instruction hooks (exact 4B preimage verified)
+    raw_branch_hooks: list[tuple[int, str, str, bool]] = [
+        (0x018856FC, "fd7bbba9", "wfm2_ap_setup_entry", False),
+        (0x018857D4, "010841f9", "wfm2_ap_update_entry", False),
+        (0x0218538C, "0100018b", "wfm2_evf_hist_disp_hook", False),
+        (0x02195FE4, "010c018b", "wfm2_lcd_hist_disp_hook", False),
+    ]
+    for pc, exp_hex, sym_name, link in raw_branch_hooks:
+        actual = getva(pc, 4)
+        assert actual == bytes.fromhex(exp_hex), f"Raw hook @ {pc:#x}: {actual.hex()} != {exp_hex}"
         putva(pc, encode_branch(pc, syms[sym_name], link))
 
     # 4. In-place .rela.dyn updates + 1-to-1 moves (zero added/removed RELAs)
@@ -629,8 +807,14 @@ def patch_appfw(input_ap: Path, output_ap: Path, zig_exe: str, work_dir: Path) -
         0x59CDAC0: (0x34BA328, "usb_power_off_cancel_run_hook"),
         0x58F7B10: (0x1C07FD0, "usb_get_menu_value_text_hook"),
         0x58F86C0: (0x1C07FD0, "usb_get_menu_value_text_hook"),
+        0x5618398: (0x294FF0C, "wfm2_val_081b"),
+        0x56183C8: (0x294FF0C, "wfm2_val_081b"),
     }
-    rela_const_updates = {0x5960458: (0x3FF9070, 0x405FBF0)}
+    rela_const_updates = {
+        0x5960458: (0x3FF9070, 0x405FBF0),
+        0x510BE40: (0x592FF70, 0x59489F8),
+        0x510C018: (0x59489F8, 0x592FF70),
+    }
     rela_moves = {
         0x510C640: (0x592C518, 0x510C638, 0x594E548),
         0x592C5A0: (0x596B110, 0x510C650, 0x596B110),
@@ -678,7 +862,7 @@ def patch_appfw(input_ap: Path, output_ap: Path, zig_exe: str, work_dir: Path) -
         "rx_bytes": len(code),
         "rw_va": hex(RW_VA),
         "rw_bss_bytes": bss_sz,
-        "branch_hooks": len(branch_hooks),
+        "branch_hooks": len(branch_hooks) + len(raw_branch_hooks),
         "mpr_callback_hooks": len(mpr_sites),
         "rela_updates": len(rela_updates) + len(rela_const_updates) + len(rela_moves),
     }

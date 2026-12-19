@@ -616,7 +616,9 @@ def test_k60_copy1_zero_sp_delta_fix_and_method19_usb_ssd(tmp_path: Path):
     layout = json.loads((usb_dir / "reference-layout.json").read_text("utf-8"))
     assert layout["verification"]["on_camera_verified"] is True
     assert layout["stage1c_ap_menu"]["zero_custom_osd_or_popup"] is True
-    assert layout["stage1c_ap_menu"]["uxc_strings"]["count"] == 27
+    assert layout["stage1c_ap_menu"]["uxc_strings"]["count"] == 35
+    assert layout["stage1c_ap_menu"]["uxc_strings"]["usb_ssd_count"] == 27
+    assert layout["stage1c_ap_menu"]["uxc_strings"]["waveform_level_count"] == 8
     assert layout["stage1c_ap_menu"]["setup_usb_group"]["preserved_stock_usb_power_supply"]["stock_opts_va"] == "0x03ff9070"
 
     required_files = [
@@ -671,6 +673,86 @@ def test_k60_copy1_zero_sp_delta_fix_and_method19_usb_ssd(tmp_path: Path):
     assert usb_ap_mod.main(["--input-uxc-dir", str(in_uxc), "--output-uxc-dir", str(out_uxc), "--report", str(rep_path)]) == 0
     rep = json.loads(rep_path.read_text("utf-8"))
     assert rep["shared_uxc_count"] == 2
+
+
+def test_autoreview_cl_fix_method20_waveform_v2_and_sharpness7():
+    # 1. Auto Review Custom Creative Look CP fix (6.39)
+    og_manifest = json.loads((OG_DIR / "reference-layout.json").read_text("utf-8"))
+    ar_fix = og_manifest["cp"]["cp_ext_vfx_mlut_and_58k"]["autoreview_custom_cl_fix"]
+    assert set(ar_fix["hooks"].keys()) == {"0x0079d918", "0x0022325c"}
+    for rel in ar_fix["sources"]:
+        assert (ROOT / rel).exists(), f"Missing AutoReview CL source: {rel}"
+    ar_c = (OG_DIR / "autoreview_cl.c").read_text("utf-8")
+    ar_s = (OG_DIR / "autoreview_cl_hooks.S").read_text("utf-8")
+    assert "0x00119805" in ar_s or "0x00119805" in ar_c
+    assert "0x0011c4cd" in ar_c.lower() and "0x00ba55c1" in ar_s.lower()
+    assert og_manifest["cp"]["rw_shadow_pool"]["wfm2_state"] == "0x001178c0..0x00117eb4"
+
+    # 2. Method 20: Real-Time Exposure Waveform V2 & Histogram Level Overlay (Hearts-Ace port)
+    wfm_dir = ROOT / "native" / "exposure-waveform-v2"
+    wfm_layout = json.loads((wfm_dir / "reference-layout.json").read_text("utf-8"))
+    assert wfm_layout["verification"]["on_camera_verified"] is True
+    assert wfm_layout["upstream_attribution"]["project"] == "Hearts-Ace/sony-a7r5-custom-firmware"
+    assert len(wfm_layout["protocol"]["aspect_ratios"]) == 10
+    assert wfm_layout["ap"]["playback_histogram_preserved"]["geom_indices"] == [5, 6, 7, 8]
+    assert set(wfm_layout["cp"]["hooks"].keys()) == {
+        "0x002b402a", "0x00aa8a96", "0x0062bca2", "0x001a8ce6", "0x00425efa"
+    }
+    assert set(wfm_layout["ap"]["branch_hooks"].keys()) == {
+        "0x035c1490", "0x018856fc", "0x018857d4", "0x0218538c", "0x02195fe4"
+    }
+    for rel in (
+        wfm_layout["protocol"]["header"],
+        *wfm_layout["cp"]["sources"],
+        *wfm_layout["ap"]["sources"],
+        "native/exposure-waveform-v2/README.md",
+        "methods/20-exposure-waveform-v2/README.md",
+        "methods/20-exposure-waveform-v2/README.en.md",
+    ):
+        assert (ROOT / rel).exists(), f"Missing Method 20 file: {rel}"
+
+    # Verify 35-string UXC extension (including Method 20 sc/tc/ja/en strings 0x0204E8C0..0x0204E8C7)
+    og_uxc_mod = _load_module("build_og_uxc_m20", OG_DIR / "build_og_uxc.py")
+    usb_ap_mod = _load_module("build_usb_ssd_ap_uxc_m20", ROOT / "native/usb-ssd-recording/build_usb_ssd_ap_uxc.py")
+    base_common = _make_synthetic_common_uxc(count=10, first_rid=0x0204E886)
+    for fname, exp_wfm, exp_lvl in (
+        ("string_simplifiedchinese.uxc", "波形图显示", "直方图水平线"),
+        ("string_traditionalchinese.uxc", "波形圖顯示", "直方圖水平線"),
+        ("string_japanese.uxc", "波形モニター表示", "ヒストグラム水準器"),
+        ("string_english.uxc", "Waveform Display", "Level on Histogram"),
+    ):
+        _, after_og = og_uxc_mod.extend_shared_uxc(base_common, fname)
+        after_all = usb_ap_mod.extend_usb_uxc_bank(after_og, fname)
+        parsed = usb_ap_mod.parse_uxc(after_all)
+        assert parsed[0x0204E8C0] == exp_wfm
+        assert parsed[0x0204E8C4] == exp_lvl
+        assert 0x0204E8C7 in parsed
+
+    # Verify attribution & docs links
+    for doc_rel in (
+        "README.md",
+        "README.en.md",
+        "REFERENCES.md",
+        "THIRD_PARTY_NOTICES.md",
+        "methods/20-exposure-waveform-v2/README.md",
+        "methods/20-exposure-waveform-v2/README.en.md",
+    ):
+        assert "Hearts-Ace/sony-a7r5-custom-firmware" in (ROOT / doc_rel).read_text("utf-8"), doc_rel
+
+    # 3. Verify 2026-12-19 13-mode sharpness benchmark images replaced old 2026-12-11 set
+    img_dir = ROOT / "methods/12-uncropped-4k60-ff/images"
+    for expected in (
+        "sharpness-mtf-psd.png",
+        "sharpness-ranking.png",
+        "sharpness-tiny-text.png",
+        "sharpness-barcode.png",
+        "sharpness-datamatrix.png",
+        "sharpness-red-text.png",
+    ):
+        assert (img_dir / expected).exists(), f"Missing sharpness chart: {expected}"
+    for retired in ("sharpness-noise-esf.png", "sharpness-footnote.png"):
+        assert not (img_dir / retired).exists(), f"Stale sharpness chart still present: {retired}"
+
 
 
 

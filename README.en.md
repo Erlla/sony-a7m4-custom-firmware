@@ -112,7 +112,7 @@ Download firmware packages (`BODYDATA.DAT`), the Windows M4 Camera Tool, and the
 ## 2. New features
 
 > [!NOTE]
-> All **20 custom firmware features and system extensions** for Sony ILCE-7M4 (A7 IV), grouped by workflow. Source code and installation paths are documented per feature; see individual integration notes when combining them.
+> All **21 custom firmware features and system extensions** for Sony ILCE-7M4 (A7 IV), grouped by workflow. Source code and installation paths are documented per feature; see individual integration notes when combining them.
 > The Fastboot maintenance/recovery route requires a **Multi-port flashing cable and an RP2040-Zero boot bridge** (a regular USB cable cannot substitute). Complete [wiring](docs/wiring.en.md), [setup](docs/setup.en.md), and a full backup first.
 
 ### 🎬 Video & Recording
@@ -130,11 +130,12 @@ Download firmware packages (`BODYDATA.DAT`), the Windows M4 Camera Tool, and the
 
 | Feature | Highlights | Guide |
 |---|---|---|
-| **Custom Creative Look (Custom LUTs)** | Import 16 replaceable JSON LUT slots from SD directly after Creative Look; supports touch bar, 8 adjustments + strength, Fn menu & Still 4-dial support, auto gray-out with stock inhibit prompt under PP/Log, and ~1 s first load. | [Guide](methods/08-custom-lut/README.en.md) |
+| **Custom Creative Look (Custom LUTs)** | Import 16 replaceable JSON LUT slots from SD directly after Creative Look; supports touch bar, 8 adjustments + strength, Fn menu, Still 4-dial support & Auto Review color parity, auto gray-out with stock inhibit prompt under PP/Log, and ~1 s first load. | [Guide](methods/08-custom-lut/README.en.md) |
 | **Native 17³ 3D-LUT (Log Shooting)** | Activates native hardware VFX MLUT (ported from `xcsilent/a7iv-video-extensions`): `17³/33³ .cube` import (16 persistent slots), Log Shooting (Flexible ISO / S-Log3 Base ISO 800) + `Display LUT` monitor split, and `PPLUT1–4` baked output. | [Guide](methods/16-native-3d-lut/README.en.md) |
 | **FL2 / FL3 Creative Look Port** | Ports FX2 FL2/FL3 Creative Looks and color profiles, embedding two alternative parameter sets in RAW files for direct selection in Sony Edit. | [Guide](methods/03-fl2-fl3/README.en.md) |
 | **White-Balance Priority Tuning** | Retunes existing AWB priority settings to Ambience `−1`, Standard `0`, and White priority `97`. | [Guide](methods/10-awb-priority/README.en.md) |
 | **In-Camera LCD Color Calibration** | Hooks CP VPH P1 hardware color blocks (RGB gain + column-major 3×3 `MTX2` + 49-pt Gamma) for LCD-only calibration with untouched factory EVF and zero NV writes; adds a 60 fps playback-photo workbench (UI inspired by `nolan2628/ZVE10-Plugin`) and SD colorimeter import. | [Guide](methods/18-display-color-calibration/README.en.md) |
+| **Real-Time Exposure Waveform V2 & Level on Histogram** | Ported from `Hearts-Ace/sony-a7r5-custom-firmware`; adds native `Waveform Display` and `Level on Histogram` toggles under `Setup → Display Option`, rendering a 1200+ zone OPD waveform (10 aspect ratios + OpenGate 3:2 + landscape/portrait/flip sync, instant hot toggle, 100% stock playback Y/R/G/B histogram) and overlaying Sony's dual-axis level on EVF/LCD histogram & waveform screens. | [Guide](methods/20-exposure-waveform-v2/README.en.md) |
 
 ### 📸 Stills, Audio & Menu UI
 
@@ -240,7 +241,7 @@ Thanks to the following projects for sharing the research referenced here:
 | [YuuLuo/a7c2-camera-tools](https://github.com/YuuLuo/a7c2-camera-tools) | Research and implementation approach for installation without Fastboot. |
 | [DavidBuchanan314/ILCE-7M4-RE](https://github.com/DavidBuchanan314/ILCE-7M4-RE) | Serial boot, RP2040 bridge, Fastboot payload and eMMC access. |
 | [QAQLeonard/a7c2-fl23-research](https://github.com/QAQLeonard/a7c2-fl23-research) | FL2 / FL3 parameters and installation research. |
-| [Hearts-Ace/sony-a7r5-custom-firmware](https://github.com/Hearts-Ace/sony-a7r5-custom-firmware) | Native colour parameters, grid lifecycle, LUT fitting and synthetic dense-chart research. Special thanks to author **Hearts-Ace for substantial support with the training methodology**. |
+| [Hearts-Ace/sony-a7r5-custom-firmware](https://github.com/Hearts-Ace/sony-a7r5-custom-firmware) | Native colour parameters, grid lifecycle, LUT fitting and synthetic dense-chart research, plus upstream source & architecture for **Real-Time Exposure Waveform V2 & Histogram Level Overlay** (Method 20). Special thanks to author **Hearts-Ace for substantial support with training methodology and firmware research**. |
 | [751K/sony-look-bridge](https://github.com/751K/sony-look-bridge) | Sony Edit RAW-development operators and Creative Look matrix/Gamma implementation, used for the native frontend of the M4 computer model. |
 | [ArcaneLantern/a7iv-open-gate-test](https://github.com/ArcaneLantern/a7iv-open-gate-test/tree/2f2a02190808797a01b31a27d5eb17cfea3d4820) | Early A7 IV 3:2 OpenGate testing, sensor readout and video-pipeline exploration reference. |
 | [leogenot/sony-a7m4-custom-firmware-open-gate](https://github.com/leogenot/sony-a7m4-custom-firmware-open-gate) | A7 IV OpenGate custom firmware design, sensor/codec table deltas and native menu integration reference. |
