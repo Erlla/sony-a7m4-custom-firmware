@@ -138,12 +138,13 @@ def save_partition(client: WorkerClient, name: str, folder: Path, on_progress) -
 
 
 def _save_p1_before_patch(raw: bytes, sha_hex: str, body_tag: str | None = None) -> Path:
-    """Name the backup after what it holds: only a p1 without any known bypass is called original."""
+    """Name the backup after what it holds: only a recognised p1 without any known bypass is called original."""
     try:
-        patched = inspect_p1(raw)["trust_state"] not in ("stock_key_gate", "user_key_gate")
+        state = inspect_p1(raw)["trust_state"]
+        prefix = "p1_orig" if state in ("stock_key_gate", "user_key_gate") else "p1_patched"
     except Exception:
-        patched = False  # not recognised: keep the backup, the caller inspects again and refuses to write
-    return _save_p1_backup(raw, sha_hex, prefix="p1_patched" if patched else "p1_orig", body_tag=body_tag)
+        prefix = "p1_unrecognized"  # kept all the same; the caller inspects again and refuses to write
+    return _save_p1_backup(raw, sha_hex, prefix=prefix, body_tag=body_tag)
 
 
 def _save_dat4_backup(version_str: str, body_tag: str | None = None) -> Path:

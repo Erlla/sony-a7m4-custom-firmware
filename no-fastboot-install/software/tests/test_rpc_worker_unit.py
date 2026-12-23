@@ -80,8 +80,8 @@ class FakeCameraSession:
     """In-memory deterministic A7M4 Jiritsu + RPC worker simulator."""
 
     def __init__(self, p1_bytes: bytes, dat4_ver: str = "6.02", *, sd_error: int = 0, sd_flags: int = 1,
-                 names=("cnflasha1", "nflasha2", "nflasha8"), fail_read_at: int | None = None,
-                 changing: bool = False):
+                 names=("cnflasha1", "cnflasha2", "cnflasha8"), fail_read_at: int | None = None,
+                 changing: bool = False, setting_mounted: bool = True):
         self.wire = type("W", (), {"healthy": True})()
         self.files: dict[str, bytes] = {}
         self.selected: str | None = None
@@ -92,6 +92,7 @@ class FakeCameraSession:
         self.names = names
         self.fail_read_at = fail_read_at
         self.changing = changing
+        self.setting_mounted = setting_mounted
         self.targets: list[str] = []
         self.job_dir: str | None = None
         self.nonce: bytes | None = None
@@ -176,28 +177,30 @@ class FakeCameraSession:
                 f" 252 2 65536 {self.names[1]}\n"
                 f" 252 8 32768 {self.names[2]}\n"
                 "\n===MOUNTINFO===\n"
-                f"10 1 252:2 / /setting rw,relatime - vfat /dev/{self.names[1]} rw\n"
+                "10 1 252:2 / /setting rw,relatime - vfat /dev/nflasha2 rw\n"
             ).encode("utf-8")
             self.files[f"{self.job_dir}/out.bin"] = txt
             data_len = total_size = len(txt)
             r_sha_a = hashlib.sha256(txt).digest()
         elif op == rpc_client.OP_READ_BLOCK:
-            assert target in self.names
             if offset == 0:
                 self.targets.append(target)
             if self.fail_read_at is not None and offset >= self.fail_read_at:
                 raise _FakeCameraError(0x10000004)
-            total_size = len(self.p1)
-            chunk = bytes(self.p1[offset:offset + length])
-            self.files[f"{self.job_dir}/out.bin"] = chunk
-            data_len = len(chunk)
-            r_sha_a = hashlib.sha256(chunk).digest()
+            if target in self.names:
+                total_size = len(self.p1)
+                chunk = bytes(self.p1[offset:offset + length])
+                self.files[f"{self.job_dir}/out.bin"] = chunk
+                data_len = len(chunk)
+                r_sha_a = hashlib.sha256(chunk).digest()
+            else:
+                err = -40  # /dev/nflashaN is a link to cnflashaN; the worker opens with O_NOFOLLOW
         elif op == rpc_client.OP_HASH_BLOCK:
             total_size = len(self.p1)
             r_sha_a = hashlib.sha256(self.p1 + b"changed" * self.changing).digest()
         elif op == rpc_client.OP_WRITE_DAT4:
             exp_old, new_v = sha_a[:2], sha_a[2:4]
-            if self.names[1] != "nflasha2":
+            if not self.setting_mounted:
                 err = -19
             elif bytes(self.dat4) != exp_old:
                 err = -84
@@ -269,7 +272,7 @@ class RpcClientAndEngineTests(unittest.TestCase):
         with rpc_client.WorkerClient.bootstrap(sess, template_bytes=self.tpl, on_log=lambda _: None, sleep=lambda _: None) as client:
             self.assertEqual(client.initial_status["dat4_version"], "6.02")
             parts = client.list_partitions()
-            self.assertEqual([p["name"] for p in parts], ["cnflasha1", "nflasha2", "nflasha8"])
+            self.assertEqual([p["name"] for p in parts], ["cnflasha1", "cnflasha2", "cnflasha8"])
 
             raw, rec = client.read_partition_bytes("cnflasha1")
             self.assertEqual(raw, bytes(p1_orig))
@@ -548,11 +551,39 @@ class RpcClientAndEngineTests(unittest.TestCase):
             result = toolbox_engine.run_backup_sd(["cnflasha1", "nflasha2"], auto_restore_usb=False, provider_factory=object)
         self.assertEqual([row["partition"] for row in result["backups"]], ["cnflasha1", "cnflasha2"])
 
-    def test_version_change_explains_an_unsupported_partition_name(self):
-        session = FakeCameraSession(b"\x55" * 1024, names=("cnflasha1", "cnflasha2", "cnflasha8"))
+    def test_partition_list_explains_the_names_of_a_running_camera(self):
+        listing = "major minor #blocks name\n 252 130 20480 cnflasha2\n 252 135 8192 cnflasha7\n 252 148 8192 cnflasha20\n"
+        mounts = "===MOUNTINFO===\n10 1 252:130 / /setting rw,relatime - vfat /dev/nflasha2 rw\n"
+        rows = rpc_client.parse_partition_manifest(listing + mounts)
+        self.assertEqual([(row["name"], row["mount_point"]) for row in rows], [("cnflasha2", "/setting"), ("cnflasha7", None), ("cnflasha20", None)])
+        self.assertEqual([row["description"].split()[0] for row in rows], ["p2", "p7", "eMMC"])
+
+    def test_version_change_says_when_the_settings_partition_is_not_mounted(self):
+        session = FakeCameraSession(b"\x55" * 1024, setting_mounted=False)
         with rpc_client.WorkerClient.bootstrap(session, template_bytes=self.tpl, on_log=lambda _: None) as client:
-            with self.assertRaisesRegex(RuntimeError, "cnflasha2.*没有修改"):
+            with self.assertRaises(RuntimeError) as error:
                 client.write_dat4("6.02", "6.00")
+        self.assertRegex(str(error.exception), "没有在 /setting 挂载设置分区.*没有修改")
+        self.assertNotIn("机身", str(error.exception))
+
+    def test_unrecognised_p1_is_kept_but_is_not_called_original(self):
+        original, damaged = b"\x11" * 1024, b"\x33" * 1024
+
+        def state(raw):
+            if raw == damaged:
+                raise ValueError("p1chksum mismatch")
+            return dict(trust_state="stock_key_gate")
+
+        folder = self.root / "backups"
+        folder.mkdir()
+        with patch.object(toolbox_engine, "backups_root", return_value=folder), \
+             patch.object(toolbox_engine, "inspect_p1", side_effect=state):
+            saved = [toolbox_engine._save_p1_before_patch(raw, hashlib.sha256(raw).hexdigest(), "aabbccdd") for raw in (original, damaged)]
+            os.utime(saved[0], (1, 1))
+            listed = toolbox_engine.list_local_backups()
+        self.assertEqual([path.name.split("_2")[0] for path in saved], ["p1_orig", "p1_unrecognized"])
+        self.assertEqual(saved[1].read_bytes(), damaged)
+        self.assertEqual(listed["p1"][listed["p1_default"]]["name"], saved[0].name)
 
     def test_backup_of_an_already_patched_p1_is_not_named_original(self):
         import service_session
@@ -604,7 +635,7 @@ class RpcClientAndEngineTests(unittest.TestCase):
         cases = [("stock_key_gate", "p1_orig"), ("user_key_gate", "p1_orig"),
                  ("sd_signature_bypass", "p1_patched"), ("user_key_legacy_version_false", "p1_patched"),
                  ("stock_key_version_true", "p1_patched"), ("user_key_version_true", "p1_patched"),
-                 (ValueError("unknown updater"), "p1_orig"), (ImportError("missing module"), "p1_orig")]
+                 (ValueError("unknown updater"), "p1_unrecognized"), (ImportError("missing module"), "p1_unrecognized")]
         with patch.object(toolbox_engine, "backups_root", return_value=self.root):
             for number, (state, prefix) in enumerate(cases):
                 found = dict(side_effect=state) if isinstance(state, Exception) else dict(
