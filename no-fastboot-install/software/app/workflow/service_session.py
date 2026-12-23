@@ -31,7 +31,7 @@ from operation_session import operation_path
 from p1_patch_core import P1_BYTES, inspect_p1, plan_bypass, plan_restore
 from product_integrity import state_path, verify_release
 from product_version import VERSION
-from rpc_client import WorkerClient
+from rpc_client import WorkerClient, resolve_partitions
 import toolbox_engine as engine
 from version_bcd import encode_bcd
 
@@ -306,24 +306,20 @@ class ServiceManager:
         if not partitions:
             raise ValueError("请至少选择一个要备份的分区")
         client = self._require_active()
+        partitions = resolve_partitions(partitions, client.list_partitions())
         folder = self._new_folder("backup_usb")
         dest_dir = Path(output_dir).resolve() if output_dir else engine._body_backup_dir(self.body_tag)
         dest_dir.mkdir(parents=True, exist_ok=True)
         results = []
         for idx, name in enumerate(partitions, 1):
-            out_file = dest_dir / f"{name}_{engine.file_stamp()}.bin"
-            self._emit_line(f"[{idx}/{len(partitions)}] USB 流式备份 /dev/{name} -> {out_file.name}…")
+            self._emit_line(f"[{idx}/{len(partitions)}] USB 流式备份 /dev/{name}…")
 
             def on_prog(done_b, total_b, chunks, part_name=name):
                 tot = max(1, (total_b + 262144 - 1) // 262144) if total_b > 0 else chunks
                 self._emit_progress(chunks, tot, f"USB 备份 {part_name} ({done_b / 1048576:.1f}/{total_b / 1048576:.1f} MiB)")
 
-            with out_file.open("xb") as stream:
-                rec = client.read_partition_to_stream(name, stream, on_progress=on_prog)
-            sha_file = out_file.with_suffix(".bin.sha256")
-            sha_file.write_text(f"{rec['sha256']}  {out_file.name}\n", encoding="utf-8", newline="\n")
-            rec["local_path"] = str(out_file)
-            self._emit_line(f"备份完成：{out_file.name}（SHA-256: {rec['sha256'][:12]}…，整盘校验匹配）")
+            rec = engine.save_partition(client, name, dest_dir, on_prog)
+            self._emit_line(f"备份完成：{Path(rec['local_path']).name}（SHA-256: {rec['sha256'][:12]}…，整盘校验匹配）")
             results.append(rec)
 
         res = dict(

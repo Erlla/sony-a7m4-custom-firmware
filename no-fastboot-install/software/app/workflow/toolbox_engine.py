@@ -24,7 +24,8 @@ from local_json import atomic
 from operation_session import operation_path
 from p1_patch_core import P1_BYTES, inspect_p1, plan_bypass, plan_restore
 from product_version import VERSION
-from rpc_client import WorkerClient
+from rpc_client import WorkerClient, resolve_partitions
+from state_io import replace_state
 from user_provider import Provider, binding_path, enroll
 from version_bcd import encode_bcd, to_hex, version_tuple
 import wizard as flow_state
@@ -116,6 +117,21 @@ def _save_p1_backup(raw: bytes, sha_hex: str, prefix: str = "p1_cnflasha1", body
         dest.write_bytes(raw)
         (dest.with_suffix(".bin.sha256")).write_text(f"{sha_hex}  {dest.name}\n", encoding="utf-8", newline="\n")
     return dest
+
+
+def save_partition(client: WorkerClient, name: str, folder: Path, on_progress) -> dict:
+    """Copy one partition to the PC. It is called .bin.partial until the whole-partition hash matched."""
+    out_file = folder / f"{name}_{file_stamp()}.bin"
+    partial = out_file.with_suffix(".bin.partial")
+    if out_file.exists():
+        raise FileExistsError(f"备份文件已存在，没有覆盖：{out_file}")
+    with partial.open("xb") as stream:
+        record = client.read_partition_to_stream(name, stream, on_progress=on_progress)
+        stream.flush()
+        os.fsync(stream.fileno())
+    replace_state(partial, out_file)
+    out_file.with_suffix(".bin.sha256").write_text(f"{record['sha256']}  {out_file.name}\n", encoding="utf-8", newline="\n")
+    return dict(record, local_path=str(out_file))
 
 
 def _save_dat4_backup(version_str: str, body_tag: str | None = None) -> Path:
@@ -544,7 +560,7 @@ def run_backup_sd(
 
     def work(client: WorkerClient, _dir: Path) -> dict:
         results = []
-        for idx, name in enumerate(partitions, 1):
+        for idx, name in enumerate(resolve_partitions(partitions, client.list_partitions()), 1):
             print(f"[{idx}/{len(partitions)}] 正在板端直拷 /dev/{name} -> 相机 SD 卡…", flush=True)
 
             def on_sd_prog(done, total, stage, err):
@@ -583,20 +599,15 @@ def run_backup_pc(
         target_dir = Path(output_dir).resolve() if output_dir else _body_backup_dir(body_tag)
         target_dir.mkdir(parents=True, exist_ok=True)
         results = []
-        for idx, name in enumerate(partitions, 1):
-            out_file = target_dir / f"{name}_{file_stamp()}.bin"
-            print(f"[{idx}/{len(partitions)}] 正在经 USB 流式读回 /dev/{name} -> {out_file.name}…", flush=True)
+        for idx, name in enumerate(resolve_partitions(partitions, client.list_partitions()), 1):
+            print(f"[{idx}/{len(partitions)}] 正在经 USB 流式读回 /dev/{name}…", flush=True)
 
             def on_prog(done_b, total_b, chunks):
                 tot = max(1, (total_b + 262144 - 1) // 262144) if total_b > 0 else chunks
                 emit_progress(chunks, tot, f"USB 备份 {name} ({done_b / 1048576:.1f}/{total_b / 1048576:.1f} MiB)")
 
-            with out_file.open("xb") as stream:
-                res = client.read_partition_to_stream(name, stream, on_progress=on_prog)
-            sha_file = out_file.with_suffix(".bin.sha256")
-            sha_file.write_text(f"{res['sha256']}  {out_file.name}\n", encoding="utf-8", newline="\n")
-            res["local_path"] = str(out_file)
-            print(f"完成 {name} -> {out_file.name}（SHA-256: {res['sha256'][:12]}…）", flush=True)
+            res = save_partition(client, name, target_dir, on_prog)
+            print(f"完成 {name} -> {Path(res['local_path']).name}（SHA-256: {res['sha256'][:12]}…）", flush=True)
             results.append(res)
         return dict(camera_body_tag=body_tag, backups=results, output_dir=str(target_dir))
 

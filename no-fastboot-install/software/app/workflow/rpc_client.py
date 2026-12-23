@@ -227,6 +227,19 @@ def parse_partition_manifest(text: str) -> list[dict]:
     return result
 
 
+def resolve_partitions(names: list[str], listed: list[dict]) -> list[str]:
+    """Names as this camera lists them: some bodies show nflashaN as cnflashaN.
+
+    The reverse is refused, because nflashaN can be the encrypted view of cnflashaN.
+    """
+    present = {row["name"] for row in listed}
+    found = [name if name in present or f"c{name}" not in present else f"c{name}" for name in names]
+    missing = [name for name in found if name not in present]
+    if missing:
+        raise ValueError(f"相机的分区列表中没有 {', '.join(missing)}，尚未开始备份；请刷新分区列表后按实际名称选择")
+    return found
+
+
 class WorkerClient:
     """Single-session persistent RPC client over an open ResearchSession."""
 
@@ -480,6 +493,11 @@ class WorkerClient:
         if r["error"] == -84:
             actual_hex = to_hex(r["sha_a"][:2])
             raise RuntimeError(f"相机当前 dat4 版本与预期（{expected_current}）不符（实测字节 {actual_hex}），已拒绝写入")
+        if r["error"] == -19:
+            raise RuntimeError(
+                "相机没有把 /dev/nflasha2 挂载到 /setting（部分机身显示为 cnflasha2），"
+                "当前工具不支持这种分区名称，版本号没有修改"
+            )
         if r["error"] != 0:
             raise RpcProtocolError(f"修改 /setting/updater/dat4 失败 (errno={r['error']})")
         rb_version = decode_bcd(r["sha_a"][2:4])

@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import struct
 import sys
 import tempfile
@@ -78,7 +79,9 @@ class _FakeCameraError(RuntimeError):
 class FakeCameraSession:
     """In-memory deterministic A7M4 Jiritsu + RPC worker simulator."""
 
-    def __init__(self, p1_bytes: bytes, dat4_ver: str = "6.02", *, sd_error: int = 0, sd_flags: int = 1):
+    def __init__(self, p1_bytes: bytes, dat4_ver: str = "6.02", *, sd_error: int = 0, sd_flags: int = 1,
+                 names=("cnflasha1", "nflasha2", "nflasha8"), fail_read_at: int | None = None,
+                 changing: bool = False):
         self.wire = type("W", (), {"healthy": True})()
         self.files: dict[str, bytes] = {}
         self.selected: str | None = None
@@ -86,6 +89,10 @@ class FakeCameraSession:
         self.dat4 = bytearray(version_bcd.encode_bcd(dat4_ver))
         self.sd_error = sd_error
         self.sd_flags = sd_flags
+        self.names = names
+        self.fail_read_at = fail_read_at
+        self.changing = changing
+        self.targets: list[str] = []
         self.job_dir: str | None = None
         self.nonce: bytes | None = None
         self.expected_seq = 1
@@ -165,17 +172,21 @@ class FakeCameraSession:
             txt = (
                 "===PARTITIONS===\n"
                 "major minor #blocks name\n"
-                " 252 129 24512 cnflasha1\n"
-                " 252 2 65536 nflasha2\n"
-                " 252 8 32768 nflasha8\n"
+                f" 252 129 24512 {self.names[0]}\n"
+                f" 252 2 65536 {self.names[1]}\n"
+                f" 252 8 32768 {self.names[2]}\n"
                 "\n===MOUNTINFO===\n"
-                "10 1 252:2 / /setting rw,relatime - vfat /dev/nflasha2 rw\n"
+                f"10 1 252:2 / /setting rw,relatime - vfat /dev/{self.names[1]} rw\n"
             ).encode("utf-8")
             self.files[f"{self.job_dir}/out.bin"] = txt
             data_len = total_size = len(txt)
             r_sha_a = hashlib.sha256(txt).digest()
         elif op == rpc_client.OP_READ_BLOCK:
-            assert target == "cnflasha1"
+            assert target in self.names
+            if offset == 0:
+                self.targets.append(target)
+            if self.fail_read_at is not None and offset >= self.fail_read_at:
+                raise _FakeCameraError(0x10000004)
             total_size = len(self.p1)
             chunk = bytes(self.p1[offset:offset + length])
             self.files[f"{self.job_dir}/out.bin"] = chunk
@@ -183,10 +194,12 @@ class FakeCameraSession:
             r_sha_a = hashlib.sha256(chunk).digest()
         elif op == rpc_client.OP_HASH_BLOCK:
             total_size = len(self.p1)
-            r_sha_a = hashlib.sha256(self.p1).digest()
+            r_sha_a = hashlib.sha256(self.p1 + b"changed" * self.changing).digest()
         elif op == rpc_client.OP_WRITE_DAT4:
             exp_old, new_v = sha_a[:2], sha_a[2:4]
-            if bytes(self.dat4) != exp_old:
+            if self.names[1] != "nflasha2":
+                err = -19
+            elif bytes(self.dat4) != exp_old:
                 err = -84
                 r_sha_a = bytes(self.dat4).ljust(32, b"\x00")
             elif bytes(self.dat4) == new_v:
@@ -441,6 +454,105 @@ class RpcClientAndEngineTests(unittest.TestCase):
             self.assertTrue(out_file.is_file())
             self.assertEqual(out_file.read_bytes(), p1_orig)
             self.assertTrue(pc_res["backups"][0]["camera_hash_matched"])
+
+    def _backup_to_pc(self, kind, session, names):
+        """One backup through the window's service mode or the Agent action; returns its folder and result."""
+        import service_session
+
+        class FakeProvider:
+            def preflight(self, folder): pass
+            def bind(self, folder): pass
+            @contextmanager
+            def session(self, folder):
+                yield session
+
+        folder = Path(tempfile.mkdtemp(dir=self.root))
+        with patch.object(service_session, "operation_path", return_value=self.root / "runs"), \
+             patch.object(toolbox_engine, "operation_path", return_value=self.root / "runs"), \
+             patch.object(toolbox_engine, "backups_root", return_value=folder):
+            try:
+                if kind == "agent":
+                    return folder, toolbox_engine.run_backup_pc(
+                        names, output_dir=folder, auto_restore_usb=False,
+                        provider_factory=FakeProvider, template_bytes=self.tpl)
+                manager = service_session.ServiceManager(provider_factory=FakeProvider, template_bytes=self.tpl)
+                manager.enter_service()
+                return folder, manager.backup_pc(names, output_dir=str(folder))
+            except (RuntimeError, ValueError, OSError) as error:
+                return folder, error
+
+    def test_stopped_pc_backup_leaves_no_file_that_looks_complete(self):
+        content = b"\x55" * (700 * 1024)
+        for kind in ("service", "agent"):
+            for stop in (dict(fail_read_at=512 * 1024), dict(changing=True)):
+                with self.subTest(kind=kind, stop=stop):
+                    folder, error = self._backup_to_pc(kind, FakeCameraSession(content, **stop), ["cnflasha1"])
+                    self.assertIsInstance(error, RuntimeError)
+                    self.assertEqual([path.suffix for path in folder.iterdir()], [".partial"])
+
+    def test_verified_backup_survives_a_locked_file(self):
+        import state_io
+        content = b"\x55" * (300 * 1024)
+        in_use = OSError(13, "used by another process")
+        in_use.winerror = 32
+        errors, rename = [in_use], state_io._replace_once
+
+        def locked_once(source, target):
+            if errors:
+                raise errors.pop()
+            rename(source, target)
+
+        with patch.object(state_io, "_replace_once", side_effect=locked_once):
+            folder, result = self._backup_to_pc("service", FakeCameraSession(content), ["cnflasha1"])
+            self.assertEqual(Path(result["backups"][0]["local_path"]).read_bytes(), content)
+        with patch.object(state_io, "_replace_once", side_effect=PermissionError("folder is read-only")):
+            folder, error = self._backup_to_pc("agent", FakeCameraSession(content), ["cnflasha1"])
+            self.assertIsInstance(error, PermissionError)
+            self.assertEqual([path.read_bytes() for path in folder.iterdir()], [content])
+
+    def test_backup_is_on_disk_before_it_gets_its_name_and_never_replaces_another(self):
+        import state_io
+        steps, sync, rename = [], os.fsync, state_io._replace_once
+        with patch.object(toolbox_engine, "file_stamp", return_value="20260101_000000"), \
+             patch.object(os, "fsync", side_effect=lambda fd: (steps.append("sync"), sync(fd))), \
+             patch.object(state_io, "_replace_once", side_effect=lambda *paths: (steps.append("name"), rename(*paths))):
+            folder, result = self._backup_to_pc("agent", FakeCameraSession(b"\x55" * 1024), ["cnflasha1"])
+            first = Path(result["backups"][0]["local_path"])
+            self.assertEqual(steps[:2], ["sync", "name"])
+            with self.assertRaises(FileExistsError):
+                toolbox_engine.save_partition(None, "cnflasha1", folder, None)
+        self.assertEqual(first.read_bytes(), b"\x55" * 1024)
+
+    def test_backup_uses_the_partition_names_of_this_body(self):
+        wanted = ["cnflasha1", "nflasha2", "nflasha8"]
+        for kind in ("service", "agent"):
+            for names in (("cnflasha1", "nflasha2", "nflasha8"), ("cnflasha1", "cnflasha2", "cnflasha8")):
+                with self.subTest(kind=kind, names=names):
+                    session = FakeCameraSession(b"\x55" * 1024, names=names)
+                    folder, result = self._backup_to_pc(kind, session, wanted)
+                    self.assertEqual([row["partition"] for row in result["backups"]], list(names))
+                    self.assertEqual(session.targets, list(names))
+                    self.assertEqual(sorted(p.name.split("_")[0] for p in folder.glob("*.bin")), sorted(names))
+            with self.subTest(kind=kind, names="p1 is only listed as nflasha1"):
+                session = FakeCameraSession(b"\x55" * 1024, names=("nflasha1", "nflasha2", "nflasha8"))
+                folder, error = self._backup_to_pc(kind, session, wanted)
+                self.assertRegex(str(error), "cnflasha1")
+                self.assertEqual(session.targets, [])
+                self.assertEqual(list(folder.iterdir()), [])
+
+    def test_sd_backup_uses_the_partition_names_of_this_body(self):
+        session = FakeCameraSession(b"\x55" * 1024, names=("cnflasha1", "cnflasha2", "cnflasha8"))
+        with rpc_client.WorkerClient.bootstrap(session, template_bytes=self.tpl, on_log=lambda _: None) as client, \
+             patch.object(toolbox_engine, "operation_path", return_value=self.root / "runs"), \
+             patch.object(toolbox_engine, "_open_rpc_session", side_effect=lambda provider, folder, work, **_: work(client, folder)):
+            result = toolbox_engine.run_backup_sd(["cnflasha1", "nflasha2"], auto_restore_usb=False, provider_factory=object)
+        self.assertEqual([row["partition"] for row in result["backups"]], ["cnflasha1", "cnflasha2"])
+
+    def test_version_change_explains_an_unsupported_partition_name(self):
+        session = FakeCameraSession(b"\x55" * 1024, names=("cnflasha1", "cnflasha2", "cnflasha8"))
+        with rpc_client.WorkerClient.bootstrap(session, template_bytes=self.tpl, on_log=lambda _: None) as client:
+            with self.assertRaisesRegex(RuntimeError, "cnflasha2.*没有修改"):
+                client.write_dat4("6.02", "6.00")
 
     def test_multi_body_session_lock_and_per_body_backups(self):
         import provider as base_provider_mod
