@@ -141,7 +141,8 @@ try {
  if($devices.Count -ne 1 -or @(Get-PnpDevice -PresentOnly|Where-Object InstanceId -Like 'USB\VID_054C&PID_0336\*').Count){throw 'Connect one normal camera before preparing its driver.'}
  $id=$devices[0].InstanceId;$digest=[Security.Cryptography.SHA256]::Create()
  try{$body=[BitConverter]::ToString($digest.ComputeHash([Text.Encoding]::UTF8.GetBytes($id.ToUpperInvariant()))).Replace('-','')}finally{$digest.Dispose()}
- if($config.user_sid -ne $sid -or $body -ne $config.camera_instance_sha256){throw 'Camera or Windows user differs from the enrollment.'}
+ $multiBody=($null -ne $config.PSObject.Properties['body_scope'] -and $config.body_scope -eq 'any_single_ilce_7m4')
+ if($config.user_sid -ne $sid -or ((-not $multiBody) -and $body -ne $config.camera_instance_sha256)){throw 'Camera or Windows user differs from the enrollment.'}
  $camera=@{instance=$id;service=(Get-PnpDeviceProperty -InstanceId $id -KeyName DEVPKEY_Device_Service).Data;
   inf=(Get-PnpDeviceProperty -InstanceId $id -KeyName DEVPKEY_Device_DriverInfPath).Data;status=[string]$devices[0].Status}
  if($camera.service -eq 'USBSTOR' -and $camera.inf -eq 'usbstor.inf'){}else{

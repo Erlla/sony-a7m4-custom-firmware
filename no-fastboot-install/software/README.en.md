@@ -7,6 +7,7 @@ This is the canonical shared source for both the Windows x64 desktop toolbox and
 - 256 KiB streaming block reads (`< 1 MiB` camera tmpfs) with on-camera full-partition SHA-256 verification (`OP_HASH_BLOCK`).
 - A single-session preparation flow: full `p1` backup and compatibility inspection first (zero writes on incompatible firmware), atomic `/setting/updater/dat4` update to `6.00`, 4-site `/dev/cnflasha1` signature/version bypass (`libsdfileinputupdaterapi.so` + `libupdatercorecommon.so`), same-session independent full readback, and automatic normal-USB restore attempt.
 - A 4-tab desktop toolbox (`One-click Prepare`, `Version (dat4)`, `Updater & Restore (p1)`, `Partition Backup` to camera SD or PC).
+- Sequential multi-body ILCE-7M4 support (`body_scope = any_single_ilce_7m4`): one-time per-user driver setup works across multiple M4 bodies connected one at a time, with a strict per-session body lock (mid-operation swaps and simultaneous multi-camera connections remain blocked) and per-body backup directories (`backups/body_<8hex>/`).
 
 Version: `1.04`. Agent build: `1.04-agent-20261223-r1`. Architecture draws inspiration from [xcsilent/a7iv-video-extensions](https://github.com/xcsilent/a7iv-video-extensions) (GPLv3), [YuuLuo/a7c2-camera-tools](https://github.com/YuuLuo/a7c2-camera-tools), and [QAQLeonard/a7c2-tools](https://github.com/QAQLeonard/a7c2-tools).
 

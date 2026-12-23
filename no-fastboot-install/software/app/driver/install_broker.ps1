@@ -151,8 +151,9 @@ try {
    $outcome.relocated_failed_install=$failedInstall;$orphanRelocated=$true
   } elseif (-not $Repair) {
    $configuration=Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json
+   $multiBody=($null -ne $configuration.PSObject.Properties['body_scope'] -and $configuration.body_scope -eq 'any_single_ilce_7m4')
    if ($configuration.user_sid -ne $sid -or $configuration.task_folder -ne $taskPath -or
-       $configuration.camera_instance_sha256 -ne $bodyHash) { throw 'Existing setup belongs to a different user or camera.' }
+       ((-not $multiBody) -and $configuration.camera_instance_sha256 -ne $bodyHash)) { throw 'Existing setup belongs to a different user or camera.' }
    $expected=@($manifest.files.name)+@('camera_driver_native.dll')
    if ((@($configuration.files.name | Sort-Object) -join ',') -ne (@($expected | Sort-Object) -join ',')) { throw 'Existing driver setup differs; no replacement was made.' }
    foreach ($entry in $configuration.files) {
@@ -169,7 +170,8 @@ try {
   if ((Get-Item -LiteralPath $base).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Linked installation refused.' }
   $oldConfig=Get-Content -LiteralPath (Join-Path $base 'deployment.private.json') -Raw | ConvertFrom-Json
   if ($oldConfig.user_sid -ne $sid -or $oldConfig.task_folder -ne ('\M4CameraTool\'+$sid)) { throw 'Repair target differs.' }
-  if ($oldConfig.camera_instance_sha256 -ne $bodyHash) { throw 'Camera body differs from the original authorization.' }
+  $oldMultiBody=($null -ne $oldConfig.PSObject.Properties['body_scope'] -and $oldConfig.body_scope -eq 'any_single_ilce_7m4')
+  if ((-not $oldMultiBody) -and $oldConfig.camera_instance_sha256 -ne $bodyHash) { throw 'Camera body differs from the original authorization.' }
   $repairLock=[IO.File]::Open((Join-Path $base 'operation.lock'),[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
   $oldService=New-Object -ComObject 'Schedule.Service'; $oldService.Connect(); $oldFolder=$oldService.GetFolder($oldConfig.task_folder)
   $oldTasks=@($oldFolder.GetTasks(1))
@@ -268,7 +270,7 @@ try {
  if ($Repair -and (Test-Path -LiteralPath $assembly)) { Remove-Item -LiteralPath $assembly -Force }
  Add-Type -Path (Join-Path $base 'camera_port.cs') -OutputAssembly $assembly -OutputType Library
  $allFiles=@($manifest.files)+@([pscustomobject]@{name='camera_driver_native.dll';bytes=(Get-Item -LiteralPath $assembly).Length;sha256=(Get-FileHash -LiteralPath $assembly -Algorithm SHA256).Hash})
- $configuration=[ordered]@{schema=1;user_sid=$sid;camera_instance_sha256=$bodyHash;files=$allFiles;task_folder=('\M4CameraTool\'+$sid);modes=@('SelfTest','StageBind','Restore');triggers=@()}
+ $configuration=[ordered]@{schema=1;user_sid=$sid;body_scope='any_single_ilce_7m4';camera_instance_sha256=$bodyHash;files=$allFiles;task_folder=('\M4CameraTool\'+$sid);modes=@('SelfTest','StageBind','Restore');triggers=@()}
  $configPath=Join-Path $base 'deployment.private.json'
  $configuration | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $configPath -Encoding UTF8
  foreach ($path in @($assembly,$configPath,(Join-Path $base 'operation.lock'))) {

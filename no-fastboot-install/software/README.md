@@ -12,6 +12,7 @@
 2. **预编译单模板常驻 AArch64 RPC 工作器（零运行时编译）**：新增 `app/rpc_worker/libJit_template.so`（约 18 KiB，LZSS 压缩静态 worker + 128 B 配置槽位），每次连接只修补 128 字节 `M4BT0001` 槽位即直启。用户便携包不再携带 ~200 MiB `tools/zig`，总体积由约 255 MiB 降至约 60 MiB。
 3. **256 KiB 流式分块读与板端全盘校验**：`OP_READ_BLOCK` 每次复用单个 tmpfs 传输文件（占用 `< 1 MiB` 内存，替代旧版 766 个 32 KiB 文件），并结合 `OP_HASH_BLOCK` 做整盘 SHA-256 交叉校验。
 4. **4 页签桌面工具箱与同步 AI Agent API**：桌面端提供「一键准备升级」「版本号管理 (dat4)」「更新器与还原 (p1)」「分区备份（支持机身 SD 卡 `A7IV_BACKUP/` 直拷或 USB 流式传电脑）」；`--agent doctor/status/start/resume/recover-usb` CLI 入口保持兼容，同步切至 1.04 单会话流。
+5. **同一电脑逐台支持多台 M4 机身**：驱动授权改为“机型级初始化 + 单次会话动态锁机”（`body_scope = any_single_ilce_7m4`），不再把同一 Windows 账号永久锁死在第一台机身；每次操作仍严格要求同一时刻仅连接 1 台 M4、中途禁止换机，本地 `p1`/`dat4` 备份自动按机身指纹分目录存放（`backups/body_<8位指纹>/`）。
 
 固件兼容性仍按实际库内容与偏移规则判断，显示版本号不设白名单；若更新器不兼容，在任何写入（含 `dat4`）之前即中止，确保零写入。
 

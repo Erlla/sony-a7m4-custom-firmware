@@ -45,7 +45,8 @@ function Get-BrokerCamera {
     $id=$devices[0].InstanceId
     $digest=[Security.Cryptography.SHA256]::Create()
     try { $bodyHash=[BitConverter]::ToString($digest.ComputeHash([Text.Encoding]::UTF8.GetBytes($id.ToUpperInvariant()))).Replace('-','') } finally { $digest.Dispose() }
-    if ($bodyHash -ne $brokerConfig.camera_instance_sha256) { throw 'Connected camera differs from the authorized body.' }
+    $multiBody = ($null -ne $brokerConfig.PSObject.Properties['body_scope'] -and $brokerConfig.body_scope -eq 'any_single_ilce_7m4')
+    if ((-not $multiBody) -and $bodyHash -ne $brokerConfig.camera_instance_sha256) { throw 'Connected camera differs from the authorized body.' }
     [pscustomobject]@{instance=$id;service=(Get-PnpDeviceProperty -InstanceId $id -KeyName DEVPKEY_Device_Service).Data;
         inf=(Get-PnpDeviceProperty -InstanceId $id -KeyName DEVPKEY_Device_DriverInfPath).Data;status=$devices[0].Status}
 }

@@ -38,10 +38,31 @@ class Provider:
         self.legacy = module
         return module
 
+    def multi_body_enabled(self):
+        binding = getattr(self, 'binding', None) or {}
+        return binding.get('body_scope') == 'any_single_ilce_7m4'
+
+    def current_body_sha256(self):
+        return (getattr(self, 'session_instance_sha256', None)
+                or (getattr(self, 'binding', None) or {}).get('camera_instance_sha256')
+                or '')
+
+    def current_body_tag(self):
+        digest = self.current_body_sha256().lower()
+        return digest[:8] if len(digest) >= 8 else 'default'
+
     def same_body(self, state):
-        require(state['normal_count'] == 1 and len(state['normal']) == 1 and (state['service_count'] == 0), '请只连接这一台已绑定的 M4，并切至 USB 海量存储模式。')
+        require(state['normal_count'] == 1 and len(state['normal']) == 1 and (state['service_count'] == 0), '请只连接这一台 M4，并切至 USB 海量存储模式。')
         row = state['normal'][0]
-        require(hashlib.sha256(row['instance'].upper().encode()).hexdigest().lower() == self.binding['camera_instance_sha256'].lower(), '连接的不是已绑定机身。')
+        actual = hashlib.sha256(row['instance'].upper().encode()).hexdigest().lower()
+        if self.multi_body_enabled():
+            pinned_session = getattr(self, 'session_instance_sha256', None)
+            if pinned_session is None:
+                self.session_instance_sha256 = actual
+            else:
+                require(actual == pinned_session, '本次操作中途检测到机身变化，请保持同一台 M4 连接。')
+        else:
+            require(actual == self.binding['camera_instance_sha256'].lower(), '连接的不是已绑定机身。')
         require(row['status'] == 'OK', 'Windows camera status is not OK')
         return row
 
@@ -60,7 +81,8 @@ class Provider:
         helper = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(helper)
         backend = helper.backend(out)
-        with backend.ResearchSession(out / 'session', expected=self.binding['identity']) as session:
+        expected_identity = getattr(self, 'session_identity', None) if self.multi_body_enabled() else self.binding['identity']
+        with backend.ResearchSession(out / 'session', expected=expected_identity) as session:
             atomic(out / 'identity.private.json', session.identity)
             atomic(out / 'libraries.json', helper.libraries(session, out))
             yield session

@@ -53,16 +53,43 @@ def emit_progress(done: int, total: int, label: str = "") -> None:
     print(json.dumps(payload, ensure_ascii=False), flush=True)
 
 
+def _provider_body_tag(provider) -> str:
+    getter = getattr(provider, "current_body_tag", None)
+    if callable(getter):
+        raw = str(getter() or "").strip().lower()
+        if re.fullmatch(r"[0-9a-f]{8}", raw):
+            return f"body_{raw}"
+    return "default"
+
+
+def _body_backup_dir(body_tag: str | None) -> Path:
+    root = backups_root()
+    if body_tag and body_tag != "default" and re.fullmatch(r"body_[0-9a-f]{8}", body_tag):
+        target = root / body_tag
+        target.mkdir(parents=True, exist_ok=True)
+        return target
+    return root
+
+
 def list_local_backups() -> dict:
     root = backups_root()
     p1_files = []
     dat4_files = []
     other_files = []
-    for p in sorted(root.iterdir(), key=lambda x: x.stat().st_mtime, reverse=True):
-        if not p.is_file():
+    candidates: list[tuple[str, Path]] = []
+    for p in root.iterdir():
+        if p.is_file():
+            candidates.append(("默认", p))
+        elif p.is_dir() and re.fullmatch(r"body_[0-9a-f]{8}", p.name):
+            for child in p.iterdir():
+                if child.is_file():
+                    candidates.append((p.name, child))
+    for body_label, p in sorted(candidates, key=lambda pair: pair[1].stat().st_mtime, reverse=True):
+        if p.suffix.lower() == ".sha256":
             continue
         item = dict(
             name=p.name,
+            body=body_label,
             path=str(p),
             bytes=p.stat().st_size,
             mtime=datetime.fromtimestamp(p.stat().st_mtime).strftime("%Y-%m-%d %H:%M:%S"),
@@ -83,17 +110,17 @@ def list_local_backups() -> dict:
     return dict(root=str(root), p1=p1_files, dat4=dat4_files, other=other_files)
 
 
-def _save_p1_backup(raw: bytes, sha_hex: str, prefix: str = "p1_cnflasha1") -> Path:
-    dest = backups_root() / f"{prefix}_{file_stamp()}_{sha_hex[:8]}.bin"
+def _save_p1_backup(raw: bytes, sha_hex: str, prefix: str = "p1_cnflasha1", body_tag: str | None = None) -> Path:
+    dest = _body_backup_dir(body_tag) / f"{prefix}_{file_stamp()}_{sha_hex[:8]}.bin"
     if not dest.exists():
         dest.write_bytes(raw)
         (dest.with_suffix(".bin.sha256")).write_text(f"{sha_hex}  {dest.name}\n", encoding="utf-8", newline="\n")
     return dest
 
 
-def _save_dat4_backup(version_str: str) -> Path:
+def _save_dat4_backup(version_str: str, body_tag: str | None = None) -> Path:
     raw = encode_bcd(version_str)
-    dest = backups_root() / f"dat4_{version_str}_{file_stamp()}.orig"
+    dest = _body_backup_dir(body_tag) / f"dat4_{version_str}_{file_stamp()}.orig"
     dest.write_bytes(raw)
     return dest
 
@@ -211,12 +238,13 @@ def run_oneclick(
         flow_state.save(value, "PATCH_RUNNING", device_started=True)
 
         def work(client: WorkerClient, run_dir: Path) -> dict:
+            body_tag = _provider_body_tag(provider)
             # 1. Read full p1 & check compatibility BEFORE mutating a single byte on camera
             print("步骤 1/4：流式读取并备份完整 p1 分区（25,100,288 B）…", flush=True)
-            flow_state.save(value, "READ_STARTING")
+            flow_state.save(value, "READ_STARTING", camera_body_tag=body_tag)
             p1_raw, read_receipt = _stream_read_p1(client, "备份 p1")
-            p1_backup = _save_p1_backup(p1_raw, read_receipt["sha256"], prefix="p1_orig")
-            print(f"已保存原始 p1 备份：{p1_backup.name}（SHA-256: {read_receipt['sha256'][:12]}…）", flush=True)
+            p1_backup = _save_p1_backup(p1_raw, read_receipt["sha256"], prefix="p1_orig", body_tag=body_tag)
+            print(f"已保存原始 p1 备份：{p1_backup.name}（机身 {body_tag}，SHA-256: {read_receipt['sha256'][:12]}…）", flush=True)
 
             before_info = inspect_p1(p1_raw)
             print(f"更新器兼容性检查通过：{before_info['trust_label']}", flush=True)
@@ -235,8 +263,8 @@ def run_oneclick(
             cur_ver = status.get("dat4_version")
             if not cur_ver:
                 raise RuntimeError("未能读取相机当前 /setting/updater/dat4 版本号，已安全中止")
-            dat4_backup = _save_dat4_backup(cur_ver)
-            print(f"已保存原始版本号备份：{dat4_backup.name}（当前版本 {cur_ver}）", flush=True)
+            dat4_backup = _save_dat4_backup(cur_ver, body_tag=body_tag)
+            print(f"已保存原始版本号备份：{dat4_backup.name}（机身 {body_tag}，当前版本 {cur_ver}）", flush=True)
 
             if version_tuple(cur_ver) <= version_tuple(target_version):
                 dat4_res = dict(old_version=cur_ver, new_version=cur_ver, no_change=True, verified=True)
@@ -303,6 +331,7 @@ def run_oneclick(
                 print(f"独立完整回读验证通过：{final_info['trust_label']}。", flush=True)
 
             return dict(
+                camera_body_tag=body_tag,
                 dat4=dat4_res,
                 dat4_backup=str(dat4_backup),
                 p1_backup=str(p1_backup),
@@ -323,6 +352,7 @@ def run_oneclick(
             value,
             "COMPLETE",
             passed=True,
+            camera_body_tag=summary["camera_body_tag"],
             p1_operation_complete=True,
             ready_for_camera_install=True,
             firmware_written=summary["firmware_written"],
@@ -361,6 +391,7 @@ def run_inspect(
     provider = provider_factory() if provider_factory else _ensure_enrolled_and_provider()
 
     def work(client: WorkerClient, _dir: Path) -> dict:
+        body_tag = _provider_body_tag(provider)
         status = client.ping()
         parts = client.list_partitions()
         p1_info = None
@@ -368,10 +399,10 @@ def run_inspect(
         if read_p1:
             print("正在流式读取完整 p1 分区以检测更新器状态…", flush=True)
             p1_raw, receipt = _stream_read_p1(client, "读取 p1")
-            p1_backup = str(_save_p1_backup(p1_raw, receipt["sha256"], prefix="p1_inspect"))
+            p1_backup = str(_save_p1_backup(p1_raw, receipt["sha256"], prefix="p1_inspect", body_tag=body_tag))
             p1_info = inspect_p1(p1_raw)
             p1_info.pop("report", None)
-        return dict(worker_status=status, partitions=parts, p1=p1_info, p1_backup=p1_backup)
+        return dict(camera_body_tag=body_tag, worker_status=status, partitions=parts, p1=p1_info, p1_backup=p1_backup)
 
     data = _open_rpc_session(provider, folder, work, template_bytes=template_bytes)
     usb_state = _try_auto_restore_usb(provider, folder) if auto_restore_usb else {}
@@ -392,16 +423,17 @@ def run_set_version(
     provider = provider_factory() if provider_factory else _ensure_enrolled_and_provider()
 
     def work(client: WorkerClient, _dir: Path) -> dict:
+        body_tag = _provider_body_tag(provider)
         status = client.ping()
         cur_ver = status.get("dat4_version")
         if not cur_ver:
             raise RuntimeError("未能读取当前 /setting/updater/dat4 版本号")
-        backup = _save_dat4_backup(cur_ver)
-        print(f"已保存原始 dat4 备份：{backup.name}（原版本 {cur_ver}）", flush=True)
+        backup = _save_dat4_backup(cur_ver, body_tag=body_tag)
+        print(f"已保存原始 dat4 备份：{backup.name}（机身 {body_tag}，原版本 {cur_ver}）", flush=True)
         res = client.write_dat4(cur_ver, target_version)
         after = client.ping()
         print(f"版本号更新完成：{res['old_version']} -> {res['new_version']}（请重启相机使显示刷新）。", flush=True)
-        return dict(dat4=res, dat4_backup=str(backup), worker_status=after)
+        return dict(camera_body_tag=body_tag, dat4=res, dat4_backup=str(backup), worker_status=after)
 
     data = _open_rpc_session(provider, folder, work, template_bytes=template_bytes)
     usb_state = _try_auto_restore_usb(provider, folder) if auto_restore_usb else {}
@@ -420,14 +452,15 @@ def run_patch_p1(
     provider = provider_factory() if provider_factory else _ensure_enrolled_and_provider()
 
     def work(client: WorkerClient, run_dir: Path) -> dict:
+        body_tag = _provider_body_tag(provider)
         p1_raw, receipt = _stream_read_p1(client, "备份 p1")
-        backup = _save_p1_backup(p1_raw, receipt["sha256"], prefix="p1_orig")
+        backup = _save_p1_backup(p1_raw, receipt["sha256"], prefix="p1_orig", body_tag=body_tag)
         plan = plan_bypass(p1_raw, run_dir / "plan")
         if plan["no_change"]:
             print("p1 已处于四点免签放行状态，无需重复写入。", flush=True)
             final = plan["after"]
             final.pop("report", None)
-            return dict(no_change=True, p1_backup=str(backup), p1=final, commit=None)
+            return dict(camera_body_tag=body_tag, no_change=True, p1_backup=str(backup), p1=final, commit=None)
         commit_res = client.commit_p1_windows(
             plan["original_p1"],
             plan["candidate_p1"],
@@ -442,7 +475,7 @@ def run_patch_p1(
         if not final["bypass_ready"]:
             raise RuntimeError("回读后未达到四点放行状态")
         final.pop("report", None)
-        return dict(no_change=False, p1_backup=str(backup), p1=final, commit=commit_res)
+        return dict(camera_body_tag=body_tag, no_change=False, p1_backup=str(backup), p1=final, commit=commit_res)
 
     data = _open_rpc_session(provider, folder, work, template_bytes=template_bytes)
     usb_state = _try_auto_restore_usb(provider, folder) if auto_restore_usb else {}
@@ -464,14 +497,17 @@ def run_restore_p1(
     provider = provider_factory() if provider_factory else _ensure_enrolled_and_provider()
 
     def work(client: WorkerClient, run_dir: Path) -> dict:
+        body_tag = _provider_body_tag(provider)
+        if backup_path.parent.name.startswith("body_") and body_tag != "default" and backup_path.parent.name != body_tag:
+            print(f"提示：所选 p1 备份来自机身 {backup_path.parent.name}，当前连接机身为 {body_tag}（同型号同版本原厂 p1 镜像通常一致，继续按备份校验还原）。", flush=True)
         p1_raw, receipt = _stream_read_p1(client, "备份当前 p1")
-        cur_backup = _save_p1_backup(p1_raw, receipt["sha256"], prefix="p1_before_restore")
+        cur_backup = _save_p1_backup(p1_raw, receipt["sha256"], prefix="p1_before_restore", body_tag=body_tag)
         plan = plan_restore(p1_raw, backup_bytes, run_dir / "restore_plan")
         if plan["no_change"]:
             print("当前相机 p1 与所选备份完全一致，无需写入。", flush=True)
             final = plan["after"]
             final.pop("report", None)
-            return dict(no_change=True, source_desc=plan["source_desc"], p1_backup=str(cur_backup), p1=final, commit=None)
+            return dict(camera_body_tag=body_tag, no_change=True, source_desc=plan["source_desc"], p1_backup=str(cur_backup), p1=final, commit=None)
         print(f"正在还原 p1（{plan['source_desc']}，{len(plan['windows'])} 个差异窗口）…", flush=True)
         commit_res = client.commit_p1_windows(
             plan["original_p1"],
@@ -485,7 +521,7 @@ def run_restore_p1(
             raise RuntimeError("还原后独立回读哈希不符")
         final = inspect_p1(rb_raw)
         final.pop("report", None)
-        return dict(no_change=False, source_desc=plan["source_desc"], p1_backup=str(cur_backup), p1=final, commit=commit_res)
+        return dict(camera_body_tag=body_tag, no_change=False, source_desc=plan["source_desc"], p1_backup=str(cur_backup), p1=final, commit=commit_res)
 
     data = _open_rpc_session(provider, folder, work, template_bytes=template_bytes)
     usb_state = _try_auto_restore_usb(provider, folder) if auto_restore_usb else {}
@@ -543,9 +579,12 @@ def run_backup_pc(
     provider = provider_factory() if provider_factory else _ensure_enrolled_and_provider()
 
     def work(client: WorkerClient, _dir: Path) -> dict:
+        body_tag = _provider_body_tag(provider)
+        target_dir = Path(output_dir).resolve() if output_dir else _body_backup_dir(body_tag)
+        target_dir.mkdir(parents=True, exist_ok=True)
         results = []
         for idx, name in enumerate(partitions, 1):
-            out_file = dest_dir / f"{name}_{file_stamp()}.bin"
+            out_file = target_dir / f"{name}_{file_stamp()}.bin"
             print(f"[{idx}/{len(partitions)}] 正在经 USB 流式读回 /dev/{name} -> {out_file.name}…", flush=True)
 
             def on_prog(done_b, total_b, chunks):
@@ -559,7 +598,7 @@ def run_backup_pc(
             res["local_path"] = str(out_file)
             print(f"完成 {name} -> {out_file.name}（SHA-256: {res['sha256'][:12]}…）", flush=True)
             results.append(res)
-        return dict(backups=results, output_dir=str(dest_dir))
+        return dict(camera_body_tag=body_tag, backups=results, output_dir=str(target_dir))
 
     data = _open_rpc_session(provider, folder, work, template_bytes=template_bytes)
     usb_state = _try_auto_restore_usb(provider, folder) if auto_restore_usb else {}

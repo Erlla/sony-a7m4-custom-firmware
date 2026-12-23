@@ -139,12 +139,17 @@ class Provider(old.Provider):
         config_path = self.protected / 'deployment.private.json'
         require(sha(config_path) == self.binding['deployment_sha256'], '驱动配置已改变')
         config = read(config_path)
-        require(config['user_sid'] == self.binding['user_sid'] and config['camera_instance_sha256'].lower() == self.binding['camera_instance_sha256'].lower(), '机身或 Windows 用户不匹配')
+        multi = (self.binding.get('body_scope') == 'any_single_ilce_7m4'
+                 and config.get('body_scope') == 'any_single_ilce_7m4')
+        require(config['user_sid'] == self.binding['user_sid'] and (
+            multi or config['camera_instance_sha256'].lower() == self.binding['camera_instance_sha256'].lower()
+        ), '机身或 Windows 用户不匹配')
         for item in config['files']:
             path = local_under(self.protected, item['name'].replace('\\', '/'))
             require(sha(path).lower() == item['sha256'].lower(), '驱动文件已改变')
         require(shutil.disk_usage(CASE).free >= 2 * 1024 ** 3, '请至少保留 2 GiB 可用磁盘空间')
-        return dict(passed=True, hardware_operations=0, model='ILCE-7M4', scope='enrolled_user_body')
+        return dict(passed=True, hardware_operations=0, model='ILCE-7M4',
+                    scope='enrolled_user_multi_body' if multi else 'enrolled_user_body')
 
     def host(self, action, folder, mode=None, *, wait_seconds=None):
         require(ENROLLMENT.exists(), '请先完成首次配置')
@@ -253,15 +258,16 @@ class Provider(old.Provider):
             print('复用已就绪的 USB 驱动。', flush=True)
         atomic(folder / 'driver_readiness.json', dict(schema='m4-driver-readiness/1',
                reused=reuse, storage_volume_required=False,
-               camera_instance_sha256=self.binding['camera_instance_sha256'], inf=row['inf']))
+               camera_instance_sha256=self.current_body_sha256(), inf=row['inf']))
         backend_dir = ROOT / 'app/usb'
         sys.path.insert(0, str(backend_dir))
         module = importlib.import_module('usb_session')
         probe = module.load_backend()
         from normal_identity import wait_normal_identity, DescriptorReadError
+        expected_identity = getattr(self, 'session_identity', None) if self.multi_body_enabled() else self.binding.get('identity')
         try:
             device, identity, receipt = wait_normal_identity(probe,
-                expected=self.binding.get('identity'), instance_serial=row['instance'].rsplit('\\', 1)[-1])
+                expected=expected_identity, instance_serial=row['instance'].rsplit('\\', 1)[-1])
         except DescriptorReadError as error:
             atomic(folder / 'usb_identity.json', error.report)
             raise
@@ -269,10 +275,15 @@ class Provider(old.Provider):
             atomic(folder / 'usb_identity.json', receipt)
         finally:
             probe.usb.util.dispose_resources(device)
-        require(self.binding.get('identity') in (None, identity), 'USB 机身身份发生变化')
-        if self.binding.get('identity') is None:
-            self.binding['identity'] = identity
-            atomic(ENROLLMENT, self.binding)
+        if self.multi_body_enabled():
+            prior_session_id = getattr(self, 'session_identity', None)
+            require(prior_session_id in (None, identity), '本次操作中途 USB 机身身份发生变化')
+            self.session_identity = identity
+        else:
+            require(self.binding.get('identity') in (None, identity), 'USB 机身身份发生变化')
+            if self.binding.get('identity') is None:
+                self.binding['identity'] = identity
+                atomic(ENROLLMENT, self.binding)
 
 def enroll():
     """Explicit GUI action; a fresh machine needs normal Windows UAC approval."""
@@ -323,4 +334,8 @@ def enroll():
     require(not ENROLLMENT.exists(), '初始化结果已存在')
     atomic(ENROLLMENT, binding)
     Provider().check()
-    return dict(passed=True, scope='current_windows_user_and_one_body', firmware_operations=0)
+    return dict(
+        passed=True,
+        scope='current_windows_user_multi_body' if binding.get('body_scope') == 'any_single_ilce_7m4' else 'current_windows_user_and_one_body',
+        firmware_operations=0,
+    )

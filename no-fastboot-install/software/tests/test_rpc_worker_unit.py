@@ -442,6 +442,51 @@ class RpcClientAndEngineTests(unittest.TestCase):
             self.assertEqual(out_file.read_bytes(), p1_orig)
             self.assertTrue(pc_res["backups"][0]["camera_hash_matched"])
 
+    def test_multi_body_session_lock_and_per_body_backups(self):
+        import provider as base_provider_mod
+        cam_a = r"USB\VID_054C&PID_0DA5\CAMERA_A_001"
+        cam_b = r"USB\VID_054C&PID_0DA5\CAMERA_B_002"
+        sha_a = hashlib.sha256(cam_a.upper().encode()).hexdigest()
+        sha_b = hashlib.sha256(cam_b.upper().encode()).hexdigest()
+
+        p1 = base_provider_mod.Provider()
+        p1.binding = dict(body_scope="any_single_ilce_7m4", camera_instance_sha256=sha_a)
+        state_a = dict(normal_count=1, service_count=0, normal=[dict(instance=cam_a, status="OK")])
+        state_b = dict(normal_count=1, service_count=0, normal=[dict(instance=cam_b, status="OK")])
+        state_both = dict(normal_count=2, service_count=0, normal=[dict(instance=cam_a, status="OK"), dict(instance=cam_b, status="OK")])
+
+        # Provider #1 locks onto Camera A for this operation
+        self.assertEqual(p1.same_body(state_a)["instance"], cam_a)
+        self.assertEqual(p1.current_body_tag(), sha_a[:8])
+        # Mid-operation swap to Camera B is strictly rejected
+        with self.assertRaisesRegex(ValueError, "机身变化"):
+            p1.same_body(state_b)
+        # Simultaneous 2 cameras are strictly rejected
+        with self.assertRaises(ValueError):
+            p1.same_body(state_both)
+
+        # Fresh Provider #2 on the same computer smoothly locks onto Camera B
+        p2 = base_provider_mod.Provider()
+        p2.binding = dict(body_scope="any_single_ilce_7m4", camera_instance_sha256=sha_a)
+        self.assertEqual(p2.same_body(state_b)["instance"], cam_b)
+        self.assertEqual(p2.current_body_tag(), sha_b[:8])
+
+        # Verify per-body backup grouping & listing
+        with patch.object(toolbox_engine, "backups_root", return_value=self.root / "multi_backups"):
+            (self.root / "multi_backups").mkdir(exist_ok=True)
+            tag_a = toolbox_engine._provider_body_tag(p1)
+            tag_b = toolbox_engine._provider_body_tag(p2)
+            self.assertEqual(tag_a, f"body_{sha_a[:8]}")
+            self.assertEqual(tag_b, f"body_{sha_b[:8]}")
+            pa = toolbox_engine._save_dat4_backup("6.02", body_tag=tag_a)
+            pb = toolbox_engine._save_dat4_backup("6.01", body_tag=tag_b)
+            self.assertEqual(pa.parent.name, tag_a)
+            self.assertEqual(pb.parent.name, tag_b)
+            listed = toolbox_engine.list_local_backups()
+            bodies = {item["body"]: item["version"] for item in listed["dat4"]}
+            self.assertEqual(bodies[tag_a], "6.02")
+            self.assertEqual(bodies[tag_b], "6.01")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

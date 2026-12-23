@@ -392,11 +392,21 @@ class App:
             self.local_backups = toolbox_engine.list_local_backups()
         except Exception:
             pass
-        dat4_items = [f"{item['name']}（版本 {item.get('version', '?')}）" for item in self.local_backups.get('dat4', [])]
+        dat4_items = [
+            f"[{item['body']}] {item['name']}（版本 {item.get('version', '?')}）"
+            if item.get('body') and item['body'] != '默认'
+            else f"{item['name']}（版本 {item.get('version', '?')}）"
+            for item in self.local_backups.get('dat4', [])
+        ]
         self.dat4_combo['values'] = dat4_items
         if dat4_items and not self.dat4_backup_var.get():
             self.dat4_backup_var.set(dat4_items[0])
-        p1_items = [f"{item['name']}（{format_bytes(item['bytes'])}）" for item in self.local_backups.get('p1', [])]
+        p1_items = [
+            f"[{item['body']}] {item['name']}（{format_bytes(item['bytes'])}）"
+            if item.get('body') and item['body'] != '默认'
+            else f"{item['name']}（{format_bytes(item['bytes'])}）"
+            for item in self.local_backups.get('p1', [])
+        ]
         self.p1_combo['values'] = p1_items
         if p1_items and not self.p1_backup_var.get():
             self.p1_backup_var.set(p1_items[0])
@@ -527,7 +537,8 @@ class App:
             messagebox.showinfo('未选择备份', '请先选择一份本地已保存的 p1 备份。', parent=self.root)
             return
         chosen = items[idx]['path']
-        if not messagebox.askokcancel('确认还原 p1', f'即将还原本地备份：\n{items[idx]["name"]}\n\n还原前会先备份当前 p1，是否继续？', parent=self.root):
+        body_note = f"（来源机身：{items[idx]['body']}）" if items[idx].get('body') and items[idx]['body'] != '默认' else ''
+        if not messagebox.askokcancel('确认还原 p1', f'即将还原本地备份：\n{items[idx]["name"]}{body_note}\n\n还原前会先备份当前 p1，是否继续？', parent=self.root):
             return
         self.run('toolbox-restore-p1', ['--backup', chosen])
 

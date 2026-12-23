@@ -33,9 +33,10 @@ $service=@(Get-PnpDevice -PresentOnly | Where-Object { $_.InstanceId -like 'USB\
 if ($camera.Count -ne 1 -or $service.Count) { throw 'Connect exactly one normal ILCE-7M4.' }
 $hash=[Security.Cryptography.SHA256]::Create()
 try { $bodyHash=[BitConverter]::ToString($hash.ComputeHash([Text.Encoding]::UTF8.GetBytes($camera[0].InstanceId.ToUpperInvariant()))).Replace('-','').ToLowerInvariant() } finally { $hash.Dispose() }
-if ($bodyHash -ne $config.camera_instance_sha256.ToLowerInvariant()) { throw 'Connected body differs from the Windows driver enrollment.' }
+$multiBody=($null -ne $config.PSObject.Properties['body_scope'] -and $config.body_scope -eq 'any_single_ilce_7m4')
+if ((-not $multiBody) -and $bodyHash -ne $config.camera_instance_sha256.ToLowerInvariant()) { throw 'Connected body differs from the Windows driver enrollment.' }
 if ((Get-PnpDeviceProperty -InstanceId $camera[0].InstanceId -KeyName DEVPKEY_Device_Service).Data -ne 'USBSTOR') { throw 'Restore ordinary USB before setup.' }
-$record=[ordered]@{schema='m4-user-enrollment/1';model='ILCE-7M4';identity=$null;user_sid=$sid;camera_instance_sha256=$bodyHash;
+$record=[ordered]@{schema='m4-user-enrollment/1';model='ILCE-7M4';body_scope=$(if($multiBody){'any_single_ilce_7m4'}else{'single_body'});identity=$null;user_sid=$sid;camera_instance_sha256=$bodyHash;
  deployment_sha256=(Get-FileHash -LiteralPath $configPath -Algorithm SHA256).Hash.ToLowerInvariant();created_utc=[DateTime]::UtcNow.ToString('o');firmware_operations=0}
 if (Test-Path -LiteralPath $Output) { throw 'Setup output already exists.' }
 $record | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $Output -Encoding UTF8
