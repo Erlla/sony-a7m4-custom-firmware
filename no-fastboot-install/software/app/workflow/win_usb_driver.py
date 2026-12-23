@@ -125,6 +125,10 @@ def enumerate_sony_usb() -> list[dict]:
         ctypes.POINTER(wintypes.ULONG), ctypes.POINTER(wintypes.ULONG), wintypes.DWORD, wintypes.ULONG,
     ]
     cfgmgr32.CM_Get_DevNode_Status.restype = wintypes.ULONG
+    cfgmgr32.CM_Get_Parent.argtypes = [ctypes.POINTER(wintypes.DWORD), wintypes.DWORD, wintypes.ULONG]
+    cfgmgr32.CM_Get_Parent.restype = wintypes.ULONG
+    cfgmgr32.CM_Get_Device_IDW.argtypes = [wintypes.DWORD, wintypes.LPWSTR, wintypes.ULONG, wintypes.ULONG]
+    cfgmgr32.CM_Get_Device_IDW.restype = wintypes.ULONG
 
     DIGCF_PRESENT = 0x02
     DIGCF_ALLCLASSES = 0x04
@@ -170,6 +174,23 @@ def enumerate_sony_usb() -> list[dict]:
             service = read_reg_str(4)    # SPDRP_SERVICE
             friendly = read_reg_str(12)  # SPDRP_FRIENDLYNAME
 
+            port_num = 0
+            port_buf = wintypes.DWORD(0)
+            reg_t = wintypes.DWORD()
+            sz = wintypes.DWORD()
+            if setupapi.SetupDiGetDeviceRegistryPropertyW(
+                handle, ctypes.byref(info), 28, ctypes.byref(reg_t),
+                ctypes.byref(port_buf), ctypes.sizeof(port_buf), ctypes.byref(sz),
+            ):
+                port_num = int(port_buf.value)
+
+            parent_id = ""
+            parent_inst = wintypes.DWORD(0)
+            if cfgmgr32.CM_Get_Parent(ctypes.byref(parent_inst), info.DevInst, 0) == 0:
+                pbuf = ctypes.create_unicode_buffer(512)
+                if cfgmgr32.CM_Get_Device_IDW(parent_inst.value, pbuf, len(pbuf), 0) == 0:
+                    parent_id = pbuf.value
+
             dev_flags = wintypes.ULONG()
             dev_problem = wintypes.ULONG()
             cm_rc = cfgmgr32.CM_Get_DevNode_Status(ctypes.byref(dev_flags), ctypes.byref(dev_problem), info.DevInst, 0)
@@ -183,6 +204,8 @@ def enumerate_sony_usb() -> list[dict]:
                     name=friendly or desc or f"Sony 054C:{pid.upper()}",
                     status=status,
                     problem=int(dev_problem.value),
+                    parent=parent_id,
+                    port=port_num,
                 )
             )
     finally:
@@ -334,8 +357,13 @@ def _run_elevated_entry(action: str, evidence_dir: Path, on_line=None) -> dict:
     evidence_dir = Path(evidence_dir).resolve()
     evidence_dir.mkdir(parents=True, exist_ok=True)
     token = uuid.uuid4().hex[:8]
-    result_path = evidence_dir / f"{action}_{token}_result.json"
-    log_path = evidence_dir / f"{action}_{token}.log"
+    # Use user TEMP for IPC files so explicit user-SID ACLs apply even when
+    # the workspace drive uses OWNER RIGHTS-only ACLs across UAC elevation.
+    ipc_dir = Path(tempfile.mkdtemp(prefix=f"m4-uac-{action}-"))
+    result_path = ipc_dir / f"{action}_{token}_result.json"
+    log_path = ipc_dir / f"{action}_{token}.log"
+    log_path.write_bytes(b"")
+    result_path.write_bytes(b"")
 
     python_exe = Path(sys.executable).with_name("python.exe")
     if not python_exe.is_file():
@@ -404,10 +432,13 @@ def _run_elevated_entry(action: str, evidence_dir: Path, on_line=None) -> dict:
         nonlocal offset, buf
         raw = b""
         if log_path.exists():
-            with log_path.open("rb") as f:
-                f.seek(offset)
-                raw = f.read()
-                offset = f.tell()
+            try:
+                with log_path.open("rb") as f:
+                    f.seek(offset)
+                    raw = f.read()
+                    offset = f.tell()
+            except OSError:
+                return
         text = decoder.decode(raw, final=final)
         if text:
             buf += text
@@ -434,12 +465,35 @@ def _run_elevated_entry(action: str, evidence_dir: Path, on_line=None) -> dict:
         kernel32.CloseHandle(info.hProcess)
     pump_log(True)
 
-    if result_path.exists():
-        data = json.loads(result_path.read_text("utf-8"))
-        if data.get("passed"):
-            return data
-        raise RuntimeError(str(data.get("error") or f"驱动操作未完成（退出码 {exit_code.value}）"))
-    raise RuntimeError(f"管理员驱动进程未返回结果（退出码 {exit_code.value}），请查看日志。")
+    try:
+        if log_path.exists():
+            try:
+                (evidence_dir / log_path.name).write_bytes(log_path.read_bytes())
+            except OSError:
+                pass
+        raw_res = result_path.read_text("utf-8").strip() if result_path.exists() else ""
+        if raw_res:
+            data = json.loads(raw_res)
+            try:
+                atomic(evidence_dir / result_path.name, data)
+            except OSError:
+                pass
+            if data.get("passed") or data.get("phase"):
+                if not data.get("passed") and data.get("error"):
+                    raise RuntimeError(str(data["error"]))
+                return data
+            raise RuntimeError(str(data.get("error") or f"驱动操作未完成（退出码 {exit_code.value}）"))
+        raise RuntimeError(f"管理员驱动进程未返回结果（退出码 {exit_code.value}），请查看日志。")
+    finally:
+        for p in (log_path, result_path):
+            try:
+                p.unlink(missing_ok=True)
+            except OSError:
+                pass
+        try:
+            ipc_dir.rmdir()
+        except OSError:
+            pass
 
 
 # ---------------------------------------------------------------------------
@@ -518,6 +572,18 @@ def _update_pnp_driver(hardware_id: str, inf_path: Path) -> bool:
     return bool(reboot.value)
 
 
+def _write_result_preserving_owner(path: Path, payload: dict) -> None:
+    """Write result JSON in-place when pre-created so non-elevated caller keeps read ACL."""
+    text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+    if path.exists():
+        with path.open("w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+    else:
+        atomic(path, payload)
+
+
 def run_driver_bind_elevated(result_path: Path, log_path: Path) -> int:
     """Executed inside the elevated child process to install/bind M4 WinUSB drivers."""
     log_path = Path(log_path)
@@ -582,13 +648,106 @@ def run_driver_bind_elevated(result_path: Path, log_path: Path) -> int:
             body_tag=after["body_tag"],
             phase="WINDOWS_RESTART_REQUIRED" if (reboot and not ready) else "WINUSB_READY",
         )
-        atomic(result_path, res)
+        _write_result_preserving_owner(result_path, res)
         log("M4 WinUSB 驱动已就绪。")
         return 0
     except BaseException as err:
         log(f"驱动绑定失败：{err}")
-        atomic(result_path, dict(passed=False, error=str(err)))
+        _write_result_preserving_owner(result_path, dict(passed=False, error=str(err)))
         return 1
+
+
+def _cycle_camera_usb_port(parent_id: str, port_num: int, log_fn) -> bool:
+    """Safely cycle ONLY the verified Sony 054C:0DA5 USB hub port to unblock pnputil/USBSTOR."""
+    if os.name != "nt" or not parent_id or not parent_id.upper().startswith("USB\\") or not (1 <= port_num <= 255):
+        return False
+    import struct
+    class GUID(ctypes.Structure):
+        _fields_ = [("Data1", wintypes.DWORD), ("Data2", wintypes.WORD), ("Data3", wintypes.WORD), ("Data4", wintypes.BYTE * 8)]
+    # GUID_DEVINTERFACE_USB_HUB = {f18a0e88-c30c-11d0-8815-00a0c906bed8}
+    hub_guid = GUID(0xF18A0E88, 0xC30C, 0x11D0, (wintypes.BYTE * 8)(0x88, 0x15, 0x00, 0xA0, 0xC9, 0x06, 0xBE, 0xD8))
+    cfgmgr32 = ctypes.WinDLL("cfgmgr32", use_last_error=True)
+    cfgmgr32.CM_Get_Device_Interface_List_SizeW.argtypes = [ctypes.POINTER(wintypes.ULONG), ctypes.POINTER(GUID), wintypes.LPCWSTR, wintypes.ULONG]
+    cfgmgr32.CM_Get_Device_Interface_List_SizeW.restype = wintypes.ULONG
+    cfgmgr32.CM_Get_Device_Interface_ListW.argtypes = [ctypes.POINTER(GUID), wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.ULONG, wintypes.ULONG]
+    cfgmgr32.CM_Get_Device_Interface_ListW.restype = wintypes.ULONG
+
+    length = wintypes.ULONG(0)
+    if cfgmgr32.CM_Get_Device_Interface_List_SizeW(ctypes.byref(length), ctypes.byref(hub_guid), parent_id, 0) != 0 or length.value < 2:
+        return False
+    buf = ctypes.create_unicode_buffer(length.value)
+    if cfgmgr32.CM_Get_Device_Interface_ListW(ctypes.byref(hub_guid), parent_id, buf, length.value, 0) != 0:
+        return False
+    hub_paths = [p for p in buf[:length.value].split("\x00") if p]
+    if len(hub_paths) != 1:
+        return False
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p]
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.DeviceIoControl.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
+    kernel32.DeviceIoControl.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+    handle = kernel32.CreateFileW(hub_paths[0], 0x40000000, 3, None, 3, 0, None)
+    if not handle or handle == INVALID_HANDLE_VALUE:
+        return False
+    try:
+        info = ctypes.create_string_buffer(256)
+        struct.pack_into("<I", info, 0, port_num)
+        returned = wintypes.DWORD(0)
+        if not kernel32.DeviceIoControl(handle, 0x00220448, info, 256, info, 256, ctypes.byref(returned), None):
+            return False
+        raw = info.raw[:returned.value]
+        if len(raw) < 35:
+            return False
+        vendor, product = struct.unpack_from("<HH", raw, 12)
+        is_hub = raw[24]
+        conn_status = struct.unpack_from("<I", raw, 31)[0]
+        if vendor != 0x054C or product != 0x0DA5 or is_hub != 0 or conn_status != 1:
+            return False
+        log_fn(f"正在对相机所在 USB 端口（端口 {port_num}）执行一次软重枚举以加速恢复…")
+        cycle_buf = ctypes.create_string_buffer(8)
+        struct.pack_into("<I", cycle_buf, 0, port_num)
+        ret2 = wintypes.DWORD(0)
+        return bool(kernel32.DeviceIoControl(handle, 0x00220444, cycle_buf, 8, cycle_buf, 8, ctypes.byref(ret2), None))
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _run_pnputil_uninstall_with_port_nudge(pnputil: str, name: str, log_fn, *, force: bool = False) -> int:
+    """Run pnputil /delete-driver and pulse the camera's USB port once if Windows waits >8s after switching to USBSTOR."""
+    cmd = [pnputil, "/delete-driver", name, "/uninstall"]
+    if force:
+        cmd.append("/force")
+    flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=flags)
+    started = time.monotonic()
+    nudged = False
+    while proc.poll() is None:
+        if not nudged and (time.monotonic() - started) >= 8.0:
+            try:
+                snap = inspect_camera_usb()
+                if snap["normal"] and snap["normal"][0]["service"].lower() == "usbstor":
+                    row = snap["normal"][0]
+                    if _cycle_camera_usb_port(row.get("parent", ""), int(row.get("port", 0)), log_fn):
+                        nudged = True
+            except Exception:
+                pass
+        if (time.monotonic() - started) >= 180.0:
+            proc.kill()
+            raise RuntimeError(f"卸载驱动包 {name} 超时（180 秒），请拔插 USB 后重试。")
+        time.sleep(0.5)
+    out_b, err_b = proc.communicate(timeout=10)
+    for raw in (out_b, err_b):
+        txt = _decode_windows_output(raw).strip()
+        if txt:
+            for ln in txt.splitlines():
+                if ln.strip():
+                    log_fn(ln)
+    return int(proc.returncode)
 
 
 def run_driver_restore_elevated(result_path: Path, log_path: Path) -> int:
@@ -619,7 +778,10 @@ def run_driver_restore_elevated(result_path: Path, log_path: Path) -> int:
             log(f"正在备份驱动包 {name}（目标 PID: {', '.join(pkg['pids'])}）…")
             _run_tool([pnputil, "/export-driver", name, str(exp_dir)], log)
             log(f"正在卸载驱动包 {name}…")
-            rc, _, _ = _run_tool([pnputil, "/delete-driver", name, "/uninstall"], log)
+            rc = _run_pnputil_uninstall_with_port_nudge(pnputil, name, log, force=False)
+            if rc not in (0, 3010):
+                log(f"常规卸载 {name} 返回 {rc}，尝试强制卸载该 M4 专属驱动包…")
+                rc = _run_pnputil_uninstall_with_port_nudge(pnputil, name, log, force=True)
             if rc not in (0, 3010):
                 raise RuntimeError(f"卸载驱动包 {name} 失败（退出码 {rc}）")
             removed.append(name)
@@ -664,12 +826,12 @@ def run_driver_restore_elevated(result_path: Path, log_path: Path) -> int:
             reboot_required=reboot,
             usbstor_seen=usbstor_seen,
         )
-        atomic(result_path, res)
+        _write_result_preserving_owner(result_path, res)
         log(msg)
         return 0
     except BaseException as err:
         log(f"恢复普通 USB 失败：{err}")
-        atomic(result_path, dict(passed=False, error=str(err)))
+        _write_result_preserving_owner(result_path, dict(passed=False, error=str(err)))
         return 1
 
 
