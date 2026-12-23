@@ -2,7 +2,7 @@
 
 桌面端与 AI Agent 使用本目录的同一套预编译相机工作器、版本管理、p1 免签放行与连接恢复逻辑。普通用户下载成品，不需要 Python、Git 或编译器。
 
-- [桌面下载](https://github.com/Erlla/sony-a7m4-custom-firmware/releases/tag/A7M4-ToolKit-v0.1.2)
+- [桌面下载（1.04）](https://github.com/Erlla/sony-a7m4-custom-firmware/releases/tag/M4%E7%9B%B8%E6%9C%BA%E5%B7%A5%E5%85%B7-v0.1.4)
 - [AI Agent 入口](../agent/README.md) · [操作提示词](../agent/PROMPT.zh-CN.md) · [资源清单](../agent/resources.json)
 - [English](README.en.md) · [构建与发布](RELEASING.md) · [源码来源](SOURCE.json)
 

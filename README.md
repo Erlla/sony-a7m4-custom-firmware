@@ -106,7 +106,7 @@ https://github.com/Erlla/sony-a7m4-custom-firmware/blob/main/no-fastboot-install
 
 ---
 
-固件安装包（`BODYDATA.DAT`）和 Windows 版 M4 相机工具请前往 [Releases](https://github.com/Erlla/sony-a7m4-custom-firmware/releases) 下载，两者可能在不同的 Release 中。Fastboot 工具包 `A7M4-Fastboot-Windows-x64.zip` 目前附在 [v0.1.1](https://github.com/Erlla/sony-a7m4-custom-firmware/releases/tag/A7M4-ToolKit-v0.1.1)。各端工具均不会自动校验存储卡上的固件包内容，请务必核对文件来源、SHA-256 与安装前置条件。
+固件安装包（`BODYDATA.DAT`）和 Windows 版 M4 相机工具请前往 [Releases](https://github.com/Erlla/sony-a7m4-custom-firmware/releases) 下载，两者可能在不同的 Release 中，工具 Release 名称里的版本号也不代表固件版本。Fastboot 工具包 `A7M4-Fastboot-Windows-x64.zip` 目前附在 [v0.1.1](https://github.com/Erlla/sony-a7m4-custom-firmware/releases/tag/A7M4-ToolKit-v0.1.1)。各端工具均不会自动校验存储卡上的固件包内容，请务必核对文件来源、SHA-256 与安装前置条件。
 
 <a id="二修改方法"></a>
 
