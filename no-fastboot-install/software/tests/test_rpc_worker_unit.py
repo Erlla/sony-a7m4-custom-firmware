@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 SOFTWARE = Path(__file__).resolve().parents[1]
@@ -517,11 +518,12 @@ class RpcClientAndEngineTests(unittest.TestCase):
         import state_io
         steps, sync, rename = [], os.fsync, state_io._replace_once
         with patch.object(toolbox_engine, "file_stamp", return_value="20260101_000000"), \
-             patch.object(os, "fsync", side_effect=lambda fd: (steps.append("sync"), sync(fd))), \
+             patch.object(os, "fsync", side_effect=lambda fd: (steps.append(("sync", os.fstat(fd).st_size)), sync(fd))), \
              patch.object(state_io, "_replace_once", side_effect=lambda *paths: (steps.append("name"), rename(*paths))):
             folder, result = self._backup_to_pc("agent", FakeCameraSession(b"\x55" * 1024), ["cnflasha1"])
             first = Path(result["backups"][0]["local_path"])
-            self.assertEqual(steps[:2], ["sync", "name"])
+            self.assertEqual(steps[:2], [("sync", 1024), "name"])
+            self.assertEqual(Path(str(first) + ".sha256").read_text("utf-8"), f"{hashlib.sha256(first.read_bytes()).hexdigest()}  {first.name}\n")
             with self.assertRaises(FileExistsError):
                 toolbox_engine.save_partition(None, "cnflasha1", folder, None)
         self.assertEqual(first.read_bytes(), b"\x55" * 1024)
@@ -578,10 +580,11 @@ class RpcClientAndEngineTests(unittest.TestCase):
         folder.mkdir()
         with patch.object(toolbox_engine, "backups_root", return_value=folder), \
              patch.object(toolbox_engine, "inspect_p1", side_effect=state):
-            saved = [toolbox_engine._save_p1_before_patch(raw, hashlib.sha256(raw).hexdigest(), "aabbccdd") for raw in (original, damaged)]
+            saved = [toolbox_engine._save_p1_before_patch(raw, hashlib.sha256(raw).hexdigest(), "body_aabbccdd") for raw in (original, damaged)]
             os.utime(saved[0], (1, 1))
-            listed = toolbox_engine.list_local_backups()
+            listed = toolbox_engine.list_local_backups("body_aabbccdd")
         self.assertEqual([path.name.split("_2")[0] for path in saved], ["p1_orig", "p1_unrecognized"])
+        self.assertEqual({path.parent for path in saved}, {folder / "body_aabbccdd"})
         self.assertEqual(saved[1].read_bytes(), damaged)
         self.assertEqual(listed["p1"][listed["p1_default"]]["name"], saved[0].name)
 
@@ -645,30 +648,80 @@ class RpcClientAndEngineTests(unittest.TestCase):
                     self.assertEqual(saved.name.rsplit("_", 3)[0], prefix)
                     self.assertEqual(saved.read_bytes(), b"p1")
 
-    def test_restore_list_never_preselects_another_camera(self):
-        files = (("body_aaaaaaaa", "p1_orig_1.bin"), ("body_bbbbbbbb", "p1_inspect_2.bin"))
-        for age, (body, name) in enumerate(files):
-            (self.root / body).mkdir()
-            (self.root / body / name).write_bytes(b"x")
-            os.utime(self.root / body / name, (1000 + age, 1000 + age))
-        with patch.object(toolbox_engine, "backups_root", return_value=self.root):
-            found = toolbox_engine.list_local_backups()
-        self.assertEqual(found["p1"][found["p1_default"]]["body"], "body_bbbbbbbb")
-
-    def test_restore_list_preselects_the_newest_original_p1(self):
-        root = self.root / "backups"
-        root.mkdir()
-        names = ("p1_orig_1.bin", "p1_orig_2.bin", "p1_patched_3.bin", "p1_inspect_4.bin")
+    def test_restore_list_only_preselects_an_original_of_the_connected_camera(self):
+        names = ("body_aaaaaaaa/p1_orig_1.bin", "body_aaaaaaaa/p1_orig_2.bin", "body_aaaaaaaa/p1_patched_3.bin",
+                 "body_bbbbbbbb/p1_patched_4.bin", "p1_orig_5.bin", "body_cccccccc/p1_orig_6.bin")
         for age, name in enumerate(names):
-            (root / name).write_bytes(b"x")
-            os.utime(root / name, (1000 + age, 1000 + age))
-        with patch.object(toolbox_engine, "backups_root", return_value=root):
-            found = toolbox_engine.list_local_backups()
-            self.assertEqual([item["name"] for item in found["p1"]], list(reversed(names)))
-            self.assertEqual(found["p1"][found["p1_default"]]["name"], "p1_orig_2.bin")
-            for name in names[:2]:
-                (root / name).unlink()
-            self.assertEqual(toolbox_engine.list_local_backups()["p1_default"], 0)
+            path = self.root / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(b"x")
+            os.utime(path, (1000 + age, 1000 + age))
+        with patch.object(toolbox_engine, "backups_root", return_value=self.root):
+            for body, wanted in (("body_aaaaaaaa", "p1_orig_2.bin"), ("body_bbbbbbbb", None), ("default", None), ("", None), (None, None)):
+                with self.subTest(body=body):
+                    found = toolbox_engine.list_local_backups(body)
+                    self.assertEqual([item["name"] for item in found["p1"]], [Path(name).name for name in reversed(names)])
+                    default = found["p1_default"]
+                    self.assertEqual(default if default is None else found["p1"][default]["name"], wanted)
+
+    def test_window_follows_the_connected_camera_but_keeps_a_manual_choice(self):
+        try:
+            import simple_app
+        except ImportError as error:
+            self.skipTest(f"no Tk: {error}")
+
+        class Variable:
+            value = ""
+            def get(self): return self.value
+            def set(self, value): self.value = value
+
+        window = SimpleNamespace(body_tag="", p1_list_body=None, local_backups={}, dat4_combo={}, p1_combo={},
+                                 dat4_backup_var=Variable(), p1_backup_var=Variable())
+
+        def shown(body, choose=None):
+            window.body_tag = body
+            simple_app.App._load_local_backups_sync(window)
+            if choose is not None:
+                window.p1_backup_var.set(window.p1_combo["values"][choose])
+            return window.p1_backup_var.get()
+
+        def add(name, age):
+            path = self.root / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(b"x")
+            os.utime(path, (age, age))
+
+        add("body_aaaaaaaa/p1_orig_1.bin", 1000)
+        with patch.object(toolbox_engine, "backups_root", return_value=self.root):
+            self.assertEqual(shown(""), "")  # nothing is connected yet
+            self.assertIn("p1_orig_1.bin", shown("body_aaaaaaaa"))
+            add("body_aaaaaaaa/p1_before_restore_2.bin", 2000)
+            self.assertIn("p1_before_restore_2.bin", shown("body_aaaaaaaa", choose=0))
+            add("body_aaaaaaaa/p1_orig_3.bin", 3000)
+            self.assertIn("p1_before_restore_2.bin", shown("body_aaaaaaaa"))
+            self.assertEqual(shown("body_bbbbbbbb"), "")
+            add("body_bbbbbbbb/p1_orig_4.bin", 4000)
+            self.assertIn("p1_orig_4.bin", shown("body_bbbbbbbb"))
+
+    def test_p1_backup_gets_its_name_only_when_it_is_complete(self):
+        raw = b"\x77" * 4096
+        digest = hashlib.sha256(raw).hexdigest()
+        with patch.object(toolbox_engine, "backups_root", return_value=self.root):
+            with patch.object(os, "fsync", side_effect=OSError(28, "No space left on device")), self.assertRaises(OSError):
+                toolbox_engine._save_p1_backup(raw, digest, prefix="p1_orig", body_tag="body_aabbccdd")
+            folder = self.root / "body_aabbccdd"
+            self.assertEqual([path.suffix for path in folder.iterdir()], [".partial"])
+            self.assertEqual(toolbox_engine.list_local_backups("body_aabbccdd")["p1"], [])
+            for path in folder.iterdir():
+                path.unlink()
+            on_disk, sync = [], os.fsync
+            with patch.object(os, "fsync", side_effect=lambda fd: (on_disk.append(os.fstat(fd).st_size), sync(fd))):
+                saved = toolbox_engine._save_p1_backup(raw, digest, prefix="p1_orig", body_tag="body_aabbccdd")
+        self.assertEqual(on_disk, [len(raw)])
+        self.assertEqual(saved.parent, folder)
+        self.assertEqual(saved.read_bytes(), raw)
+        self.assertEqual(sorted(path.name for path in folder.iterdir()), [saved.name, saved.name + ".sha256"])
+        self.assertEqual((folder / (saved.name + ".sha256")).read_text("utf-8"), f"{digest}  {saved.name}\n")
 
     def test_multi_body_session_lock_and_per_body_backups(self):
         import provider as base_provider_mod

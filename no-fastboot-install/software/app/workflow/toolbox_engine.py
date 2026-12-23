@@ -72,7 +72,7 @@ def _body_backup_dir(body_tag: str | None) -> Path:
     return root
 
 
-def list_local_backups() -> dict:
+def list_local_backups(body_tag: str | None = None) -> dict:
     root = backups_root()
     p1_files = []
     dat4_files = []
@@ -108,32 +108,41 @@ def list_local_backups() -> dict:
             p1_files.append(item)
         else:
             other_files.append(item)
-    # Newest original of the camera that the newest p1 backup belongs to, never of another camera.
-    default = next((i for i, item in enumerate(p1_files)
-                    if item["name"].startswith("p1_orig_") and item["body"] == p1_files[0]["body"]), 0)
+    # Only an original from the folder of the connected camera; that folder also depends on the USB mode and port.
+    default = next((i for i, item in enumerate(p1_files) if item["name"].startswith("p1_orig_") and item["body"] == body_tag), None)
     return dict(root=str(root), p1=p1_files, p1_default=default, dat4=dat4_files, other=other_files)
 
 
-def _save_p1_backup(raw: bytes, sha_hex: str, prefix: str = "p1_cnflasha1", body_tag: str | None = None) -> Path:
-    dest = _body_backup_dir(body_tag) / f"{prefix}_{file_stamp()}_{sha_hex[:8]}.bin"
-    if not dest.exists():
-        dest.write_bytes(raw)
-        (dest.with_suffix(".bin.sha256")).write_text(f"{sha_hex}  {dest.name}\n", encoding="utf-8", newline="\n")
-    return dest
-
-
-def save_partition(client: WorkerClient, name: str, folder: Path, on_progress) -> dict:
-    """Copy one partition to the PC. It is called .bin.partial until the whole-partition hash matched."""
-    out_file = folder / f"{name}_{file_stamp()}.bin"
+def _publish_backup(out_file: Path, write) -> dict:
+    """Let write(stream) fill .bin.partial. Only a complete file that is on the disk gets the name out_file."""
     partial = out_file.with_suffix(".bin.partial")
-    if out_file.exists():
-        raise FileExistsError(f"备份文件已存在，没有覆盖：{out_file}")
     with partial.open("xb") as stream:
-        record = client.read_partition_to_stream(name, stream, on_progress=on_progress)
+        record = write(stream)
         stream.flush()
         os.fsync(stream.fileno())
     replace_state(partial, out_file)
     out_file.with_suffix(".bin.sha256").write_text(f"{record['sha256']}  {out_file.name}\n", encoding="utf-8", newline="\n")
+    return record
+
+
+def _save_p1_backup(raw: bytes, sha_hex: str, prefix: str = "p1_cnflasha1", body_tag: str | None = None) -> Path:
+    dest = _body_backup_dir(body_tag) / f"{prefix}_{file_stamp()}_{sha_hex[:8]}.bin"
+
+    def write(stream):
+        stream.write(raw)
+        return dict(sha256=sha_hex)
+
+    if not dest.exists():
+        _publish_backup(dest, write)
+    return dest
+
+
+def save_partition(client: WorkerClient, name: str, folder: Path, on_progress) -> dict:
+    """Copy one partition to the PC. The client compares the whole-partition hash before it returns."""
+    out_file = folder / f"{name}_{file_stamp()}.bin"
+    if out_file.exists():
+        raise FileExistsError(f"备份文件已存在，没有覆盖：{out_file}")
+    record = _publish_backup(out_file, lambda stream: client.read_partition_to_stream(name, stream, on_progress=on_progress))
     return dict(record, local_path=str(out_file))
 
 
