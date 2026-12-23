@@ -13,6 +13,14 @@ PUBLIC_BOOT = {
 }
 BLOCKED = {".bin", ".img", ".uf2", ".dat", ".exe", ".dll", ".cat", ".pfx", ".p12", ".zip", ".7z", ".tar", ".so", ".key"}
 
+CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`)[^\n]+?(?<!`)\1(?!`)")
+
+
+def local_links(text):
+    """Local Markdown link targets without anchors; code such as `vt[0](0x0690)` is not a link."""
+    links = re.findall(r"\]\(([^\s)]+)\)", CODE_SPAN.sub("", text))
+    return [link.split("#")[0] for link in links if "://" not in link and not link.startswith("#")]
+
 
 def check():
     raw = subprocess.check_output(["git", "-C", str(ROOT), "ls-files", "--cached", "--others", "--exclude-standard", "-z"])
@@ -56,10 +64,8 @@ def check():
             if ("G:" + "/AIwork/") in text or ("G:" + "\\AIwork\\") in text:
                 errors.append(f"Private workspace path: {relative}")
             if path.suffix.lower() == ".md":
-                for link in re.findall(r"\]\(([^\s)]+)\)", text):
-                    if "://" in link or link.startswith("#"):
-                        continue
-                    target = (path.parent / link.split("#")[0]).resolve()
+                for link in local_links(text):
+                    target = (path.parent / link).resolve()
                     if not target.is_relative_to(ROOT) or not target.exists():
                         errors.append(f"Broken local link in {relative}: {link}")
     from cryptography.hazmat.primitives import serialization, hashes
