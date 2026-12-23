@@ -5,6 +5,6 @@
 - **低内存 256 KiB 流式读回**：读 `p1` 时相机 tmpfs 占用从 ~25 MiB 降至 < 1 MiB，每块核对 SHA-256 并经 `OP_HASH_BLOCK` 做整分区实时哈希交叉复核；提交差异窗口时省去重复的逐窗 USB 回读（由相机 `OP_P1_COMMIT` 写前统一核对全表与全窗 SHA-256）。
 - **四模块解耦 + 常驻服务模式（彻底消除反复进退服务模式耗时）**：桌面端精简为 **进入服务模式**（顶部独立）、**备份（纯 USB 流式备份）**、**刷写（第一步：修改版本号 → 第二步：免签 + 可选 p1 还原）**、**恢复 USB**（顶部独立）。「进入服务模式」与「恢复 USB」永远独立可用（除非 Windows 驱动报错需重启电脑）；进入服务模式后保持 `PID 0336` 与常驻 RPC 工作器在线，连续执行多次备份、改版本号、免签无需重复切换驱动或重连 USB。
 - **AI Agent 1.04 同步精简**：统一到单会话流程（`1.04-agent-20261223-r1`），移除 600 秒倒计时与二次菜单会话续接复杂度。
-- **同一台电脑逐台支持多台 M4 机身**：驱动授权升级为“机型级初始化 + 单次会话动态锁机”（`body_scope = any_single_ilce_7m4`），不再永久锁死在首台机身；每次操作仍严格限定同一时刻仅连 1 台 M4 且中途禁止换机，本地备份自动按机身指纹分目录归档（`backups/body_<8位指纹>/`）并在还原下拉框标明来源机身。
+- **同一台电脑逐台支持多台 M4 机身 + 原生 SetupAPI 驱动引擎**：桌面端「进入服务模式」与「恢复 USB」改用 Windows 原生 `SetupAPI/CfgMgr32` 检测与按需 UAC 直调 `pnputil`/`UpdateDriverForPlugAndPlayDevicesW`，彻底移除旧版 `ProgramData` 计划任务 Broker 与 `NEEDS_REVIEW` 全局锁死；已安装 WinUSB 时零提权复用，卸载时仅备份并移除严格属于 `054C:0DA5`/`054C:0336` 的 OEM 包；本地备份自动按机身指纹分目录归档（`backups/body_<8位指纹>/`）。
 
 参考致谢：常驻预编译 RPC Worker、`dat4` 原子修改与板端直拷 SD 卡设计参考了 [xcsilent/a7iv-video-extensions](https://github.com/xcsilent/a7iv-video-extensions)（GPLv3）。

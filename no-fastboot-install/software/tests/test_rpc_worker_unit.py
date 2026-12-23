@@ -654,6 +654,60 @@ class RpcClientAndEngineTests(unittest.TestCase):
 
         self.assertEqual(broker_calls, [("Broker", "Restore")])
 
+    def test_win_usb_driver_inf_filter_and_readiness(self):
+        import win_usb_driver as wud
+        inf_dir = self.root / "fake_inf"
+        inf_dir.mkdir()
+        # 1. Exact M4 normal INF using [Strings] macro -> MUST be matched
+        (inf_dir / "oem10.inf").write_text(
+            "[Standard.NTamd64]\n%DevName%=USB_Install, %DeviceID%\n[Strings]\n"
+            'DevName="ILCE-7M4"\nDeviceID="USB\\VID_054C&PID_0DA5"\n',
+            encoding="utf-8",
+        )
+        # 2. Exact M4 service INF literal -> MUST be matched
+        (inf_dir / "oem11.inf").write_text(
+            "[Standard.NTamd64]\n%DevName%=USB_Install, USB\\VID_054C&PID_0336\n",
+            encoding="utf-8",
+        )
+        # 3. Shared INF targeting both M4 and another camera -> MUST NOT be matched!
+        (inf_dir / "oem12.inf").write_text(
+            "[Standard.NTamd64]\n%A%=USB_Install, USB\\VID_054C&PID_0DA5\n"
+            "%B%=USB_Install, USB\\VID_054C&PID_0E8A\n",
+            encoding="utf-8",
+        )
+        # 4. Non-Sony INF -> MUST NOT be matched!
+        (inf_dir / "oem13.inf").write_text(
+            "[Standard.NTamd64]\n%Dev%=USB_Install, USB\\VID_1234&PID_5678\n",
+            encoding="utf-8",
+        )
+
+        found = wud.find_m4_oem_infs(inf_dir)
+        self.assertEqual([f["name"] for f in found], ["oem10.inf", "oem11.inf"])
+        self.assertTrue(wud.is_service_inf_staged(inf_dir))
+
+        # Single camera on WinUSB + staged service INF -> ready with ZERO UAC!
+        snap_ok = wud.inspect_camera_usb([
+            dict(instance_id=r"USB\VID_054C&PID_0DA5\BODY1", vid="054c", pid="0da5", service="WinUSB", name="ILCE-7M4", status="OK", problem=0),
+        ])
+        ready, reason = wud.is_ready_for_service(snap_ok, inf_dir=inf_dir)
+        self.assertTrue(ready)
+        self.assertEqual(reason, "normal_and_service_ready")
+
+        # USBSTOR needs driver switch
+        snap_stor = wud.inspect_camera_usb([
+            dict(instance_id=r"USB\VID_054C&PID_0DA5\BODY1", vid="054c", pid="0da5", service="USBSTOR", name="ILCE-7M4", status="OK", problem=0),
+        ])
+        ready2, reason2 = wud.is_ready_for_service(snap_stor, inf_dir=inf_dir)
+        self.assertFalse(ready2)
+        self.assertEqual(reason2, "normal_needs_driver")
+
+        # Simultaneous 2 cameras rejected immediately
+        with self.assertRaisesRegex(ValueError, "多台"):
+            wud.inspect_camera_usb([
+                dict(instance_id=r"USB\VID_054C&PID_0DA5\BODY1", vid="054c", pid="0da5", service="WinUSB", name="ILCE-7M4", status="OK", problem=0),
+                dict(instance_id=r"USB\VID_054C&PID_0DA5\BODY2", vid="054c", pid="0da5", service="WinUSB", name="ILCE-7M4", status="OK", problem=0),
+            ])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -24,6 +24,15 @@ if len(sys.argv) > 1:
         ensure_session()
         import service_session
         raise SystemExit(service_session.run_service_host())
+    elif action in ('driver-bind', 'driver-restore'):
+        import argparse
+        import win_usb_driver
+        p = argparse.ArgumentParser()
+        p.add_argument('--result', type=Path, required=True)
+        p.add_argument('--log', type=Path, required=True)
+        parsed = p.parse_args(arguments)
+        fn = win_usb_driver.run_driver_bind_elevated if action == 'driver-bind' else win_usb_driver.run_driver_restore_elevated
+        raise SystemExit(fn(parsed.result, parsed.log))
     elif action.startswith('simple-') or action.startswith('toolbox-'):
         ensure_session()
         cli_action = action[7:] if action.startswith('simple-') else action

@@ -63,6 +63,7 @@ class ServiceManager:
         template_bytes: bytes | None = None,
         usb_session_mod=None,
         standalone_restore=None,
+        driver_mod=None,
         idle_timeout: int = DEFAULT_IDLE_TIMEOUT,
     ):
         self.on_line = on_line or (lambda msg: None)
@@ -71,6 +72,7 @@ class ServiceManager:
         self.template_bytes = template_bytes
         self._usb_mod = usb_session_mod
         self._standalone_restore = standalone_restore
+        self._driver_mod = driver_mod
         self.idle_timeout = idle_timeout
 
         self.provider = None
@@ -145,8 +147,37 @@ class ServiceManager:
             version=VERSION,
         )
 
+    def _driver(self):
+        if self._driver_mod is None:
+            import win_usb_driver
+            self._driver_mod = win_usb_driver
+        return self._driver_mod
+
+    def _open_direct_session(self, folder: Path, usb_mod, *, attach_only: bool):
+        """Open ResearchSession directly via libusb (with brief cooldown retry on normal->0336)."""
+        attempts = 1 if attach_only else 3
+        last_error = None
+        for attempt in range(1, attempts + 1):
+            ev_dir = folder / (f"session_try_{attempt}" if attempts > 1 else "service_attach")
+            ctx = usb_mod.ResearchSession(ev_dir, expected=None, attach_service_only=attach_only)
+            try:
+                session = ctx.__enter__()
+                return ctx, session
+            except Exception as err:
+                last_error = err
+                if attempt < attempts and "0336" in str(err):
+                    self._emit_line(f"第 {attempt}/{attempts} 次进入服务模式未检测到 0336，等待 8 秒冷却后重试…")
+                    time.sleep(8.0)
+                    continue
+                raise
+        raise last_error
+
     def enter_service(self) -> dict:
-        """Independent action: enter persistent Service Mode & start RPC worker."""
+        """Independent action: enter persistent Service Mode & start RPC worker.
+
+        Uses direct SetupAPI + on-demand UAC pnputil driver binding (zero Task Scheduler,
+        zero ProgramData locks, zero NEEDS_REVIEW lockouts).
+        """
         if self.active:
             try:
                 st = self.client.ping()
@@ -175,22 +206,9 @@ class ServiceManager:
         self.session_folder = folder
         usb_mod = self._usb()
 
-        # Check if camera is ALREADY enumerated in Service Mode (PID 0336)
-        svc_count = 0
-        try:
-            svc_count = usb_mod.service_device_count()
-        except Exception:
-            svc_count = 0
-
-        if svc_count == 1 and self.provider_factory is None:
-            self._emit_line("检测到相机已处于服务模式（PID 0336），正在直接接入常驻工作器…")
-            ctx = usb_mod.ResearchSession(folder / "service_attach", attach_service_only=True)
-            session = ctx.__enter__()
-            self._session_ctx = ctx
-            self.session = session
-            self.body_tag = "default"
-        else:
-            provider = self.provider_factory() if self.provider_factory else engine._ensure_enrolled_and_provider()
+        if self.provider_factory is not None:
+            # Injected mock provider path (offline unit tests)
+            provider = self.provider_factory()
             self.provider = provider
             self._emit_line("正在检查连接并切换至服务模式…")
             provider.preflight(folder)
@@ -198,6 +216,19 @@ class ServiceManager:
             self.body_tag = engine._provider_body_tag(provider)
             ctx = provider.session(folder)
             session = ctx.__enter__()
+            self._session_ctx = ctx
+            self.session = session
+        else:
+            drv = self._driver()
+            self._emit_line("正在通过 Windows SetupAPI 检测相机与 WinUSB 驱动…")
+            drv_res = drv.ensure_winusb_for_service(folder, on_line=self._emit_line)
+            self.body_tag = drv_res.get("body_tag") or "default"
+            attach_only = drv_res.get("mode") == "service"
+            if attach_only:
+                self._emit_line("相机已处于服务模式（PID 0336），正在直接接入常驻工作器…")
+            else:
+                self._emit_line("WinUSB 驱动就绪，正在认证并切换至服务模式（PID 0DA5 -> PID 0336）…")
+            ctx, session = self._open_direct_session(folder, usb_mod, attach_only=attach_only)
             self._session_ctx = ctx
             self.session = session
 
@@ -462,35 +493,28 @@ class ServiceManager:
                 self._emit_line(f"探测服务模式提示：{err}")
 
         if exited_service:
-            # Give the camera a short grace window to re-enumerate as PID 0DA5 before USBSTOR restore
+            # Poll SetupAPI briefly (up to 8s) for camera to re-enumerate as PID 0DA5
             self._emit_line("等待相机退回普通 USB 身份（PID 0DA5）…")
-            time.sleep(2.0)
+            if self._standalone_restore is not None:
+                time.sleep(0.1)
+            else:
+                drv = self._driver()
+                deadline = time.monotonic() + 8.0
+                while time.monotonic() < deadline:
+                    try:
+                        snap = drv.inspect_camera_usb()
+                        if snap["normal"] and not snap["service"]:
+                            break
+                    except Exception:
+                        pass
+                    time.sleep(0.5)
 
         self._emit_line("正在恢复 Windows 普通 USB 存储驱动（USBSTOR）…")
         if self._standalone_restore is not None:
             restore_res = self._standalone_restore()
         else:
-            from standalone_usb_restore import recover as standalone
-            restore_res = standalone()
-            # If the protected Broker Restore index is still stuck on a benign
-            # storage-deadline NEEDS_REVIEW while normal USB is now verified,
-            # run zero-mutation Broker confirmation to clear it cleanly.
-            if restore_res.get("phase") == "USB_RESTORE_COMPLETE":
-                try:
-                    from user_provider import Provider, binding_path
-                    if binding_path().exists():
-                        prov = Provider()
-                        prov.check()
-                        latest_r = prov.protected / "latest_Restore.json"
-                        if latest_r.exists():
-                            prior_r = json.loads(latest_r.read_text("utf-8-sig"))
-                            if prior_r.get("status") == "NEEDS_REVIEW" and prior_r.get("error") == "Restore helper returned 1":
-                                self._emit_line("正在核销受保护驱动任务中的旧恢复待确认状态…")
-                                c_code, c_res = prov.host("Broker", folder, "Restore")
-                                if c_code == 0 and c_res.get("status") in ("RECOVERY_CONFIRMED", "USBSTOR_RESTORED"):
-                                    self._emit_line("已核销旧驱动恢复记录（RECOVERY_CONFIRMED）。")
-                except Exception as err:
-                    self._emit_line(f"核销旧恢复记录提示：{err}")
+            drv = self._driver()
+            restore_res = drv.restore_normal_usb(folder, on_line=self._emit_line)
 
         self.last_status = {}
         self.last_partitions = []
