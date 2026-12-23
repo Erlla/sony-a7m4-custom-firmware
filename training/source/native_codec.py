@@ -166,23 +166,34 @@ def photo_profiles():
     return json.loads((HERE/'photo_profiles.json').read_text('utf-8'))['profiles']
 
 
+def _fixed_controls(metadata):
+    """Metadata without the endpoint control word at record offset0x220."""
+    return metadata[:16] + metadata[20:]
+
+
 def validate_gamma(raw, context, profiles=None):
-    """Fail closed to approved FL2/FL3 metadata; no arbitrary flags/pointers."""
+    """Fail closed to approved FL2/FL3 metadata; no arbitrary flags/pointers.
+
+    As in lut_gamma_endpoints.c, the record defines its own endpoint: any nonzero
+    unsigned18-bit Y[128] that equals the control word. Profile y_first/y_last
+    only describe the stock curves.
+    """
     integer(context, 0, 6)
     g = decode_gamma(raw)
     gamma_x(g['divisions'])
     if g['padding_hex'] not in ('', '00000000'):
         raise CodecError('Custom Gamma reserved stride bytes must be zero')
+    metadata = bytes.fromhex(g['metadata_hex'])
     matches = [p for p in (photo_profiles() if profiles is None else profiles)
-               if p['metadata_hex'] == g['metadata_hex'] and context in p['contexts']]
+               if _fixed_controls(bytes.fromhex(p['metadata_hex'])) == _fixed_controls(metadata)
+               and context in p['contexts']]
     if not matches:
         raise CodecError('Unsupported Gamma flags/metadata/context')
     y = g['y']
     if any(x > 0x3ffff for x in y) or any(a > b for a, b in zip(y, y[1:])):
         raise CodecError('Gamma must be monotone unsigned18-bit')
-    matches = [p for p in matches if y[0] == p['y_first'] and y[-1] == p['y_last']]
-    if not matches:
-        raise CodecError('Gamma endpoint outside approved photo profile')
+    if y[0] != 0 or y[-1] == 0 or int.from_bytes(metadata[16:20], 'little') != y[-1]:
+        raise CodecError('Gamma must start at0 and end at its nonzero endpoint control')
     return dict(profile=matches[0]['name'], x=gamma_x(g['divisions']), y=y)
 
 
