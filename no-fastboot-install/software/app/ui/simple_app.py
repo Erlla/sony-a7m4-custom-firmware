@@ -406,7 +406,7 @@ class App:
         ]
         self.p1_combo['values'] = p1_items
         if p1_items and not self.p1_backup_var.get():
-            self.p1_backup_var.set(p1_items[0])
+            self.p1_backup_var.set(p1_items[self.local_backups.get('p1_default', 0)])
 
     def _populate_partitions(self, parts):
         self.partitions_data = parts or []

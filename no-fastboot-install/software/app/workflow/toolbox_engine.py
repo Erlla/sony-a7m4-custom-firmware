@@ -108,7 +108,10 @@ def list_local_backups() -> dict:
             p1_files.append(item)
         else:
             other_files.append(item)
-    return dict(root=str(root), p1=p1_files, dat4=dat4_files, other=other_files)
+    # Newest original of the camera that the newest p1 backup belongs to, never of another camera.
+    default = next((i for i, item in enumerate(p1_files)
+                    if item["name"].startswith("p1_orig_") and item["body"] == p1_files[0]["body"]), 0)
+    return dict(root=str(root), p1=p1_files, p1_default=default, dat4=dat4_files, other=other_files)
 
 
 def _save_p1_backup(raw: bytes, sha_hex: str, prefix: str = "p1_cnflasha1", body_tag: str | None = None) -> Path:
@@ -132,6 +135,15 @@ def save_partition(client: WorkerClient, name: str, folder: Path, on_progress) -
     replace_state(partial, out_file)
     out_file.with_suffix(".bin.sha256").write_text(f"{record['sha256']}  {out_file.name}\n", encoding="utf-8", newline="\n")
     return dict(record, local_path=str(out_file))
+
+
+def _save_p1_before_patch(raw: bytes, sha_hex: str, body_tag: str | None = None) -> Path:
+    """Name the backup after what it holds: only a p1 without any known bypass is called original."""
+    try:
+        patched = inspect_p1(raw)["trust_state"] not in ("stock_key_gate", "user_key_gate")
+    except Exception:
+        patched = False  # not recognised: keep the backup, the caller inspects again and refuses to write
+    return _save_p1_backup(raw, sha_hex, prefix="p1_patched" if patched else "p1_orig", body_tag=body_tag)
 
 
 def _save_dat4_backup(version_str: str, body_tag: str | None = None) -> Path:
@@ -259,8 +271,8 @@ def run_oneclick(
             print("步骤 1/4：流式读取并备份完整 p1 分区（25,100,288 B）…", flush=True)
             flow_state.save(value, "READ_STARTING", camera_body_tag=body_tag)
             p1_raw, read_receipt = _stream_read_p1(client, "备份 p1")
-            p1_backup = _save_p1_backup(p1_raw, read_receipt["sha256"], prefix="p1_orig", body_tag=body_tag)
-            print(f"已保存原始 p1 备份：{p1_backup.name}（机身 {body_tag}，SHA-256: {read_receipt['sha256'][:12]}…）", flush=True)
+            p1_backup = _save_p1_before_patch(p1_raw, read_receipt["sha256"], body_tag)
+            print(f"已保存写入前的 p1 备份：{p1_backup.name}（机身 {body_tag}，SHA-256: {read_receipt['sha256'][:12]}…）", flush=True)
 
             before_info = inspect_p1(p1_raw)
             print(f"更新器兼容性检查通过：{before_info['trust_label']}", flush=True)
@@ -470,7 +482,7 @@ def run_patch_p1(
     def work(client: WorkerClient, run_dir: Path) -> dict:
         body_tag = _provider_body_tag(provider)
         p1_raw, receipt = _stream_read_p1(client, "备份 p1")
-        backup = _save_p1_backup(p1_raw, receipt["sha256"], prefix="p1_orig", body_tag=body_tag)
+        backup = _save_p1_before_patch(p1_raw, receipt["sha256"], body_tag)
         plan = plan_bypass(p1_raw, run_dir / "plan")
         if plan["no_change"]:
             print("p1 已处于四点免签放行状态，无需重复写入。", flush=True)

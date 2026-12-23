@@ -373,8 +373,8 @@ class ServiceManager:
         folder = self._new_folder("patch_p1")
         self._emit_line("正在流式读取并备份完整 p1 分区（25,100,288 B）…")
         p1_raw, receipt = self._stream_read_p1(client, "备份 p1")
-        backup = engine._save_p1_backup(p1_raw, receipt["sha256"], prefix="p1_orig", body_tag=self.body_tag)
-        self._emit_line(f"已保存原始 p1 备份：{backup.name}（机身 {self.body_tag}，SHA-256: {receipt['sha256'][:12]}…）")
+        backup = engine._save_p1_before_patch(p1_raw, receipt["sha256"], self.body_tag)
+        self._emit_line(f"已保存写入前的 p1 备份：{backup.name}（机身 {self.body_tag}，SHA-256: {receipt['sha256'][:12]}…）")
 
         plan = plan_bypass(p1_raw, folder / "plan")
         if plan["no_change"]:

@@ -554,6 +554,91 @@ class RpcClientAndEngineTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "cnflasha2.*没有修改"):
                 client.write_dat4("6.02", "6.00")
 
+    def test_backup_of_an_already_patched_p1_is_not_named_original(self):
+        import service_session
+        patched = b"\x22" * (200 * 1024)
+
+        def state(raw):
+            return dict(lineage="stock", trust_state="stock_key_version_true", trust_label="已四点放行",
+                        bypass_ready=raw == patched, p1_sha256=hashlib.sha256(raw).hexdigest())
+
+        def plan(raw, work_dir):
+            return dict(before=state(raw), after=state(raw), original_p1=raw, candidate_p1=raw, windows=[], changed_bytes=0, no_change=True)
+
+        def provider():
+            session = FakeCameraSession(patched, dat4_ver="6.00")
+
+            class FakeProvider:
+                def check(self): return dict(passed=True)
+                def preflight(self, folder): pass
+                def bind(self, folder): pass
+                @contextmanager
+                def session(self, folder):
+                    yield session
+            return FakeProvider()
+
+        def agent_oneclick():
+            return toolbox_engine.run_oneclick(auto_restore_usb=False, provider_factory=provider, template_bytes=self.tpl)["p1_backup_path"]
+
+        def agent_patch():
+            return toolbox_engine.run_patch_p1(auto_restore_usb=False, provider_factory=provider, template_bytes=self.tpl)["p1_backup"]
+
+        def desktop_patch():
+            manager = service_session.ServiceManager(provider_factory=provider, template_bytes=self.tpl)
+            manager.enter_service()
+            return manager.patch_p1()["p1_backup"]
+
+        (self.root / "backups").mkdir()
+        with patch.object(toolbox_engine, "backups_root", return_value=self.root / "backups"), \
+             patch.object(toolbox_engine.flow_state, "PRIVATE", self.root / "workflow"), \
+             patch.object(toolbox_engine.flow_state, "POINTER", self.root / "workflow/flow.json"), \
+             patch("standalone_usb_restore.require_clear", return_value=None), \
+             patch.object(toolbox_engine, "inspect_p1", side_effect=state), \
+             patch.object(toolbox_engine, "plan_bypass", side_effect=plan), \
+             patch.object(service_session, "plan_bypass", side_effect=plan):
+            for run in (agent_oneclick, agent_patch, desktop_patch):
+                with self.subTest(run=run.__name__):
+                    self.assertRegex(Path(run()).name, r"^p1_patched_\d{8}_\d{6}_[0-9a-f]{8}\.bin$")
+
+    def test_p1_backup_is_only_named_original_without_any_bypass(self):
+        cases = [("stock_key_gate", "p1_orig"), ("user_key_gate", "p1_orig"),
+                 ("sd_signature_bypass", "p1_patched"), ("user_key_legacy_version_false", "p1_patched"),
+                 ("stock_key_version_true", "p1_patched"), ("user_key_version_true", "p1_patched"),
+                 (ValueError("unknown updater"), "p1_orig"), (ImportError("missing module"), "p1_orig")]
+        with patch.object(toolbox_engine, "backups_root", return_value=self.root):
+            for number, (state, prefix) in enumerate(cases):
+                found = dict(side_effect=state) if isinstance(state, Exception) else dict(
+                    return_value=dict(trust_state=state, bypass_ready=state.endswith("version_true")))
+                with self.subTest(state=state), patch.object(toolbox_engine, "inspect_p1", **found):
+                    saved = toolbox_engine._save_p1_before_patch(b"p1", f"{number:08x}")
+                    self.assertEqual(saved.name.rsplit("_", 3)[0], prefix)
+                    self.assertEqual(saved.read_bytes(), b"p1")
+
+    def test_restore_list_never_preselects_another_camera(self):
+        files = (("body_aaaaaaaa", "p1_orig_1.bin"), ("body_bbbbbbbb", "p1_inspect_2.bin"))
+        for age, (body, name) in enumerate(files):
+            (self.root / body).mkdir()
+            (self.root / body / name).write_bytes(b"x")
+            os.utime(self.root / body / name, (1000 + age, 1000 + age))
+        with patch.object(toolbox_engine, "backups_root", return_value=self.root):
+            found = toolbox_engine.list_local_backups()
+        self.assertEqual(found["p1"][found["p1_default"]]["body"], "body_bbbbbbbb")
+
+    def test_restore_list_preselects_the_newest_original_p1(self):
+        root = self.root / "backups"
+        root.mkdir()
+        names = ("p1_orig_1.bin", "p1_orig_2.bin", "p1_patched_3.bin", "p1_inspect_4.bin")
+        for age, name in enumerate(names):
+            (root / name).write_bytes(b"x")
+            os.utime(root / name, (1000 + age, 1000 + age))
+        with patch.object(toolbox_engine, "backups_root", return_value=root):
+            found = toolbox_engine.list_local_backups()
+            self.assertEqual([item["name"] for item in found["p1"]], list(reversed(names)))
+            self.assertEqual(found["p1"][found["p1_default"]]["name"], "p1_orig_2.bin")
+            for name in names[:2]:
+                (root / name).unlink()
+            self.assertEqual(toolbox_engine.list_local_backups()["p1_default"], 0)
+
     def test_multi_body_session_lock_and_per_body_backups(self):
         import provider as base_provider_mod
         cam_a = r"USB\VID_054C&PID_0DA5\CAMERA_A_001"
