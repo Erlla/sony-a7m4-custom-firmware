@@ -143,12 +143,6 @@ class App:
             font=('Microsoft YaHei UI', 13, 'bold'), bg=WHITE, fg=INK,
         ).pack(side='left')
 
-        self.driver_badge = tk.StringVar(value='支持多台 M4 逐台连接（每次仅连 1 台）')
-        tk.Label(
-            top_row, textvariable=self.driver_badge,
-            font=('Microsoft YaHei UI', 9), bg=WHITE, fg=MUTED,
-        ).pack(side='right')
-
         ctrl_row = tk.Frame(header, bg=WHITE)
         ctrl_row.pack(fill='x', pady=(10, 0))
 
