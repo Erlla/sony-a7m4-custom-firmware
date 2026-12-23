@@ -106,7 +106,7 @@ If a problem occurs, actively investigate using this session's logs, the source 
 
 ---
 
-Download firmware packages (`BODYDATA.DAT`), the Windows M4 Camera Tool, and the Fastboot toolkit from [Releases](https://github.com/Erlla/sony-a7m4-custom-firmware/releases). None of the host tools validate the firmware package on your SD card—always verify file hashes and prerequisites before updating.
+Download firmware packages (`BODYDATA.DAT`) and the Windows M4 Camera Tool from [Releases](https://github.com/Erlla/sony-a7m4-custom-firmware/releases); they may be attached to different releases. The Fastboot toolkit `A7M4-Fastboot-Windows-x64.zip` is currently attached to [v0.1.1](https://github.com/Erlla/sony-a7m4-custom-firmware/releases/tag/A7M4-ToolKit-v0.1.1). None of the host tools validate the firmware package on your SD card—always verify file hashes and prerequisites before updating.
 
 <a id="2-modification-methods"></a>
 

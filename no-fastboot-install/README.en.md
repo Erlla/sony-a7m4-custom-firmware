@@ -80,8 +80,8 @@ Copy the prompt from the [main README](../README.en.md#4-ai-agent-mode-windows-g
 
 Follow the notes of **the release you are about to install**. Check first whether they allow a direct upgrade:
 
-- **v0.1.6**: the [release notes](https://github.com/Erlla/sony-a7m4-custom-firmware/releases/tag/A7M4-ToolKit-v0.1.6) say that a camera already running an older custom build only needs its version number set to `6.00` before upgrading directly; going back to official 6.02 is not required. The notes give this under the Android tool. On Windows, follow steps 2 to 5 above: the first flash step also sets `6.00`, and the second does not write again if the updater is already patched, and stops without writing if it does not recognise the updater.
-- **v0.1.4, v0.1.5, or any release that does not mention a direct upgrade**: return to official 6.02 first (next section), then follow the first-installation steps.
+- **v0.1.6**: the [release notes](https://github.com/Erlla/sony-a7m4-custom-firmware/releases/tag/A7M4-ToolKit-v0.1.6) say that a camera already running an older custom build only needs its version number set to `6.00` before upgrading directly; going back to official 6.02 is not required. The notes give this under the Android tool and do not say whether the same direct upgrade applies on Windows or macOS.
+- **v0.1.4, v0.1.5, or any release or tool for which a direct upgrade is not mentioned**: return to official 6.02 first (next section), then follow the first-installation steps.
 
 Custom builds usually keep showing `6.01` in the camera menu, so **the version number does not tell you whether the new build is installed**. Look for the menus or features added in that release.
 

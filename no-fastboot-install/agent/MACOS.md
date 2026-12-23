@@ -1,6 +1,8 @@
 # macOS 后续适配
 
-当前没有可用 Mac，禁止宣称 macOS 可写入。平台检测返回 `PLATFORM_NOT_VALIDATED`，不加载 Windows Provider，不安装驱动、不发送 USB 命令。
+本页只说明本仓库 Agent 的适配状态。普通用户可使用社区移植的 [sony-a7m4-tool-mac](https://github.com/Sumu559/sony-a7m4-tool-mac)（仅 Apple Silicon）。
+
+本仓库的 Agent 当前没有可用 Mac，禁止宣称 macOS 可写入。平台检测返回 `PLATFORM_NOT_VALIDATED`，不加载 Windows Provider，不安装驱动、不发送 USB 命令。
 
 共用部分：Agent 待办／任务编号、诊断、补丁匹配、相机端 worker 和完整回读规则。
 
