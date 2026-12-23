@@ -1,4 +1,4 @@
-# M4 Agent 工具 1.03
+# M4 Agent 工具 1.04
 
 **模型建议：使用 [DeepSeek V4.1 Flash](https://api-docs.deepseek.com/news/news260910/)，或推理、代码与工具调用能力不低于该级别的大模型；Agent 还须具备联网、本机文件访问和命令执行能力。**
 
@@ -32,7 +32,7 @@ https://github.com/Erlla/sony-a7m4-custom-firmware/blob/main/no-fastboot-install
 1. 安装固件时，告诉 Agent 相机版本和机身地区，选择是否下载最新适用固件 `BODYDATA.DAT`；LUT 与音频素材由用户前往在线滤镜库与音频库自行下载；使用范围见[安装指南](../README.md)。
 2. 按提示把适用的 `BODYDATA.DAT` 放入卡槽 1 根目录，用原厂电池保持电量充足。进入相机 MENU → 设置 → USB → USB连接模式，设为“海量存储器（MSC）”，再连接电脑并告诉 Agent 已完成。
 3. Agent 先解释备份、按需补丁和回读，再等待你明确同意。系统授权与拔插等操作也由你确认。
-4. 只有工具明确确认菜单已就绪，才按提示拔线、核对目标版本，并在相机上执行安装。完成后检查版本、拍摄、保存和回放。
+4. 工具确认 `dat4` 已设为 `6.00`、`p1` 四点免签放行与独立回读通过后，按提示拔下 USB、**关闭相机并重新开机一次**（刷新显示为 `6.00`，无 10 分钟倒计时限制），再进入「设置 → 设置选项 → 版本 → 软件更新」手动安装。完成后检查版本、拍摄、保存和回放。
 
 下载工具只核对整份 ZIP 的大小和 SHA-256；不要另外逐文件重复校验。程序自身的启动完整性检查仍会运行。固件和素材下载与你的选择分开处理，不自动写入 SD 卡。
 
@@ -61,9 +61,9 @@ https://github.com/Erlla/sony-a7m4-custom-firmware/blob/main/no-fastboot-install
 
 ## 验证范围与问题处理
 
-当前修复包为 `1.03-agent-20261111-r1`。资源清单分别记录离线检查、下载核对、全新 Windows 和相机验收；“正式版”不表示后两项已经补做实测。具体命令链已有此前开发机构建的安装反馈，不能据此宣称所有 Agent 宿主或新电脑通过。
+当前源码版本为 **1.04**（Agent 构建标识 `1.04-agent-20261223-r1`），取消了旧版 600 秒 RAM 菜单窗口与二次续接复杂度，统一为单会话 `dat4 -> 6.00` + `p1` 四点免签放行流程（含 18 KB 预编译常驻工作器，零运行时 Zig）。资源清单与实际发布附件版本请以 [Releases](https://github.com/Erlla/sony-a7m4-custom-firmware/releases) 及 [resources.json](resources.json) 为准。
 
 [历史问题库](troubleshooting/README.md)按阶段与诊断码检索，并要求核对本轮证据。默认只分享诊断摘要，备份、机身标识和私人日志留在本机。Windows 重启、相机重启、USB 拔插分别提示；不关闭安全软件、不代替用户确认 UAC。
 
-macOS 尚未完成实机适配，不开放写入，详见[适配说明](MACOS.md)。本轮桌面与 Agent 均为 1.03，使用[统一源码](../software/README.md)构建；旧版记录仍按具体 build_id 区分。
+macOS 端已有社区原生移植版 [Sumu559/sony-a7m4-tool-mac](https://github.com/Sumu559/sony-a7m4-tool-mac)（Apple Silicon），详见[平台说明](MACOS.md)。桌面与 Agent 共用 [统一源码](../software/README.md) 构建；旧版 1.00–1.03 历史任务仍按具体 `build_id` 区分。
 

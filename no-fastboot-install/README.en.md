@@ -1,6 +1,6 @@
 # Install firmware without Fastboot
 
-[中文](README.md) · [Patch locations](IMPLEMENTATION.md) · [M4 Camera Tool guide](TOOL-1.0.0.md)
+[中文](README.md) · [Patch locations](IMPLEMENTATION.md) · [M4 Camera Tool guide (1.04)](TOOL-1.0.0.md) · [Source and build](software/README.md)
 
 > [!IMPORTANT]
 > **Before installation, confirm that the camera is a Sony ILCE-7M4 (A7 IV / A7M4) running official Sony firmware V6.02.**
@@ -11,7 +11,7 @@ A normal USB data cable prepares the Sony ILCE-7M4 updater; the camera then inst
 
 Download the firmware package for your camera and **M4 Camera Tool** from the project's [Releases](https://github.com/Erlla/sony-a7m4-custom-firmware/releases).
 
-The tool writes the p1 updater partition. Preserve your own backups, use an original battery, meet the updater's charge requirement and maintain stable power. The automatic p1 backup is not a complete eMMC, calibration or CP NOR backup.
+The tool updates the `p1` updater partition (`/dev/cnflasha1`) and the reported version file `/setting/updater/dat4`. Preserve your own backups, use an original battery, meet the updater's charge requirement and maintain stable power. Automatic `p1`/`dat4` backups are not a complete eMMC, calibration or CP NOR backup.
 
 ## 1. Android (Recommended · No PC / No Drivers)
 
@@ -22,49 +22,43 @@ Uses the open-source **[A7IV USB Toolbox (`v0.1-release`)](https://github.com/xc
 3. Back up `cnflasha1` and `nflasha2` to the camera's secondary SD card (`A7IV_BACKUP/` with automatic `.sha256`) or to the phone first, then apply the updater verifier patch (and adjust the report version if needed).
 4. Disconnect USB when prompted and install through **Version / Software Update** on the camera.
 
-## 2. Windows desktop application (M4 Camera Tool 1.03)
+## 2. Windows desktop application (M4 Camera Tool 1.04)
 
-### 1. Put the firmware on the card
+**What's new in 1.04**:
+- **Persistent Service Mode + 4 decoupled modules**: **Enter Service Mode**, **Backup (USB streaming)**, **Flash (Step 1: Version → Step 2: Bypass)**, and **Restore USB**. Both **Enter Service Mode** and **Restore USB** stay independently available in the top bar (unless Windows reports a driver reboot requirement). Once Service Mode is active, all backup and flash steps reuse the live session with zero repeated driver switching.
+- **No 10-minute RAM menu countdown**: Atomically sets `/setting/updater/dat4` to `6.00` alongside the 4-site `p1` updater bypass. Reboot the camera once and install from the native menu whenever ready.
+- **Zero runtime compiler + native SetupAPI driver engine**: Ships an 18 KB precompiled persistent AArch64 RPC worker (`libJit_template.so`) and drops the ~200 MiB `tools/zig` runtime compiler (total package shrinks from ~255 MiB to ~60 MiB). Uses native Windows SetupAPI + on-demand UAC `pnputil` (no Task Scheduler, no `ProgramData` lockouts) and supports **multiple A7M4 bodies sequentially on one PC** with per-body backup folders (`backups/body_<8hex>/`).
 
-Download `BODYDATA.DAT` from the Release and copy it directly to the **root of the card in slot 1**, outside any subfolder. The DAT does not need extraction. Download and extract the tool separately; it does not read, validate or copy the card's installation package.
+### Step 1: Put the firmware on the card
 
-### 2. Open the tool and write the patch
+Download `BODYDATA.DAT` from the Release and copy it directly to the **root of the card in slot 1**, outside any subfolder. Extract the tool separately to a short path such as `D:\M4`; it never reads, hashes or copies `BODYDATA.DAT` from your SD card.
 
-Extract the complete tool package to a short path, such as `D:\M4`. Turn on the camera, connect it to the computer in **USB mass-storage mode**, and open `M4相机工具.exe`.
+### Step 2: Enter Service Mode
 
-**Administrator privileges are required: approve the Windows administrator prompt. First use installs the required drivers and may take some time; wait for it to finish.**
+1. Insert a well-charged original battery (≥ 50%), turn on the camera, set `MENU → Setup → USB → USB Connection Mode` to **Mass Storage (MSC)**, and connect directly via USB (**one M4 connected at a time**).
+2. Open `M4相机工具.exe` and click **进入服务模式 (Enter Service Mode)** in the top bar.
+3. Approve the Windows UAC prompt once when WinUSB needs to be staged/bound (if WinUSB is already active, it is reused with zero UAC prompts).
+4. Once the top status bar shows **已进入服务模式**, the persistent worker stays online for all subsequent operations.
 
-Figure 1 shows the initial screen. Confirm readiness, tick **相机已开机，USB 已连接，电量充足** (camera on, USB connected, battery sufficiently charged), then click **写入补丁** (Write patch) and wait.
+### Step 3: (Optional) USB streaming backup
 
-![Figure 1: Initial screen; confirm readiness and select Write patch](images/tool-start.png)
+Switch to the **备份 (Backup)** tab to stream key partitions (`cnflasha1` + `nflasha2` + `nflasha8`) or any selected partition over USB at 256 KiB chunks (`< 1 MiB` camera tmpfs) with full-partition SHA-256 cross-check and automatic `.sha256` sidecars under `backups/body_<8hex>/`.
 
-The tool backs up the updater, checks compatibility, patches if necessary and verifies an independent full readback. If prompted during preparation, keep the camera on, unplug/replug USB and continue. Do not start the camera update yet.
+### Step 4: Flash (2 steps)
 
-### 3. Unplug when instructed and update on the camera
+Switch to the **刷写 (Flash)** tab:
 
-Wait until **可以拔下 USB 开始更新** (You can unplug USB and start the update) appears as in Figure 2. Keep the camera on, unplug USB, return to shooting, then open **Version / Software Update** on the camera.
+1. **Step 1 — Set version (`dat4`)**: Keep the default target **`6.00`** (lower than `6.01+` custom packages and official `6.02`) and click **第一步：修改版本号**. Your original `dat4` is automatically backed up to `backups/body_<8hex>/dat4_*.orig` before atomic update and readback verification.
+2. **Step 2 — Updater bypass (`p1`)**: Click **第二步：写入免签补丁**. The tool streams and saves a full 25,100,288 B backup of `/dev/cnflasha1`, verifies compatibility (zero writes if incompatible), applies the 4-site signature/version bypass, and runs an independent full readback check in the same session. (A safe local-backup restore control is available on the same tab.)
 
-![Figure 2: Preparation complete; unplug USB when instructed](images/ready-to-update.png)
+### Step 5: Restore USB and install on the camera
 
-Check the target version on the camera's update screen, shown in Figure 3. Select **执行** (Execute), then wait for installation and the automatic restart. The photo shows **6.02 → custom 6.01** as an example; 6.01 is this project's custom firmware label.
+1. Click **恢复 USB (Restore USB)** in the top bar and approve UAC if prompted. The tool cleanly exits the camera worker and Service Mode (`PID 0336 → PID 0DA5`), backs up and removes M4-only WinUSB OEM packages, and restores standard `USBSTOR` (with an automatic 8-second USB port-cycle nudge to avoid long Windows `pnputil` waits).
+2. **Unplug the USB cable**.
+3. **Power off and power on the camera once** so the displayed version refreshes to **`6.00`**.
+4. Open **Setup → Setup Option → Version → Software Update** on the camera, verify the target version (e.g., `6.00 → custom 6.01`), select **Execute**, and wait for the update and automatic reboot to finish.
 
-![Figure 3: Camera update confirmation, showing 6.02 to custom 6.01](images/camera-update.png)
-
-The menu window lasts approximately **ten minutes**; start within the remaining time shown by the tool. **Once installation starts, do not turn off the camera or remove the card, even if the computer countdown expires.**
-
-### 4. Reconnect USB after installation
-
-After installation and a normal boot, check the version, shooting, saving and playback. Reconnect the camera to the computer and click **更新已结束** (Update finished) on the screen in Figure 2. In the dialog, confirm that the update has ended and the camera has returned to shooting.
-
-The tool shows **本轮操作已结束** (This operation has ended), as in Figure 4. To restore the camera's storage connection to the computer, click **恢复普通 USB** (Restore normal USB) and follow the instructions.
-
-![Figure 4: Operation ended; restore normal USB if needed](images/update-ended.png)
-
-If **恢复任务仍在处理** (Recovery is still being processed) appears as in Figure 5, keep the camera on, unplug/replug USB as instructed, then click **恢复普通 USB** again and wait for confirmation.
-
-![Figure 5: USB recovery pending; reconnect USB and select Restore normal USB again as instructed](images/usb-reconnect.png)
-
-Update finished only records your confirmation. It requires no USB connection and does not automatically verify firmware installation. Reconnecting USB is for the subsequent storage-connection recovery; follow the status messages to confirm it has finished. Restore normal USB does not restore official firmware.
+![Figure: Camera update confirmation example](images/camera-update.png)
 
 ## 3. macOS (Apple Silicon native port)
 
@@ -74,28 +68,27 @@ Uses the community-maintained **[Sumu559/sony-a7m4-tool-mac](https://github.com/
 2. Double-click **`install.command`** once to install dependencies and verify integrity (internet required, ~1–3 minutes; if Gatekeeper blocks launch, right-click → Open or run `xattr -cr <extracted-folder>`).
 3. Connect the camera in **USB Mass Storage (MSC)** mode. Running **`诊断连接.command`** first for read-only diagnostics is recommended, then double-click **`启动.command`** (enter your macOS password in Terminal for `sudo` so `libusb` can claim the USB interface) and follow the GUI to back up, patch, and update on the camera.
 
-## 4. AI Agent mode (Windows guided automation · 1.03)
+## 4. AI Agent mode (Windows guided automation · 1.04)
 
 **We recommend DeepSeek V4.1 Flash or a model with comparable or stronger reasoning, coding and tool-use capabilities. The Agent also needs internet access, local file access and command execution.** [DeepSeek V4.1 Flash](https://api-docs.deepseek.com/news/news261017/)
 
-Copy the prompt from the [main README](../README.en.md#4-ai-agent-mode-windows-guided-automation--103) into a local AI Agent to download the tool package, guide you step by step, or run standalone USB recovery. See **[Agent entry (Chinese)](agent/README.md)** · [Standalone USB recovery (Chinese)](agent/USB_RECOVERY.zh-CN.md) · [Official runtime package](https://github.com/Erlla/sony-a7m4-custom-firmware/releases/tag/A7M4-Agent-ToolKit-V1.03) · [Agent source](software/README.en.md).
+Copy the prompt from the [main README](../README.en.md#4-ai-agent-mode-windows-guided-automation--104) into a local AI Agent to download the tool package, guide you step by step through the 1.04 single-session flow (`dat4 -> 6.00` + `p1` 4-site bypass), or run standalone USB recovery. See **[Agent entry (Chinese)](agent/README.md)** · [Standalone USB recovery (Chinese)](agent/USB_RECOVERY.zh-CN.md) · [Agent source](software/README.en.md).
 
 ## Return to official firmware
 
-The installed custom updater must retain correct handling of subsequent updates. With that condition met, obtain a suitable unmodified official package with an increasing target version and use Sony's normal update procedure. No further patch run is required. A return to official 6.02 has been accepted on the tested camera; see [VALIDATION.md](VALIDATION.md).
+When the installed custom updater retains valid update handling, obtain a suitable unmodified official package with a higher version number (e.g., official `6.02` after setting `dat4` to `6.00`) and install via Sony's normal SD card update menu—no extra patching required. A return to official `6.02` has been verified on the tested camera; see [VALIDATION.md](VALIDATION.md).
 
 ## Mechanism and limits
 
-The normal USB service path runs a bounded native worker. The tool reads the complete current p1, patches its receiving updater if necessary, verifies a separate full readback, and temporarily changes two menu checks in RAM. The user performs the actual SD installation on the camera.
+The USB service path (`PID 0DA5 → PID 0336`) loads an 18 KB precompiled persistent AArch64 RPC worker, streams and backs up `/dev/cnflasha1`, atomically updates `/setting/updater/dat4` to `6.00`, patches 4 sites in the receiving `p1` updater with same-session independent full readback, and restores normal `USBSTOR`. The user reboots the camera once and runs the native SD update menu.
 
-Signature verification returns success status **0**, while the version predicate returns Boolean **1**. Two additional local version-rejection results become success. Exact bytes and layout constraints are in [IMPLEMENTATION.md](IMPLEMENTATION.md) and [patches.json](patches.json). Retaining the original signature bytes does not make a modified DAT pass official RSA verification; acceptance relies on the receiving updater patch.
+Signature verification returns success status **0**, while the version predicate returns Boolean **1**; two local rejection results in `chkFirmInfo_before` are forced to `0`. Exact bytes and constraints are in [IMPLEMENTATION.md](IMPLEMENTATION.md) and [patches.json](patches.json). Retaining original signature bytes does not make a modified DAT pass official RSA verification; acceptance relies on the receiving updater patch.
 
-Compatibility follows actual reviewed contents and instruction layouts, without a displayed-version allowlist. This does not establish support for arbitrary firmware, cameras or packages. The tool keeps full backups, integrity checks, independent readback and unresolved-operation records. Normal operations do not run full ARM64 simulation or fault-injection regression tests.
-
-Download the complete portable package from [Releases](https://github.com/Erlla/sony-a7m4-custom-firmware/releases). This directory also provides the method, recipe, guide and [software source and build instructions](software/README.en.md) for review or developer builds.
+Download portable builds from [Releases](https://github.com/Erlla/sony-a7m4-custom-firmware/releases), or review and build from [no-fastboot-install/software](software/README.en.md).
 
 ## Acknowledgements
 
-- The installation approach references the research and implementation shared by [YuuLuo/a7c2-camera-tools](https://github.com/YuuLuo/a7c2-camera-tools).
-- Thanks to [@xcsilent](https://github.com/xcsilent) for the open-source Android USB-C OTG [A7IV USB Toolbox](https://github.com/xcsilent/a7iv-video-extensions/releases/tag/v0.1-release).
+- Installation approach references [YuuLuo/a7c2-camera-tools](https://github.com/YuuLuo/a7c2-camera-tools).
+- Precompiled persistent RPC worker, 256 KiB streaming reads, `/setting/updater/dat4` version bypass, and Android OTG toolbox reference and credit [@xcsilent](https://github.com/xcsilent) ([a7iv-video-extensions](https://github.com/xcsilent/a7iv-video-extensions), GPLv3).
+- Native Windows SetupAPI enumeration, WinUSB driver reuse, and service-mode cooldown concepts draw architectural inspiration from [QAQLeonard/a7c2-tools](https://github.com/QAQLeonard/a7c2-tools) (implemented independently).
 - Thanks to [@Sumu559](https://github.com/Sumu559) for the native Apple Silicon macOS port [sony-a7m4-tool-mac](https://github.com/Sumu559/sony-a7m4-tool-mac).

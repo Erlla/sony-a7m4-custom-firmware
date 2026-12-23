@@ -54,15 +54,16 @@ Uses the open-source **[A7IV USB Toolbox (`v0.1-release`)](https://github.com/xc
 
 **[APK release & notes](https://github.com/xcsilent/a7iv-video-extensions/releases/tag/v0.1-release)** · [Android tool source](https://github.com/xcsilent/a7iv-video-extensions/tree/main/tools/a7iv_android_tool)
 
-### 2. Windows desktop application (M4 Camera Tool 1.03)
+### 2. Windows desktop application (M4 Camera Tool 1.04)
 
-For Windows 10 / 11 (x64) using the project's portable **M4 Camera Tool** GUI with full p1 backup, patching, and independent readback:
+For Windows 10 / 11 (x64), version **1.04** ships an 18 KB precompiled persistent AArch64 RPC worker (zero runtime Zig compiler, ~60 MiB portable size), uses a native Windows SetupAPI + on-demand UAC `pnputil` driver engine (no Task Scheduler locks, supports multiple A7M4 bodies sequentially on one PC), and separates the workflow into **Enter Service Mode → Backup (USB streaming) / Flash (Step 1: Version → Step 2: Bypass) → Restore USB** with no 10-minute countdown:
 
 1. Place a compatible `BODYDATA.DAT` in the **root of the card in slot 1**.
-2. Set the camera to USB Mass Storage (MSC), connect it to your PC with a normal USB cable, run `M4相机工具.exe` as administrator, and click **写入补丁 (Write patch)** (first run installs drivers and may take a few minutes).
-3. Wait until the tool explicitly says you can unplug USB and start updating, disconnect USB, and install through the camera's **Version / Software Update** menu. Afterwards, use **恢复普通 USB (Restore normal USB)** if needed.
+2. Set the camera to USB Mass Storage (MSC), connect one M4 to your PC, open `M4相机工具.exe`, and click **进入服务模式 (Enter Service Mode)** (approve UAC once if needed; stays online across subsequent actions).
+3. (Optional) Stream partition backups over USB in the **备份 (Backup)** tab; then in the **刷写 (Flash)** tab run **Step 1: Set Version (`6.00`)** and **Step 2: Write Bypass Patch** (automatic full `p1` backup + compatibility check + independent full readback).
+4. Click **恢复 USB (Restore USB)**, unplug USB, **reboot the camera once** (so the displayed version refreshes to `6.00`), and install through **Setup → Setup Option → Version → Software Update**.
 
-**[Installation guide](no-fastboot-install/README.en.md)** · [Software guide](no-fastboot-install/TOOL-1.0.0.md) · [Source and build](no-fastboot-install/software/README.en.md) · [Principle and patch locations](no-fastboot-install/IMPLEMENTATION.md)
+**[Installation guide](no-fastboot-install/README.en.md)** · [Software guide (1.04)](no-fastboot-install/TOOL-1.0.0.md) · [Source and build](no-fastboot-install/software/README.en.md) · [Principle and patch locations](no-fastboot-install/IMPLEMENTATION.md)
 
 ### 3. macOS (Apple Silicon native port)
 
@@ -76,7 +77,7 @@ Uses the community-maintained **[sony-a7m4-tool-mac](https://github.com/Sumu559/
 
 **[macOS tool repository & guide](https://github.com/Sumu559/sony-a7m4-tool-mac)** · [Latest release](https://github.com/Sumu559/sony-a7m4-tool-mac/releases/latest)
 
-### 4. AI Agent mode (Windows guided automation · 1.03)
+### 4. AI Agent mode (Windows guided automation · 1.04)
 
 Recommended when you want step-by-step guided installation on Windows or automated troubleshooting of USB/driver logs.
 

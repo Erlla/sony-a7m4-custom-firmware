@@ -54,15 +54,16 @@
 
 **[APK 下载与发布说明](https://github.com/xcsilent/a7iv-video-extensions/releases/tag/v0.1-release)** · [Android 工具源码](https://github.com/xcsilent/a7iv-video-extensions/tree/main/tools/a7iv_android_tool)
 
-### 2. Windows 桌面端（M4 相机工具 1.03）
+### 2. Windows 桌面端（M4 相机工具 1.04）
 
-适用于 Windows 10 / 11（x64）桌面环境，通过本项目自带的图形化 **M4 相机工具**完成备份、补丁写入与独立回读：
+适用于 Windows 10 / 11（x64）桌面环境，1.04 内置 18 KB 预编译常驻相机工作器（免运行时编译，体积约 60 MiB），采用原生 SetupAPI 驱动管理（无计划任务，支持同一电脑逐台操作多台 M4），并将流程解耦为 **进入服务模式 → 备份（USB 流式） / 刷写（1.改版本号 → 2.免签） → 恢复 USB**，无 10 分钟倒计时限制：
 
 1. 将适用的 `BODYDATA.DAT` 放入**卡槽 1 存储卡根目录**。
-2. 相机设为 USB 海量存储模式（MSC），用普通 USB 数据线连接电脑，以管理员身份运行 `M4相机工具.exe` 并点击**写入补丁**（首次运行会自动安装驱动，请耐心等待）。
-3. 等待工具明确提示「可以拔下 USB 开始更新」后再拔线，在相机「版本／软件更新」中执行安装；更新完成后可按需在工具中点击**恢复普通 USB** 还原电脑存储连接。
+2. 相机设为 USB 海量存储模式（MSC）并直连电脑（一次仅连 1 台），打开 `M4相机工具.exe` 点击顶部 **「进入服务模式」**（按需确认一次 UAC 授权，保持在线无需反复切驱动）。
+3. （可选）在 **「备份」** 页通过 USB 流式备份关键分区；随后在 **「刷写」** 页依次执行 **第一步：修改版本号（6.00）** 与 **第二步：写入免签补丁**（自动完整备份原厂 `p1` 并完成独立全读校验）。
+4. 点击顶部 **「恢复 USB」** 还原普通存储连接，拔线并**重启相机一次**（刷新显示为 `6.00`），进入相机「设置 → 设置选项 → 版本 → 软件更新」手动完成安装。
 
-**[安装指南](no-fastboot-install/README.md)** · [软件说明](no-fastboot-install/TOOL-1.0.0.md) · [软件源码与构建](no-fastboot-install/software/README.md) · [原理与修改位置](no-fastboot-install/IMPLEMENTATION.md)
+**[安装指南](no-fastboot-install/README.md)** · [软件说明（1.04）](no-fastboot-install/TOOL-1.0.0.md) · [软件源码与构建](no-fastboot-install/software/README.md) · [原理与修改位置](no-fastboot-install/IMPLEMENTATION.md)
 
 ### 3. macOS 端（Apple Silicon 原生移植版）
 
@@ -76,7 +77,7 @@
 
 **[macOS 工具仓库与说明](https://github.com/Sumu559/sony-a7m4-tool-mac)** · [最新版本下载](https://github.com/Sumu559/sony-a7m4-tool-mac/releases/latest)
 
-### 4. AI Agent 模式（Windows 自动化辅助 · 1.03）
+### 4. AI Agent 模式（Windows 自动化辅助 · 1.04）
 
 适合希望由 AI 逐步引导安装，或在 Windows 端遇到驱动/USB 连接问题时自动排查日志的用户。
 
