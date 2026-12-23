@@ -610,6 +610,50 @@ class RpcClientAndEngineTests(unittest.TestCase):
             self.assertEqual(len(stop_calls), 1)
             self.assertEqual(len(restore_calls), 2)
 
+    def test_preflight_auto_confirms_benign_restore_volume_deadline_needs_review(self):
+        import user_provider as up
+        import driver_restart
+        cam = r"USB\VID_054C&PID_0DA5\D07A504FBF6E"
+        cam_sha = hashlib.sha256(cam.upper().encode()).hexdigest()
+        snap_before = self.root / "snap_before"
+        snap_after = self.root / "snap_after"
+        snap_before.mkdir()
+        snap_after.mkdir()
+        (snap_before / "latest_Restore.json").write_text(json.dumps(dict(
+            schema=1, run_id="50609ed0489a407c809084c31d2e059e", mode="Restore",
+            status="NEEDS_REVIEW", error="Restore helper returned 1", device_mutation_started=True,
+        )), encoding="utf-8")
+        (snap_before / "Restore_auto_restore_result.private.json").write_text(json.dumps(dict(
+            status="failed", uninstall_exit_code=0, port_cycle_attempts=1, port_cycle_count=1,
+            error="USBSTOR/camera storage did not become accessible within the postcondition deadline.",
+        )), encoding="utf-8")
+        (snap_after / "latest_Restore.json").write_text(json.dumps(dict(
+            schema=1, run_id="11111111111111111111111111111111", mode="Restore",
+            status="RECOVERY_CONFIRMED", error=None, device_mutation_started=False,
+        )), encoding="utf-8")
+
+        state = dict(normal_count=1, service_count=0,
+                     normal=[dict(instance=cam, service="USBSTOR", inf="usbstor.inf", status="OK")])
+        prov = up.Provider()
+        prov.binding = dict(body_scope="any_single_ilce_7m4", camera_instance_sha256=cam_sha)
+        broker_calls = []
+
+        def fake_host(action, folder, mode=None, **kw):
+            broker_calls.append((action, mode))
+            return 0, dict(mode="Restore", status="RECOVERY_CONFIRMED", run_id="11111111111111111111111111111111")
+
+        enrollment = self.root / "enroll.json"
+        enrollment.write_text("{}", encoding="utf-8")
+        with patch.object(up, "ENROLLMENT", enrollment), \
+             patch.object(driver_restart, "require_ready", return_value=None), \
+             patch.object(prov, "wait_communication", return_value=(snap_before, state)), \
+             patch.object(prov, "host", side_effect=fake_host), \
+             patch.object(prov, "snapshot", return_value=(snap_after, state)), \
+             patch.object(prov, "prepare_driver_trust", return_value=False):
+            prov.preflight(self.root)
+
+        self.assertEqual(broker_calls, [("Broker", "Restore")])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

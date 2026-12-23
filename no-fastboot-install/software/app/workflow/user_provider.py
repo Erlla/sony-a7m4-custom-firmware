@@ -48,6 +48,47 @@ class Provider(old.Provider):
         row = self.same_body(state)
         driver = self.communication_driver(row)
         if driver == 'storage':
+            # Auto-confirm a previous Restore that cleanly uninstalled WinUSB
+            # and only missed the storage-volume mount deadline.
+            restore_index = snapshot / 'latest_Restore.json'
+            if restore_index.exists():
+                prior_restore = read(restore_index)
+                detail_path = snapshot / 'Restore_auto_restore_result.private.json'
+                storage_deadline_errors = (
+                    'USBSTOR/PMHOME did not become accessible within the postcondition deadline.',
+                    'USBSTOR/camera storage did not become accessible within the postcondition deadline.',
+                )
+                is_volume_deadline_only = (
+                    prior_restore.get('status') == 'NEEDS_REVIEW'
+                    and prior_restore.get('mode') == 'Restore'
+                    and prior_restore.get('error') == 'Restore helper returned 1'
+                    and prior_restore.get('device_mutation_started') is True
+                    and detail_path.exists()
+                )
+                if is_volume_deadline_only:
+                    detail = read(detail_path)
+                    if (
+                        detail.get('status') == 'failed'
+                        and detail.get('uninstall_exit_code') == 0
+                        and detail.get('port_cycle_attempts') == 1
+                        and detail.get('port_cycle_count') == 1
+                        and detail.get('error') in storage_deadline_errors
+                    ):
+                        print('检测到上次普通 USB 恢复已完成驱动卸载、仅待确认存储就绪，正在自动核销该状态…', flush=True)
+                        confirm_code, confirm_res = self.host('Broker', folder, 'Restore')
+                        if confirm_code == 0 and confirm_res.get('status') in ('RECOVERY_CONFIRMED', 'USBSTOR_RESTORED'):
+                            snapshot, state = self.snapshot(folder, connection_only=True)
+                            row = self.same_body(state)
+                            driver = self.communication_driver(row)
+                        else:
+                            raise OperationFailure(
+                                'RESTORE_CONFIRMATION_STORAGE_REQUIRED',
+                                'PREFLIGHT',
+                                '上次普通 USB 恢复已卸载 WinUSB 驱动，但系统尚未确认到相机存储卡盘符，无法自动核销旧恢复记录。',
+                                '请确保相机卡槽内已插入存储卡、电脑能看到相机盘符（可拔插一次 USB），再点击「恢复 USB」或「进入服务模式」。',
+                                broker_status=confirm_res.get('status'),
+                                broker_error=confirm_res.get('error'),
+                            )
             # Only the known signature refusal may enter this repair. Other
             # unresolved operations keep the existing gate before any setup.
             for mode in ('SelfTest', 'StageBind', 'Restore'):

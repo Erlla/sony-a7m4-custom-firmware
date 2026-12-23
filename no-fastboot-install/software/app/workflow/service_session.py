@@ -472,6 +472,25 @@ class ServiceManager:
         else:
             from standalone_usb_restore import recover as standalone
             restore_res = standalone()
+            # If the protected Broker Restore index is still stuck on a benign
+            # storage-deadline NEEDS_REVIEW while normal USB is now verified,
+            # run zero-mutation Broker confirmation to clear it cleanly.
+            if restore_res.get("phase") == "USB_RESTORE_COMPLETE":
+                try:
+                    from user_provider import Provider, binding_path
+                    if binding_path().exists():
+                        prov = Provider()
+                        prov.check()
+                        latest_r = prov.protected / "latest_Restore.json"
+                        if latest_r.exists():
+                            prior_r = json.loads(latest_r.read_text("utf-8-sig"))
+                            if prior_r.get("status") == "NEEDS_REVIEW" and prior_r.get("error") == "Restore helper returned 1":
+                                self._emit_line("正在核销受保护驱动任务中的旧恢复待确认状态…")
+                                c_code, c_res = prov.host("Broker", folder, "Restore")
+                                if c_code == 0 and c_res.get("status") in ("RECOVERY_CONFIRMED", "USBSTOR_RESTORED"):
+                                    self._emit_line("已核销旧驱动恢复记录（RECOVERY_CONFIRMED）。")
+                except Exception as err:
+                    self._emit_line(f"核销旧恢复记录提示：{err}")
 
         self.last_status = {}
         self.last_partitions = []
