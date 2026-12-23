@@ -1,6 +1,6 @@
 {
   "schema": "m4-source-runtime-dependencies/1",
-  "version": "1.03",
+  "version": "1.04",
   "groups": {
     "runtime/python": {
       "files": 1765,
@@ -22,10 +22,6 @@
       "files": 2,
       "tree_sha256": "e5c7d6cdde398bab0fba54b67ddddcaf70a4167c58f6f020fed4b1873a920bf7"
     },
-    "tools/zig": {
-      "files": 1085,
-      "tree_sha256": "4b89f9e975a95fbbf32976ad030f405f55ca9ba2bedc2034662da8ec78fcdd44"
-    },
     "tools/squashfs": {
       "files": 8,
       "tree_sha256": "d6ca4a72a9536c54f960cafe22c95521e75c7951e37141837e7ac8f820221c49"
@@ -37,6 +33,12 @@
     "licenses": {
       "files": 12,
       "tree_sha256": "4d0b42db2f8727cc4b97059f4e1fd8bba0b6915565a523872283457734c63ebd"
+    }
+  },
+  "build_only_groups": {
+    "tools/zig": {
+      "files": 1085,
+      "tree_sha256": "4b89f9e975a95fbbf32976ad030f405f55ca9ba2bedc2034662da8ec78fcdd44"
     }
   },
   "python": "3.12.14",

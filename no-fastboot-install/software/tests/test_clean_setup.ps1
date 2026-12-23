@@ -220,8 +220,23 @@ try {
  $out=Join-Path $taskRoot 'enrollment.json'
  $null=& (Join-Path $Package 'app/workflow/enroll.ps1') -Bundle $attempt -BundleHash $h -Installer (Join-Path $Package 'app/driver/install_broker.ps1') -Output $out
  $binding=Get-Content -LiteralPath $out -Raw|ConvertFrom-Json
- if($binding.schema -ne 'm4-user-enrollment/1' -or $global:m4Clean_registrations -ne $before+1 -or $folder.Tasks.Count -ne 3){throw 'Enrollment skipped incomplete task setup because config existed'}
+ if($binding.schema -ne 'm4-user-enrollment/1' -or $binding.body_scope -ne 'any_single_ilce_7m4' -or $global:m4Clean_registrations -ne $before+1 -or $folder.Tasks.Count -ne 3){throw 'Enrollment skipped incomplete task setup because config existed'}
  $taskChecks.Add('complete_enrollment_repairs_missing_task_even_when_configuration_exists')
+
+ # A second ILCE-7M4 body on the same computer must reuse the multi-body
+ # broker installation cleanly without recreating tasks or recompiling.
+ $global:m4Clean_camera='USB\VID_054C&PID_0DA5\SECOND_M4_BODY'
+ $beforeSecondReg=$global:m4Clean_registrations;$beforeSecondComp=$global:m4Clean_compilations
+ $r2=Invoke-Attempt;Require-Installed $r2
+ if(-not $r2.reused_installation -or $global:m4Clean_registrations -ne $beforeSecondReg -or $global:m4Clean_compilations -ne $beforeSecondComp){throw 'Second M4 body failed to reuse multi-body installation'}
+ $attempt2=Join-Path $taskRoot 'enroll_bundle_second';[IO.Directory]::CreateDirectory($attempt2)|Out-Null
+ Copy-Item -Path (Join-Path $Bundle '*') -Destination $attempt2 -Recurse
+ $h2=(Get-FileHash -LiteralPath (Join-Path $attempt2 'bundle_manifest.json') -Algorithm SHA256).Hash.ToLowerInvariant()
+ $out2=Join-Path $taskRoot 'enrollment_second_body.json'
+ $null=& (Join-Path $Package 'app/workflow/enroll.ps1') -Bundle $attempt2 -BundleHash $h2 -Installer (Join-Path $Package 'app/driver/install_broker.ps1') -Output $out2
+ $binding2=Get-Content -LiteralPath $out2 -Raw|ConvertFrom-Json
+ if($binding2.body_scope -ne 'any_single_ilce_7m4'){throw 'Second M4 enrollment did not record multi-body scope'}
+ $taskChecks.Add('second_m4_body_reuses_multibody_broker_installation')
 
  @{passed=$true;cases=$taskChecks.Count;tests=@($taskChecks);fixture_start='no_tool_data_no_tasks_no_related_drivers_no_certificates';
   full_installer_exercised=$true;full_enrollment_exercised=$true;real_windows_acl_tested=$false;real_scheduler_tested=$false;

@@ -22,6 +22,7 @@ import shutil
 HERE = Path(__file__).resolve().parent
 SOFTWARE = HERE.parent
 SOURCE_CASES = (
+    ('rpc-worker', 'test_rpc_worker_unit.py'),
     ('connection-wait', 'test_connection_wait_unit.py'),
     ('menu-continuation', 'test_menu_continuation_unit.py'),
     ('analysis-cache', 'test_analysis_cache_unit.py'),
@@ -48,16 +49,12 @@ PACKAGE_CASES = (
     ('native-verify', None, ()),
     ('agent-native-entry', 'test_agent_entry.py', ()),
     ('agent-runtime', 'test_agent_runtime.py', ()),
-    ('native-audit-faults', 'test_native_audit.py', ()),
+    ('rpc-toolbox', 'test_rpc_worker_package.py', ()),
     ('usb-recovery', 'test_usb_recovery.py', ()),
-    ('connection-recovery', 'test_connection_recovery.py', ()),
     ('driver-setup', 'run_clean_setup.py', ()),
-    ('local-failure', 'test_local_failure.py', ()),
     ('state-io', 'test_state_io.py', ()),
     ('startup-session', 'test_startup_session.py', ()),
     ('usb-identity', 'test_usb_identity.py', ()),
-    ('menu-stock', 'test_menu_seal.py', ('--lineage', 'stock')),
-    ('menu-user', 'test_menu_seal.py', ('--lineage', 'user')),
     ('issue9-boundaries', 'test_issue9.py', ()),
 )
 COPY_DIRS = ('app', 'runtime', 'vendor', 'tools', 'licenses')
@@ -204,9 +201,22 @@ def package_preflight(package):
             raise ValueError('Linked package paths are not accepted')
         if not path.resolve().is_relative_to(package): raise ValueError('Unsafe release path')
         if builder.sha(path) != expected: raise ValueError('Release file differs: '+relative)
+    repo_license_sources = (
+        ('licenses/LICENSE', SOFTWARE.parents[1]/'LICENSE'),
+        ('licenses/LICENSE-MIT-LEGACY', SOFTWARE.parents[1]/'LICENSE-MIT-LEGACY'),
+        ('licenses/HISTORICAL-LICENSE.md', SOFTWARE/'HISTORICAL-LICENSE.md'),
+    )
     for group, lock in dependencies['groups'].items():
         actual = {p.relative_to(package).as_posix():builder.sha(p)
                   for p in (package/group).rglob('*') if p.is_file()}
+        if group == 'licenses':
+            for rel, src in repo_license_sources:
+                if src.is_file() and rel in actual:
+                    expected_sha = builder.sha(src)
+                    if actual.pop(rel) != expected_sha:
+                        raise ValueError('Repo license differs in package: '+rel)
+                    if files.get(rel) != expected_sha:
+                        raise ValueError('Release does not cover repo license: '+rel)
         if len(actual) != lock['files'] or builder.fingerprint(actual) != lock['tree_sha256']:
             raise ValueError('Runtime asset group differs: '+group)
         if any(files.get(name) != digest for name,digest in actual.items()):

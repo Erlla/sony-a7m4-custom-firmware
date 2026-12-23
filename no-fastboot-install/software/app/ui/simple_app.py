@@ -1,258 +1,602 @@
-from product_version import VERSION
-from data_paths import data_root
-from product_integrity import pinned, state_path
+"""M4 Camera Tool 1.04 Desktop UI — 4 decoupled modules:
+1. 进入服务模式 (independent top-bar action, always available unless Windows driver error)
+2. 恢复 USB   (independent top-bar action, always available unless Windows driver error)
+3. 刷写       (Step 1: 修改版本号 dat4 -> Step 2: 免签 p1 + optional restore)
+4. 备份       (USB-only 256 KiB streaming partition backup to PC)
+"""
+from __future__ import annotations
+
 from pathlib import Path
 import os
 import queue
 import time
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import filedialog, messagebox, ttk
+
 import backend_bridge as bridge
-import install_view
+from data_paths import data_root
 from diagnostics import summary as diagnostic_summary
-BG, WHITE, INK, MUTED, GREEN = ('#f3f5f1', '#ffffff', '#203b2d', '#627367', '#28654f')
+import install_view
+from product_version import VERSION
+
+BG, WHITE, INK, MUTED, GREEN, SOFT_GREEN, WARN, BLUE_BG = (
+    '#f3f5f1', '#ffffff', '#203b2d', '#627367', '#28654f', '#e7ede3', '#9b5b17', '#e5f0eb'
+)
 PROJECT_URL = 'https://github.com/Erlla/sony-a7m4-custom-firmware'
 NEW = {'CONNECTION_STOPPED', 'NO_FLOW', 'COMPLETE', 'CANCELLED_BEFORE_DEVICE', 'READ_REJECTED_COMPLETE', 'ABANDONED_BEFORE_MENU'}
-RECOVERY = {'PATCH_RECOVERY', 'POST_RESTART_NORMAL_CHECK', 'WAITING_FOR_RESTART', 'WAITING_FOR_NORMAL', 'PATCH_REJECTED_RECOVERY'}
-HANDOFF = {'AWAITING_MENU_OBSERVATION', 'WAITING_FOR_USER_INSTALL_RESULT'}
-ALLOWED = {'simple-start', 'simple-continue', 'simple-installed', 'simple-failure', 'simple-recover-usb'}
 
-USB_RECOVERY = {'PATCH_RECOVERY', 'PATCH_REJECTED_RECOVERY', 'REVIEW_REQUIRED', 'USB_RECOVERY_WAITING'}
 
 def presentation(state):
-    phase = state['phase']
+    """Kept for offline state-presentation unit tests & legacy state diagnostics."""
+    phase = state.get('phase', 'NO_FLOW')
     detail_error = diagnostic_summary(state.get('diagnostic')) or state.get('error') or ''
-    if phase == 'WINDOWS_RESTART_REQUIRED' or (phase == 'PATCH_RECOVERY' and state.get('recovery') == 'WINDOWS_RESTART_REQUIRED'):
-        return ('请重启电脑', 'Windows 驱动变更需要重启电脑才能生效。\n请保存工作、重启电脑，再打开工具。', '重启电脑后再打开', None)
-    if phase == 'CONNECTION_STOPPED':
-        return ('补丁未写入', (state.get('error') or '连接准备已停止。') + '\n' +
-                (state.get('message') or '点击“恢复普通 USB”恢复连接。'), '重新检查并写入补丁', 'simple-start')
-    if phase == 'MENU_CONNECTION_RECOVERY':
-        return ('请恢复普通 USB', state.get('message') or 'p1 检查已完成，菜单尚未启动。重新插拔 USB 后确认普通连接。', '确认普通 USB', 'simple-recover-usb')
+    if phase == 'WINDOWS_RESTART_REQUIRED' or state.get('usb_recovery') == 'WINDOWS_RESTART_REQUIRED':
+        return (
+            '请重启电脑',
+            'Windows 驱动变更需要重启电脑才能生效。\n请保存工作、重启电脑后再打开工具。',
+            '重启电脑后再打开',
+            None,
+        )
     if phase == 'MENU_CONNECTION_STOPPED':
-        detail = ('只读检查已停止，临时数据已清理。\n点击“恢复普通 USB”恢复连接。' if state.get('preread_failure_cleaned') else
-                  '本轮菜单尚未交接，USB 驱动已保留。\n可保持连接重新检查，或点击“恢复普通 USB”。'
-                  if state.get('driver_retained') else
-                  '本轮 p1 补丁已完成，连接已恢复，更新菜单尚未准备。\n保持供电和连接，重新检查当前相机。')
         if state.get('preread_failure_cleaned'):
-            return ('菜单准备已停止', detail_error or detail, '恢复普通 USB', 'simple-recover-usb')
-        return ('补丁已完成，继续准备菜单', detail_error or state.get('message') or
-                '确认电量与连接稳定后继续；软件会核对连接，只重做未开始的菜单步骤。',
-                '检查连接并继续菜单', 'simple-continue')
-    if phase == 'PATCH_REJECTED_RECOVERY':
-        return ('补丁未写入，请恢复连接', '完整备份已保存，但更新器兼容性检查未通过。\n保持相机开机，重新插拔 USB 后继续；本次只恢复连接。', '已重新插拔，恢复连接', 'simple-continue')
-    if phase == 'USB_RECOVERY_WAITING':
-        return ('等待普通 USB 连接', '保持相机开机，重新插拔 USB 线后点击“恢复普通 USB”。', '等待恢复', None)
-    if phase == 'READ_REJECTED_COMPLETE':
-        detail = '上次已完成备份但未写入补丁，普通 USB 已恢复。'
-        if state.get('compatibility_fix') != 'reviewed_custom_route':
-            return ('更新器兼容性检查未通过', detail + '\n请保留运行记录，先确认固件是否受支持。', '等待处理', None)
-        return ('可以重新操作', detail, '写入补丁', 'simple-start')
-    if phase == 'CANCELLED_BEFORE_DEVICE':
-        detail = state.get('error', '请核对存储卡和 USB 连接。')
-        if state.get('reconciliation') and state.get('stop_verified') == 'STOPPED_BEFORE_DRIVER_CHANGE':
-            detail = '上次在本地检查阶段停止，未开始相机读写。已完成修复，可以重新操作；原始日志已保留。'
-        elif 'find_card.ps1' in detail and 'timed out' in detail:
-            detail = '上次停在存储卡查找阶段，未开始补丁读写。当前版本已移除此步骤，可以重新操作。'
-        return ('尚未开始补丁读写', detail, '重新检查并写入补丁', 'simple-start')
+            return (
+                '普通连接需要恢复',
+                detail_error or '上一轮旧版连接异常已清理，请先点击“恢复 USB”。',
+                '恢复 USB',
+                'simple-recover-usb',
+            )
+        return (
+            '旧版会话待继续',
+            detail_error or '检测到旧版待续状态，请点击「进入服务模式」或「恢复 USB」。',
+            '检查连接并继续',
+            'simple-continue',
+        )
     if phase == 'COMPLETE':
-        return ('本轮操作已结束', '需要恢复电脑的相机存储连接时，点击“恢复普通 USB”。', '写入补丁', 'simple-start')
+        return (
+            '操作已完成',
+            '可以继续在服务模式下执行备份/刷写，或点击顶部「恢复 USB」退回普通存储模式。',
+            '进入服务模式',
+            'simple-start',
+        )
+    if phase == 'CONNECTION_STOPPED':
+        return (
+            '尚未修改相机',
+            (detail_error or state.get('error') or '连接检查未通过，未修改相机任何字节。')
+            + '\n请确认相机开机并处于 USB 海量存储模式，随时可点「进入服务模式」或「恢复 USB」。',
+            '进入服务模式',
+            'simple-start',
+        )
     if phase in NEW:
-        return ('写入补丁', '1  自行将要安装的 BODYDATA.DAT 放入卡槽 1 存储卡根目录。\n2  将 M4 开机，以 USB 海量存储模式连接电脑。\n3  保持电量充足，点击下方按钮，等待软件提示。', '写入补丁', 'simple-start')
-    if phase in ('MENU_PREPARATION_RETRY', 'MENU_CONTINUATION_READY'):
-        return ('继续准备更新菜单', '补丁检查已完成；保持电量与连接稳定，继续本轮菜单准备。', '继续准备更新菜单', 'simple-continue')
-    if phase == 'PATCH_RECOVERY':
-        return ('请重新连接 USB', '本轮补丁读写已结束。保持相机开机，拔下再插上 USB 线后继续。\n软件还会自动准备更新菜单，现在先不要更新。', '已重新插拔，继续', 'simple-continue')
-    if phase in {'PATCH_PREPARED', 'PATCH_READY'}:
-        return ('继续准备相机', '保持供电和 USB 连接，软件将自动完成后续准备。', '继续', 'simple-continue')
-    if phase in HANDOFF:
-        return ('可以拔下 USB 开始更新', '保持相机开机，拔下 USB，先回拍摄界面，再进入“版本／软件更新”。\n自行核对目标版本并执行更新，等待相机自动重启。', '更新已结束', 'simple-installed')
-    if phase == 'POST_RESTART_NORMAL_CHECK':
-        return ('准备恢复普通 USB', '请以 USB 海量存储模式重新连接相机，完成普通连接检查。', '已重新连接，完成检查', 'simple-continue')
-    if phase in {'WAITING_FOR_RESTART', 'WAITING_FOR_NORMAL'}:
-        return ('请重新连接 USB', '保持相机开机，重新插拔 USB 线后继续。\n这一步只确认普通连接。', '已重新插拔，继续', 'simple-continue')
-    if phase in {'PREPARING', 'PATCH_RUNNING', 'MENU_PREPARING', 'MENU_RUNNING'}:
-        return ('正在准备相机', '请保持相机开机、供电和 USB 稳定，等待软件提示。', '正在处理…', None)
-    if phase == 'HANDOFF_NOT_READY':
-        return ('更新菜单尚未交接', detail_error or '正常关闭相机，待存取灯熄灭后开机，再恢复普通 USB。', '相机已重启，恢复 USB', 'simple-recover-usb')
-    return ('操作需要检查', detail_error or '请保留相机提示和运行记录，暂不要重复操作。', '等待处理', None)
+        return (
+            'M4 相机工具',
+            '先点击顶部「进入服务模式」，保持在线后直接进行「备份」或「刷写（第一步修改版本号 → 第二步免签）」，全部完成后点击「恢复 USB」。',
+            '进入服务模式',
+            'simple-start',
+        )
+    return (
+        '需要核对状态',
+        detail_error or '请查看下方日志；除非驱动报错需要重启电脑，顶部「进入服务模式」和「恢复 USB」均可独立操作。',
+        '恢复 USB',
+        'simple-recover-usb',
+    )
+
+
+def format_bytes(size: int) -> str:
+    if size >= 1024 ** 3:
+        return f'{size / (1024 ** 3):.2f} GiB'
+    if size >= 1024 ** 2:
+        return f'{size / (1024 ** 2):.2f} MiB'
+    if size >= 1024:
+        return f'{size / 1024:.1f} KiB'
+    return f'{size} B'
+
 
 class App:
-
     def __init__(self, root, jobs=None, flow_reader=install_view.snapshot, patch_reader=bridge.state_snapshot):
-        self.root, self.jobs = (root, jobs or bridge.Jobs())
-        self.flow_reader, self.patch_reader = (flow_reader, patch_reader)
-        self.closed, self.current_action, self.last_folder = (False, None, None)
-        self.started_at, self._poll_id, self.log_open, self.last_phase = (None, None, False, None)
-        self.state = self.flow_reader()
-        self.previous_phase = None
-        self.usb_message = None
-        self.windows_restart = False
-        self.last_output_at = None
-        root.title('M4 相机工具')
+        self.root = root
+        self.jobs = jobs or bridge.ServiceBridge()
+        self.flow_reader = flow_reader
+        self.patch_reader = patch_reader
+        self.closed = False
+        self.current_action = None
+        self.last_folder = None
+        self.driver_blocked = False
+        self.service_active = False
+        self.body_tag = ''
+        self.current_version = ''
+        self.p1_label = ''
+        self.step1_done = False
+        self.step2_done = False
+        self.log_open = False
+        self._poll_id = None
+        self.local_backups = {'root': '', 'p1': [], 'dat4': [], 'other': []}
+        self.partitions_data = []
+        self.action = 'enter_service'
+
+        root.title(f'M4 相机工具 {VERSION}')
         root.configure(bg=BG)
-        root.geometry('920x710+35+35')
-        root.minsize(760, 660)
+        root.geometry('880x740')
+        root.minsize(760, 620)
         root.protocol('WM_DELETE_WINDOW', self.close)
-        root.option_add('*Font', ('Microsoft YaHei UI', 11))
-        icon = bridge.DELIVERY / 'M4.ico'
-        if icon.exists():
-            root.iconbitmap(str(icon))
-        style = ttk.Style(root)
-        style.theme_use('clam')
-        style.configure('Horizontal.TProgressbar', background=GREEN, troughcolor='#e5ece2', borderwidth=0)
-        outer = tk.Frame(root, bg=BG)
-        outer.pack(fill='both', expand=True, padx=30, pady=24)
-        header = tk.Frame(outer, bg=BG)
-        header.pack(fill='x', pady=(0, 20))
-        tk.Label(header, text='M4 相机工具', font=('Microsoft YaHei UI', 23, 'bold'), bg=BG, fg=INK).pack(side='left')
-        tk.Label(header, text=VERSION, bg=BG, fg=MUTED).pack(side='right')
-        card = tk.Frame(outer, bg=WHITE, padx=26, pady=22)
-        card.pack(fill='x')
-        self.title, self.detail, self.timer, self.progress_text = (tk.StringVar() for _ in range(4))
-        tk.Label(card, textvariable=self.title, font=('Microsoft YaHei UI', 21, 'bold'), bg=WHITE, fg=INK).pack(anchor='w')
-        self.description = tk.Label(card, textvariable=self.detail, bg=WHITE, fg=MUTED, justify='left', anchor='w', wraplength=780)
-        self.description.pack(fill='x', pady=(12, 12))
-        self.ready = tk.BooleanVar(value=False)
-        self.confirmation = tk.Checkbutton(card, text='相机已开机，USB 已连接，电量充足', variable=self.ready, command=self.refresh, bg=WHITE, fg=INK, activebackground=WHITE, anchor='w', highlightthickness=0)
-        self.confirmation.pack(fill='x', pady=(0, 10))
-        self.timer_label = tk.Label(card, textvariable=self.timer, bg=WHITE, fg=GREEN, justify='left', wraplength=760)
-        self.timer_label.pack(anchor='w', pady=(0, 8))
-        controls = tk.Frame(card, bg=WHITE)
-        controls.pack(fill='x')
-        self.primary = self.button(controls, '写入补丁', self.advance, primary=True)
-        self.primary.pack(side='left')
-        self.restore = self.button(controls, '恢复普通 USB', self.recover_usb)
-        self.restore.pack(side='left', padx=(12, 0))
-        self.issue = self.button(controls, '遇到问题', self.failure)
-        self.issue.pack(side='left', padx=(12, 0))
-        self.result = tk.StringVar(value='')
-        tk.Label(outer, textvariable=self.result, bg=BG, fg=INK, anchor='w', wraplength=700, justify='left').pack(fill='x', pady=(12, 4))
-        self.bar = ttk.Progressbar(outer, mode='determinate', maximum=100)
-        self.bar.pack(fill='x')
-        self.progress_label = tk.Label(outer, textvariable=self.progress_text, bg=BG, fg=MUTED, justify='left', anchor='w', wraplength=800)
-        self.progress_label.pack(fill='x', pady=(4, 10))
-        self.logs = tk.Frame(outer, bg=BG)
-        self.log = tk.Text(self.logs, height=5, wrap='word', state='disabled', bg='#edf1e9', relief='flat')
-        self.log.pack(fill='both', expand=True)
+
+        style = ttk.Style()
+        try:
+            style.theme_use('clam')
+        except tk.TclError:
+            pass
+        style.configure('TNotebook', background=BG, borderwidth=0)
+        style.configure('TNotebook.Tab', background=SOFT_GREEN, foreground=INK, padding=(18, 8), font=('Microsoft YaHei UI', 10, 'bold'))
+        style.map('TNotebook.Tab', background=[('selected', WHITE)], foreground=[('selected', GREEN)])
+        style.configure('M4.Horizontal.TProgressbar', troughcolor='#dce3d8', background=GREEN, thickness=8)
+
+        outer = tk.Frame(root, bg=BG, padx=20, pady=14)
+        outer.pack(fill='both', expand=True)
+
+        # ---- Top Header + Independent Service Mode & Restore USB Bar ----
+        header = tk.Frame(outer, bg=WHITE, padx=16, pady=12, highlightbackground='#d4ddd0', highlightthickness=1)
+        header.pack(fill='x', pady=(0, 12))
+
+        top_row = tk.Frame(header, bg=WHITE)
+        top_row.pack(fill='x')
+        tk.Label(
+            top_row, text=f'M4 相机工具 {VERSION}',
+            font=('Microsoft YaHei UI', 13, 'bold'), bg=WHITE, fg=INK,
+        ).pack(side='left')
+
+        ctrl_row = tk.Frame(header, bg=WHITE)
+        ctrl_row.pack(fill='x', pady=(10, 0))
+
+        self.enter_btn = self.button(ctrl_row, '进入服务模式', self.enter_service, primary=True, pady=9, padx=20)
+        self.enter_btn.pack(side='left')
+        self.restore_btn = self.button(ctrl_row, '恢复 USB', self.recover_usb, primary=False, pady=9, padx=20)
+        self.restore_btn.pack(side='left', padx=(10, 0))
+
+        # Keep legacy attribute aliases for existing offline UI smoke tests
+        self.primary = self.enter_btn
+        self.restore = self.restore_btn
+
+        self.service_status_var = tk.StringVar(value='● 未进入服务模式（可随时点击「进入服务模式」或「恢复 USB」）')
+        self.service_status_lbl = tk.Label(
+            ctrl_row, textvariable=self.service_status_var,
+            font=('Microsoft YaHei UI', 9, 'bold'), bg=WHITE, fg=MUTED, anchor='w',
+        )
+        self.service_status_lbl.pack(side='left', padx=(16, 0), fill='x', expand=True)
+
+        # ---- Main Notebook: Only 2 Tabs (刷写 / 备份) ----
+        self.notebook = ttk.Notebook(outer)
+        self.notebook.pack(fill='both', expand=True)
+
+        self.tab_flash = tk.Frame(self.notebook, bg=WHITE, padx=20, pady=16)
+        self.tab_backup = tk.Frame(self.notebook, bg=WHITE, padx=20, pady=16)
+        self.notebook.add(self.tab_flash, text='  刷写（1.改版本号 → 2.免签）  ')
+        self.notebook.add(self.tab_backup, text='  备份（USB 流式备份）  ')
+
+        self._build_flash_tab(self.tab_flash)
+        self._build_backup_tab(self.tab_backup)
+
+        # ---- Bottom Progress, Result & Collapsible Log ----
+        status_card = tk.Frame(outer, bg=WHITE, padx=16, pady=10, highlightbackground='#d4ddd0', highlightthickness=1)
+        status_card.pack(fill='x', pady=(10, 0))
+
+        self.result = tk.StringVar(value='就绪：请先将相机设为 USB 大容量存储模式并点击「进入服务模式」。')
+        tk.Label(
+            status_card, textvariable=self.result, font=('Microsoft YaHei UI', 9, 'bold'),
+            bg=WHITE, fg=INK, anchor='w', justify='left',
+        ).pack(fill='x')
+
+        prog_row = tk.Frame(status_card, bg=WHITE)
+        prog_row.pack(fill='x', pady=(6, 0))
+        self.bar = ttk.Progressbar(prog_row, mode='determinate', maximum=100, style='M4.Horizontal.TProgressbar')
+        self.bar.pack(side='left', fill='x', expand=True)
+        self.progress_text = tk.StringVar()
+        tk.Label(
+            prog_row, textvariable=self.progress_text, font=('Microsoft YaHei UI', 9),
+            bg=WHITE, fg=MUTED, width=28, anchor='e',
+        ).pack(side='left', padx=(10, 0))
+
         footer = tk.Frame(outer, bg=BG)
-        footer.pack(side='bottom', fill='x', pady=(12, 0))
-        self.security_notice = tk.Label(footer,
-            text='使用前请暂时关闭杀毒软件及 Windows Defender，操作结束后及时恢复防护。',
-            bg=BG, fg='#9b5b17', font=('Microsoft YaHei UI', 10), wraplength=800, justify='left')
-        self.security_notice.pack(anchor='w', pady=(0, 4))
-        tk.Label(footer, text='安装包由你自行准备，本工具不检查安装包。\n恢复官方固件：满足官方条件后，按索尼更新流程安装适用原包。', bg=BG, fg=MUTED, wraplength=800, justify='left').pack(anchor='w', pady=(0, 10))
-        links = tk.Frame(footer, bg=BG)
-        links.pack(fill='x')
-        self.log_button = self.button(links, '查看日志', self.toggle_log)
+        footer.pack(fill='x', pady=(8, 0))
+        self.log_button = tk.Button(
+            footer, text='查看日志', command=self.toggle_log, bg=BG, fg=INK,
+            relief='flat', cursor='hand2', font=('Microsoft YaHei UI', 9),
+        )
         self.log_button.pack(side='left')
-        self.button(links, '打开运行记录', self.open_records).pack(side='left', padx=8)
-        self.button(links, '使用说明', lambda: self.open_path(bridge.DELIVERY / '使用说明.md')).pack(side='right')
-        self.project_link = tk.Button(links, text='GitHub 项目',
-            command=self.open_project, bg=BG, fg=GREEN, activebackground=BG, activeforeground=INK,
-            font=('Microsoft YaHei UI', 10, 'underline'), relief='flat', borderwidth=0,
-            padx=0, pady=0, cursor='hand2')
-        self.project_link.pack(side='right', padx=(0, 16))
-        root.bind('<Configure>', self.resize)
+        tk.Button(
+            footer, text='打开数据/备份目录', command=self.open_records, bg=BG, fg=INK,
+            relief='flat', cursor='hand2', font=('Microsoft YaHei UI', 9),
+        ).pack(side='left', padx=(14, 0))
+        tk.Label(
+            footer, text='顶部「进入服务模式」与「恢复 USB」全程独立可用（除非驱动报错需重启电脑）',
+            font=('Microsoft YaHei UI', 8), bg=BG, fg=MUTED,
+        ).pack(side='right')
+
+        self.log_frame = tk.Frame(outer, bg=WHITE, padx=10, pady=8, highlightbackground='#d4ddd0', highlightthickness=1)
+        self.log = tk.Text(
+            self.log_frame, height=8, wrap='word', state='disabled',
+            bg='#f8faf7', fg=INK, relief='flat', font=('Consolas', 9),
+        )
+        scroll = ttk.Scrollbar(self.log_frame, command=self.log.yview)
+        self.log.configure(yscrollcommand=scroll.set)
+        self.log.pack(side='left', fill='both', expand=True)
+        scroll.pack(side='right', fill='y')
+
+        self._service_dependent_buttons = [
+            self.step1_btn, self.ver_restore_btn,
+            self.step2_btn, self.p1_inspect_btn, self.p1_restore_saved_btn, self.p1_restore_file_btn,
+            self.part_refresh_btn, self.part_backup_key_btn, self.part_backup_sel_btn,
+        ]
+
+        self._load_local_backups_sync()
         self.refresh()
-        self._poll_id = root.after(120, self.poll)
+        self.poll()
 
-    def button(self, parent, title, command, primary=False):
-        return tk.Button(parent, text=title, command=command, bg=GREEN if primary else '#e7ede3', fg=WHITE if primary else INK, activebackground='#345f4a', activeforeground=WHITE, relief='flat', borderwidth=0, padx=18, pady=10, cursor='hand2')
+    # ---------------- Tab 1: 刷写 (Step 1: 修改版本号 + Step 2: 免签) ----------------
+    def _build_flash_tab(self, tab):
+        # Step 1 Card: 修改版本号
+        s1 = tk.Frame(tab, bg='#f8faf7', padx=14, pady=12, highlightbackground='#d4ddd0', highlightthickness=1)
+        s1.pack(fill='x', pady=(0, 12))
 
-    def resize(self, event):
-        if event.widget == self.root:
-            width = max(550, event.width - 120)
-            self.description.configure(wraplength=width)
-            self.timer_label.configure(wraplength=width)
-            self.progress_label.configure(wraplength=width)
-            self.security_notice.configure(wraplength=width)
+        s1_hdr = tk.Frame(s1, bg='#f8faf7')
+        s1_hdr.pack(fill='x')
+        tk.Label(
+            s1_hdr, text='第一步：修改版本号（/setting/updater/dat4）',
+            font=('Microsoft YaHei UI', 11, 'bold'), bg='#f8faf7', fg=INK,
+        ).pack(side='left')
+        self.cur_ver_var = tk.StringVar(value='当前版本：进入服务模式后自动读取')
+        tk.Label(
+            s1_hdr, textvariable=self.cur_ver_var,
+            font=('Microsoft YaHei UI', 9, 'bold'), bg='#f8faf7', fg=GREEN,
+        ).pack(side='right')
+
+        tk.Label(
+            s1, text='推荐设为 6.00（低于 6.01+ 自定义包与 6.02 官方包），写入前自动备份原版本至 backups/body_<指纹>/。',
+            font=('Microsoft YaHei UI', 9), bg='#f8faf7', fg=MUTED, anchor='w',
+        ).pack(fill='x', pady=(4, 8))
+
+        ver_row = tk.Frame(s1, bg='#f8faf7')
+        ver_row.pack(fill='x')
+        tk.Label(ver_row, text='目标版本：', font=('Microsoft YaHei UI', 9), bg='#f8faf7', fg=INK).pack(side='left')
+        self.ver_entry_var = tk.StringVar(value='6.00')
+        tk.Entry(ver_row, textvariable=self.ver_entry_var, width=8, font=('Consolas', 10)).pack(side='left', padx=(4, 8))
+        for preset in ('6.00', '6.01', '6.02', '0.00'):
+            tk.Button(
+                ver_row, text=preset, command=lambda p=preset: self.ver_entry_var.set(p),
+                bg=SOFT_GREEN, fg=INK, relief='flat', padx=8, pady=3, cursor='hand2', font=('Consolas', 9),
+            ).pack(side='left', padx=(0, 5))
+
+        self.step1_btn = self.button(ver_row, '第一步：修改版本号', self.flash_step1_version, primary=True, pady=7, padx=16)
+        self.step1_btn.pack(side='right')
+
+        restore_v_row = tk.Frame(s1, bg='#f8faf7')
+        restore_v_row.pack(fill='x', pady=(8, 0))
+        tk.Label(restore_v_row, text='从备份恢复版本：', font=('Microsoft YaHei UI', 9), bg='#f8faf7', fg=MUTED).pack(side='left')
+        self.dat4_backup_var = tk.StringVar()
+        self.dat4_combo = ttk.Combobox(restore_v_row, textvariable=self.dat4_backup_var, state='readonly', width=44)
+        self.dat4_combo.pack(side='left', padx=(4, 8))
+        self.ver_restore_btn = self.button(restore_v_row, '恢复此版本', self.restore_dat4_backup, pady=4, padx=10)
+        self.ver_restore_btn.pack(side='left')
+
+        # Step 2 Card: 免签
+        s2 = tk.Frame(tab, bg='#f8faf7', padx=14, pady=12, highlightbackground='#d4ddd0', highlightthickness=1)
+        s2.pack(fill='x', pady=(0, 10))
+
+        s2_hdr = tk.Frame(s2, bg='#f8faf7')
+        s2_hdr.pack(fill='x')
+        tk.Label(
+            s2_hdr, text='第二步：免签（/dev/cnflasha1 四点免签跨版本放行）',
+            font=('Microsoft YaHei UI', 11, 'bold'), bg='#f8faf7', fg=INK,
+        ).pack(side='left')
+        self.p1_status_var = tk.StringVar(value='状态：待检测 / 待写入')
+        tk.Label(
+            s2_hdr, textvariable=self.p1_status_var,
+            font=('Microsoft YaHei UI', 9, 'bold'), bg='#f8faf7', fg=GREEN,
+        ).pack(side='right')
+
+        tk.Label(
+            s2,
+            text='写入前自动完整流式备份 25.1 MB 原厂 p1 并检查兼容性（不兼容 0 写入）；修补 VerifySignature / isVersionOK / 两处 chkFirmInfo_before，并立即独立完整回读校验。',
+            font=('Microsoft YaHei UI', 9), bg='#f8faf7', fg=MUTED, anchor='w', justify='left', wraplength=760,
+        ).pack(fill='x', pady=(4, 10))
+
+        s2_btns = tk.Frame(s2, bg='#f8faf7')
+        s2_btns.pack(fill='x')
+        self.step2_btn = self.button(s2_btns, '第二步：写入免签补丁', self.flash_step2_bypass, primary=True, pady=8, padx=18)
+        self.step2_btn.pack(side='left')
+        self.p1_inspect_btn = self.button(s2_btns, '检测 p1 状态', self.inspect_p1_status, pady=8, padx=14)
+        self.p1_inspect_btn.pack(side='left', padx=(10, 0))
+
+        restore_p_row = tk.Frame(s2, bg='#f8faf7')
+        restore_p_row.pack(fill='x', pady=(10, 0))
+        tk.Label(restore_p_row, text='还原 p1 备份：', font=('Microsoft YaHei UI', 9), bg='#f8faf7', fg=MUTED).pack(side='left')
+        self.p1_backup_var = tk.StringVar()
+        self.p1_combo = ttk.Combobox(restore_p_row, textvariable=self.p1_backup_var, state='readonly', width=40)
+        self.p1_combo.pack(side='left', padx=(4, 6))
+        self.p1_restore_saved_btn = self.button(restore_p_row, '还原所选', self.restore_p1_from_saved, pady=4, padx=10)
+        self.p1_restore_saved_btn.pack(side='left')
+        self.p1_restore_file_btn = self.button(restore_p_row, '选文件还原…', self.restore_p1_from_dialog, pady=4, padx=10)
+        self.p1_restore_file_btn.pack(side='left', padx=(6, 0))
+
+        # Final Camera Install Hint
+        hint = tk.Frame(tab, bg=BLUE_BG, padx=12, pady=8)
+        hint.pack(fill='x')
+        tk.Label(
+            hint,
+            text='完成第一步与第二步后：点击顶部「恢复 USB」→ 拔线并重启相机一次（刷新显示 6.00）→ 在相机「设置 → 设置选项 → 版本 → 软件更新」手动安装卡槽 1 根目录的 BODYDATA.DAT。',
+            font=('Microsoft YaHei UI', 9), bg=BLUE_BG, fg=INK, anchor='w', justify='left', wraplength=770,
+        ).pack(fill='x')
+
+    # ---------------- Tab 2: 备份 (纯 USB 流式备份) ----------------
+    def _build_backup_tab(self, tab):
+        tk.Label(
+            tab, text='USB 流式分区备份到电脑',
+            font=('Microsoft YaHei UI', 12, 'bold'), bg=WHITE, fg=INK,
+        ).pack(anchor='w')
+        tk.Label(
+            tab,
+            text='复用当前在线的服务模式，以 256 KiB 分块流式读回（相机内存占用 < 1 MiB），自动核对全分区 SHA-256 并保存 .sha256 校验文件。',
+            font=('Microsoft YaHei UI', 9), bg=WHITE, fg=MUTED, anchor='w', justify='left', wraplength=780,
+        ).pack(fill='x', pady=(4, 10))
+
+        dir_row = tk.Frame(tab, bg=WHITE)
+        dir_row.pack(fill='x', pady=(0, 8))
+        tk.Label(dir_row, text='保存目录：', font=('Microsoft YaHei UI', 9), bg=WHITE, fg=INK).pack(side='left')
+        self.backup_dir_var = tk.StringVar(value='默认（按机身指纹自动分目录）')
+        tk.Entry(dir_row, textvariable=self.backup_dir_var, width=52, font=('Microsoft YaHei UI', 9)).pack(side='left', padx=(4, 8))
+        tk.Button(
+            dir_row, text='选择目录…', command=self.choose_backup_dir,
+            bg=SOFT_GREEN, fg=INK, relief='flat', padx=10, pady=4, cursor='hand2', font=('Microsoft YaHei UI', 9),
+        ).pack(side='left')
+        self.custom_backup_dir = None
+
+        btns = tk.Frame(tab, bg=WHITE)
+        btns.pack(fill='x', pady=(0, 8))
+        self.part_refresh_btn = self.button(btns, '刷新分区列表', self.refresh_partitions, pady=7, padx=14)
+        self.part_refresh_btn.pack(side='left')
+        self.part_backup_key_btn = self.button(btns, 'USB 备份关键分区 (p1+p2+p8)', self.backup_key_partitions, primary=True, pady=7, padx=14)
+        self.part_backup_key_btn.pack(side='left', padx=(10, 0))
+        self.part_backup_sel_btn = self.button(btns, 'USB 备份选中分区', self.backup_selected_partition, pady=7, padx=14)
+        self.part_backup_sel_btn.pack(side='left', padx=(10, 0))
+
+        cols = ('name', 'size', 'mount', 'desc')
+        tree_wrap = tk.Frame(tab, bg=WHITE)
+        tree_wrap.pack(fill='both', expand=True)
+        self.part_tree = ttk.Treeview(tree_wrap, columns=cols, show='headings', height=11, selectmode='extended')
+        self.part_tree.heading('name', text='分区名')
+        self.part_tree.heading('size', text='大小')
+        self.part_tree.heading('mount', text='挂载点')
+        self.part_tree.heading('desc', text='说明')
+        self.part_tree.column('name', width=120, anchor='w')
+        self.part_tree.column('size', width=95, anchor='e')
+        self.part_tree.column('mount', width=105, anchor='w')
+        self.part_tree.column('desc', width=380, anchor='w')
+        p_scroll = ttk.Scrollbar(tree_wrap, command=self.part_tree.yview)
+        self.part_tree.configure(yscrollcommand=p_scroll.set)
+        self.part_tree.pack(side='left', fill='both', expand=True)
+        p_scroll.pack(side='right', fill='y')
+
+    def button(self, parent, text, command, primary=False, pady=10, padx=18):
+        return tk.Button(
+            parent, text=text, command=command, font=('Microsoft YaHei UI', 9, 'bold'),
+            bg=GREEN if primary else SOFT_GREEN,
+            fg=WHITE if primary else INK,
+            activebackground='#345f4a', activeforeground=WHITE,
+            relief='flat', borderwidth=0, padx=padx, pady=pady, cursor='hand2',
+        )
+
+    def _load_local_backups_sync(self):
+        try:
+            import toolbox_engine
+            self.local_backups = toolbox_engine.list_local_backups()
+        except Exception:
+            pass
+        dat4_items = [
+            f"[{item['body']}] {item['name']}（版本 {item.get('version', '?')}）"
+            if item.get('body') and item['body'] != '默认'
+            else f"{item['name']}（版本 {item.get('version', '?')}）"
+            for item in self.local_backups.get('dat4', [])
+        ]
+        self.dat4_combo['values'] = dat4_items
+        if dat4_items and not self.dat4_backup_var.get():
+            self.dat4_backup_var.set(dat4_items[0])
+        p1_items = [
+            f"[{item['body']}] {item['name']}（{format_bytes(item['bytes'])}）"
+            if item.get('body') and item['body'] != '默认'
+            else f"{item['name']}（{format_bytes(item['bytes'])}）"
+            for item in self.local_backups.get('p1', [])
+        ]
+        self.p1_combo['values'] = p1_items
+        if p1_items and not self.p1_backup_var.get():
+            self.p1_backup_var.set(p1_items[0])
+
+    def _populate_partitions(self, parts):
+        self.partitions_data = parts or []
+        for iid in self.part_tree.get_children():
+            self.part_tree.delete(iid)
+        for row in self.partitions_data:
+            self.part_tree.insert('', 'end', values=(
+                row.get('name', ''),
+                format_bytes(int(row.get('size_bytes', 0))),
+                row.get('mount_point') or '-',
+                row.get('description', ''),
+            ))
 
     def refresh(self):
-        self.state = self.flow_reader()
-        display = dict(phase='WINDOWS_RESTART_REQUIRED') if self.windows_restart else self.state
-        if self.state['phase'] in ('COMPLETE', 'CONNECTION_STOPPED') and self.previous_phase != self.state['phase']:
-            self.ready.set(False)
-        self.previous_phase = self.state['phase']
-        title, detail, label, self.action = presentation(display)
-        self.title.set(title)
-        self.detail.set(detail)
-        self.primary.configure(text=label)
-        fresh = display['phase'] in NEW
-        if fresh:
-            if not self.confirmation.winfo_manager():
-                self.confirmation.pack(fill='x', pady=(0, 10), before=self.timer_label)
-        else:
-            self.confirmation.pack_forget()
-        enabled = self.action is not None and (not self.jobs.busy) and (not fresh or self.ready.get())
-        self.primary.configure(state='normal' if enabled else 'disabled')
-        self.restore.configure(state='normal' if not self.jobs.busy else 'disabled')
-        if self.state['phase'] in HANDOFF:
-            if not self.issue.winfo_manager():
-                self.issue.pack(side='left', padx=(12, 0))
-            self.issue.configure(state='disabled' if self.jobs.busy else 'normal')
-        else:
-            self.issue.pack_forget()
-        seconds = self.state.get('remaining')
-        if seconds == 0:
-            self.title.set('请确认本轮更新状态')
-            self.detail.set('菜单窗口已到期。如果尚未开始，请勿执行更新。\n如果更新已经开始，保持供电并等待完成；完成后再确认版本和拍摄保存。')
-        self.timer.set((f'请在 {seconds // 60:02d}:{seconds % 60:02d} 内开始更新；已开始更新后请等待相机完成。' if seconds else '窗口已到期：尚未开始则请勿更新；若已开始更新，请等待相机完成。') if seconds is not None else '')
-        if self.state['phase'] == 'COMPLETE':
-            self.result.set('本轮已结束。普通 USB 可按需单独恢复。'
-                            if self.state.get('usb_recovery') == 'NOT_REQUESTED'
-                            else '本轮已结束，普通 USB 连接已恢复。')
-        if self.usb_message and not self.jobs.busy:
-            self.result.set(self.usb_message)
+        busy = bool(getattr(self.jobs, 'busy', False))
+        # Independent top-bar actions: ALWAYS enabled unless busy or Windows driver requires reboot
+        indep_state = 'disabled' if (busy or self.driver_blocked) else 'normal'
+        self.enter_btn.configure(state=indep_state)
+        self.restore_btn.configure(state=indep_state)
 
-    def run(self, action, arguments=None):
-        if action not in ALLOWED or self.jobs.busy:
-            return False
-        try:
-            self.jobs.start(action, arguments or [])
-            self.current_action, self.started_at = (action, time.monotonic())
-            self.last_output_at = self.started_at
-            self.last_phase = None
-            self.usb_message = None
-            self.result.set('正在处理，请保持连接。')
-            self.progress_text.set('')
-            self.bar.configure(mode='indeterminate')
-            self.bar.start(12)
-            self.refresh()
-            return True
-        except Exception as error:
-            self.result.set('操作未开始：' + str(error))
-            return False
+        # Backup & Flash operations require active Service Mode (and not busy / driver_blocked)
+        svc_btn_state = 'normal' if (self.service_active and not busy and not self.driver_blocked) else 'disabled'
+        for btn in self._service_dependent_buttons:
+            btn.configure(state=svc_btn_state)
 
-    def advance(self):
+        if self.driver_blocked:
+            self.service_status_var.set('● 驱动需要重启电脑后生效，请保存工作并重启 Windows')
+            self.service_status_lbl.configure(fg=WARN)
+        elif self.service_active:
+            body_part = f'机身 {self.body_tag}' if self.body_tag and self.body_tag != 'default' else '已连接'
+            ver_part = f' | 版本 {self.current_version}' if self.current_version else ''
+            part_cnt = f' | {len(self.partitions_data)} 个分区' if self.partitions_data else ''
+            self.service_status_var.set(f'● 已进入服务模式（{body_part}{ver_part}{part_cnt}）— 可直接备份或刷写')
+            self.service_status_lbl.configure(fg=GREEN)
+        else:
+            self.service_status_var.set('● 未进入服务模式（顶部「进入服务模式」与「恢复 USB」随时可用）')
+            self.service_status_lbl.configure(fg=MUTED)
+
+    def _dispatch(self, cmd: str, args: dict | None = None, label: str = ''):
+        if getattr(self.jobs, 'busy', False):
+            return
+        if self.driver_blocked:
+            messagebox.showwarning('需要重启电脑', 'Windows 驱动变更需要重启电脑后生效，请先重启电脑。', parent=self.root)
+            return
+        self.current_action = cmd
+        self.progress_text.set(label or '正在执行…')
+        self.result.set(label or '正在执行，请稍候…')
+        self.bar.configure(mode='indeterminate', value=0)
+        self.bar.start(16)
+        self.jobs.start(cmd, args or {})
         self.refresh()
-        if self.primary.cget('state') != 'normal':
-            return
-        arguments = []
-        if self.action == 'simple-start':
-            arguments = ['--ready']
-        if self.action == 'simple-installed':
-            if not messagebox.askokcancel('确认更新结束', '请确认相机已完成更新并自动重启，或取消更新后正常重启。\n当前已进入拍摄界面，未在更新中。', parent=self.root):
-                return
-            arguments = ['--confirmed']
-        if self.action == 'simple-recover-usb' and self.state['phase'] == 'HANDOFF_NOT_READY':
-            self.recover_usb()
-            return
-        self.run(self.action, arguments)
 
-    def failure(self):
-        if messagebox.askokcancel('保留本轮记录', '停止后续操作并保留记录。请记下相机的完整提示；更新过程中不要断电。', parent=self.root):
-            self.run('simple-failure')
+    # ---- Independent Action 1: 进入服务模式 ----
+    def enter_service(self):
+        self._dispatch('enter_service', {}, '正在进入服务模式并启动预编译工作器…')
 
+    # ---- Independent Action 2: 恢复 USB ----
     def recover_usb(self):
-        self.refresh()
-        if self.restore.cget('state') == 'normal':
-            arguments = []
-            if self.state['phase'] in HANDOFF | {'HANDOFF_NOT_READY'}:
-                if not messagebox.askokcancel('恢复普通 USB', '请确认相机已完成或取消更新，并已重启回到拍摄界面。更新过程中请等待完成。', parent=self.root):
-                    return
-                arguments = ['--confirmed']
-            self.run('simple-recover-usb', arguments)
+        self._dispatch('recover_usb', {}, '正在退出服务模式并恢复普通 USB…')
+
+    # ---- Flash Tab · Step 1: 修改版本号 ----
+    def flash_step1_version(self):
+        target = self.ver_entry_var.get().strip()
+        if not target:
+            messagebox.showerror('版本号无效', '请输入目标版本号（例如 6.00）。', parent=self.root)
+            return
+        if not messagebox.askokcancel(
+            '确认第一步：修改版本号',
+            f'即将将相机 /setting/updater/dat4 修改为 {target}（写入前自动备份原版本）。\n\n是否继续？',
+            parent=self.root,
+        ):
+            return
+        self._dispatch('set_version', {'target_version': target}, f'第一步：正在将版本号修改为 {target}…')
+
+    def restore_dat4_backup(self):
+        idx = self.dat4_combo.current()
+        items = self.local_backups.get('dat4', [])
+        if idx < 0 or idx >= len(items):
+            messagebox.showinfo('未选择备份', '请先选择一份已保存的版本号备份。', parent=self.root)
+            return
+        ver = items[idx].get('version')
+        if not ver:
+            messagebox.showerror('备份无效', '所选备份文件无法解析出有效版本号。', parent=self.root)
+            return
+        if not messagebox.askokcancel('确认恢复版本号', f'即将把相机版本号恢复为 {ver}（来源：{items[idx]["name"]}），是否继续？', parent=self.root):
+            return
+        self._dispatch('set_version', {'target_version': ver}, f'正在恢复版本号至 {ver}…')
+
+    # ---- Flash Tab · Step 2: 免签 ----
+    def flash_step2_bypass(self):
+        if not messagebox.askokcancel(
+            '确认第二步：写入免签补丁',
+            '即将执行：\n'
+            '1. 流式备份完整原厂 p1（25.1 MB）并核验兼容性；\n'
+            '2. 写入四点免签跨版本放行补丁（VerifySignature / isVersionOK / 两处 chkFirmInfo_before）；\n'
+            '3. 立即执行独立完整回读校验。\n\n请保持相机供电与 USB 稳定，是否继续？',
+            parent=self.root,
+        ):
+            return
+        self._dispatch('patch_p1', {}, '第二步：正在备份并写入 p1 免签补丁…')
+
+    def inspect_p1_status(self):
+        self._dispatch('refresh_info', {'read_p1': True}, '正在流式读取并检测 p1 状态…')
+
+    def restore_p1_from_saved(self):
+        idx = self.p1_combo.current()
+        items = self.local_backups.get('p1', [])
+        if idx < 0 or idx >= len(items):
+            messagebox.showinfo('未选择备份', '请先选择一份本地已保存的 p1 备份。', parent=self.root)
+            return
+        chosen = items[idx]['path']
+        body_note = f"（来源机身：{items[idx]['body']}）" if items[idx].get('body') and items[idx]['body'] != '默认' else ''
+        if not messagebox.askokcancel('确认还原 p1', f'即将还原本地备份：\n{items[idx]["name"]}{body_note}\n\n还原前会先备份当前 p1，是否继续？', parent=self.root):
+            return
+        self._dispatch('restore_p1', {'backup_path': chosen}, '正在从本地备份还原 p1…')
+
+    def restore_p1_from_dialog(self):
+        chosen = filedialog.askopenfilename(
+            parent=self.root,
+            title='选择要还原的 p1 完整备份 (.bin) 或 initrd.img',
+            initialdir=self.local_backups.get('root', str(data_root(bridge.ROOT))),
+            filetypes=[('p1 / initrd 备份', '*.bin *.img'), ('所有文件', '*.*')],
+        )
+        if not chosen:
+            return
+        if not messagebox.askokcancel('确认还原 p1', f'即将使用以下文件还原 /dev/cnflasha1：\n{chosen}\n\n还原前会先备份当前 p1，是否继续？', parent=self.root):
+            return
+        self._dispatch('restore_p1', {'backup_path': chosen}, '正在从所选文件还原 p1…')
+
+    # ---- Backup Tab (USB-only streaming) ----
+    def choose_backup_dir(self):
+        chosen = filedialog.askdirectory(
+            parent=self.root,
+            title='选择 USB 流式备份保存目录',
+            initialdir=self.custom_backup_dir or self.local_backups.get('root', str(data_root(bridge.ROOT))),
+        )
+        if chosen:
+            self.custom_backup_dir = chosen
+            self.backup_dir_var.set(chosen)
+
+    def refresh_partitions(self):
+        self._dispatch('refresh_info', {'read_p1': False}, '正在刷新相机分区列表…')
+
+    def backup_key_partitions(self):
+        self._dispatch(
+            'backup_pc',
+            {'partitions': ['cnflasha1', 'nflasha2', 'nflasha8'], 'output_dir': self.custom_backup_dir},
+            '正在通过 USB 流式备份关键分区 (p1+p2+p8)…',
+        )
+
+    def backup_selected_partition(self):
+        sel = self.part_tree.selection()
+        if not sel:
+            messagebox.showinfo('未选择分区', '请先在下方分区列表中选中至少一个分区。', parent=self.root)
+            return
+        names = [self.part_tree.item(iid, 'values')[0] for iid in sel]
+        self._dispatch(
+            'backup_pc',
+            {'partitions': names, 'output_dir': self.custom_backup_dir},
+            f"正在通过 USB 流式备份 {', '.join(names)}…",
+        )
+
+    def _apply_result(self, action: str, payload: dict):
+        if not isinstance(payload, dict):
+            return
+        if 'active' in payload:
+            self.service_active = bool(payload['active'])
+        if payload.get('body_tag'):
+            self.body_tag = str(payload['body_tag'])
+        ws = payload.get('worker_status')
+        if isinstance(ws, dict) and ws.get('dat4_version'):
+            self.current_version = str(ws['dat4_version'])
+            self.cur_ver_var.set(f"当前版本：{self.current_version}（{ws.get('dat4_hex', '')}）")
+        dat4 = payload.get('dat4')
+        if isinstance(dat4, dict) and dat4.get('new_version'):
+            self.current_version = str(dat4['new_version'])
+            self.step1_done = True
+            self.cur_ver_var.set(f"当前版本：{self.current_version}（第一步已完成，重启相机后刷新显示）")
+        p1 = payload.get('p1')
+        if isinstance(p1, dict) and p1.get('trust_label'):
+            self.p1_label = str(p1['trust_label'])
+            if p1.get('bypass_ready'):
+                self.step2_done = True
+            self.p1_status_var.set(f"状态：{self.p1_label}（{str(p1.get('p1_sha256', ''))[:12]}…）")
+        if isinstance(payload.get('partitions'), list):
+            self._populate_partitions(payload['partitions'])
+        if action == 'recover_usb':
+            self.service_active = False
+            if payload.get('phase') in ('USB_RESTORE_WINDOWS_RESTART', 'WINDOWS_RESTART_REQUIRED'):
+                self.driver_blocked = True
 
     def poll(self):
         if self.closed:
@@ -266,13 +610,13 @@ class App:
             except queue.Empty:
                 break
             if event == 'started':
-                self.last_folder = value['folder']
+                if value.get('folder'):
+                    self.last_folder = value['folder']
             elif event == 'line':
-                self.last_output_at = time.monotonic()
                 self.log.configure(state='normal')
                 self.log.insert('end', value + '\n')
-                if int(self.log.index('end-1c').split('.')[0]) > 600:
-                    self.log.delete('1.0', '100.0')
+                if int(self.log.index('end-1c').split('.')[0]) > 800:
+                    self.log.delete('1.0', '150.0')
                 self.log.see('end')
                 self.log.configure(state='disabled')
             elif event == 'progress':
@@ -281,103 +625,66 @@ class App:
                 self.progress_text.set(value[1])
             elif event == 'finished':
                 self.bar.stop()
-                self.progress_text.set('' if value['phase'] == 'SUCCESS' else '操作已停止')
-                self.bar.configure(mode='determinate', value=100 if value['phase'] == 'SUCCESS' else 0)
-                self.result.set('请按上方提示继续。' if value['phase'] == 'SUCCESS' else value.get('summary') or '操作已停止，请查看日志和上方提示。')
-                if value['phase'] not in ('SUCCESS', 'WAITING') and not self.log_open:
+                action = str(value.get('action') or self.current_action or '')
+                ok = value.get('phase') == 'SUCCESS'
+                self.bar.configure(mode='determinate', value=100 if ok else 0)
+                self.progress_text.set('完成' if ok else '已停止')
+                payload = value.get('result') or {}
+                self._apply_result(action, payload)
+                if value.get('folder'):
+                    self.last_folder = value['folder']
+                diag = value.get('diagnostic') or payload.get('diagnostic') or {}
+                if diag.get('code') == 'WINDOWS_RESTART_REQUIRED' or '重启电脑' in str(value.get('summary') or ''):
+                    self.driver_blocked = True
+                self._load_local_backups_sync()
+                self.result.set(str(value.get('summary') or ('操作已完成。' if ok else '操作已停止，请查看日志。')))
+                if not ok and not self.log_open:
                     self.toggle_log()
-                if value.get('action') == 'simple-recover-usb':
-                    payload = value.get('result') or {}
-                    self.usb_message = payload.get('message')
-                    self.windows_restart = payload.get('phase') in ('USB_RESTORE_WINDOWS_RESTART', 'WINDOWS_RESTART_REQUIRED')
-                    if self.windows_restart:
-                        self.progress_text.set('等待电脑重启')
-                    elif value['phase'] == 'WAITING':
-                        self.progress_text.set('等待连接或操作')
-                    self.bar.configure(value=100 if payload.get('phase') == 'USB_RESTORE_COMPLETE' else 0)
-                    if payload.get('folder'):
-                        self.last_folder = payload['folder']
             elif event == 'error':
                 self.bar.stop()
-                self.progress_text.set('操作已停止')
+                self.progress_text.set('已停止')
                 self.result.set('操作已停止：' + str(value))
-                self.log.configure(state='normal')
-                self.log.insert('end', str(value) + '\n')
-                self.log.configure(state='disabled')
+                if not self.log_open:
+                    self.toggle_log()
             elif event == 'idle':
                 self.current_action = None
-        self.refresh()
-        if self.jobs.busy:
-            phase = self.state['phase']
-            if phase == 'PATCH_RUNNING':
-                phase = self.patch_reader().get('phase', phase)
-            if phase != self.last_phase:
-                self.last_phase = phase
-                self.bar.stop()
-                self.bar.configure(mode='indeterminate')
-                self.bar.start(12)
-                labels = {'PREPARING': '正在检查工具和相机配置', 'PATCH_PREPARING': '正在校验补丁与恢复材料', 'READ_STARTING': '正在完整备份', 'WRITE_STARTING': '正在写入补丁，请勿断开连接', 'READBACK_STARTING': '正在完整回读验证', 'MENU_PREPARING': '正在准备更新菜单', 'MENU_RUNNING': '正在完成更新菜单准备', 'RECOVERY_DISPATCHING': '正在恢复普通连接'}
-                self.progress_text.set(labels.get(phase, '正在处理，请保持连接'))
-            if self.last_output_at is not None and time.monotonic() - self.last_output_at >= 45:
-                self.progress_text.set('等待当前步骤返回结果，已等待 %s 秒；请保持连接。' % int(time.monotonic() - self.last_output_at))
+                self.refresh()
         self._poll_id = self.root.after(150, self.poll)
 
     def toggle_log(self):
         self.log_open = not self.log_open
         if self.log_open:
-            self.logs.pack(fill='both', expand=True)
+            self.log_frame.pack(fill='both', expand=False, pady=(8, 0))
+            self.log_button.configure(text='隐藏日志')
         else:
-            self.logs.pack_forget()
-        self.log_button.configure(text='收起日志' if self.log_open else '查看日志')
-
-    def open_path(self, path):
-        path = Path(path).resolve()
-        if path.exists():
-            os.startfile(str(path))
+            self.log_frame.pack_forget()
+            self.log_button.configure(text='查看日志')
 
     def open_records(self):
-        self.open_path(self.last_folder or self.state.get('folder') or data_root(bridge.ROOT))
-
-    def open_project(self):
-        try:
-            os.startfile(PROJECT_URL)
-        except OSError as error:
-            messagebox.showerror('无法打开 GitHub', str(error) + '\n\n' + PROJECT_URL, parent=self.root)
+        target = Path(self.last_folder) if self.last_folder and Path(self.last_folder).exists() else data_root(bridge.ROOT)
+        target.mkdir(parents=True, exist_ok=True)
+        os.startfile(str(target))
 
     def close(self):
-        if self.jobs.busy:
-            messagebox.showinfo('操作仍在进行', '请等待当前操作结束后再关闭窗口。', parent=self.root)
-            return False
+        if getattr(self.jobs, 'busy', False):
+            messagebox.showinfo('正在执行操作', '当前有相机通信或写入任务正在运行，请等待结束后再关闭。', parent=self.root)
+            return
         self.closed = True
-        self.bar.stop()
         if self._poll_id is not None:
             self.root.after_cancel(self._poll_id)
+            self._poll_id = None
+        shutdown = getattr(self.jobs, 'shutdown', None)
+        if callable(shutdown):
+            shutdown()
         self.root.destroy()
-        return True
+
 
 def main():
     bridge.verify_release()
-    import msvcrt
-    bridge.PRIVATE.mkdir(parents=True, exist_ok=True)
-    with (bridge.PRIVATE / 'desktop.lock').open('a+b') as handle:
-        if handle.seek(0, 2) == 0:
-            handle.write(b'0')
-            handle.flush()
-        handle.seek(0)
-        try:
-            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-        except OSError:
-            root = tk.Tk()
-            root.withdraw()
-            messagebox.showinfo('M4 相机工具', '软件已经运行，请切回原窗口。', parent=root)
-            root.destroy()
-            return
-        try:
-            root = tk.Tk()
-            App(root)
-            root.mainloop()
-        finally:
-            handle.seek(0)
-            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+    root = tk.Tk()
+    App(root)
+    root.mainloop()
+
+
 if __name__ == '__main__':
     main()

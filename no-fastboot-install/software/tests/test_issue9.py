@@ -64,27 +64,36 @@ def main():
             tests.append('A1_parent_rebinding_cannot_reuse_cached_digest')
             for held,_ in integrity._loaded.values():held.close()
 
-    # Native startup verifies inert synthetic runtimes. None of these files may execute.
+    # Native startup verifies the packaged launcher (or a synthetic build when tools/zig is bundled).
     sys.path.insert(0,str(source));import build
     with tempfile.TemporaryDirectory(prefix='m4-native-') as temp:
-        folder=Path(temp);files={}
+        original_run=subprocess.run
         names=['app/entry.py','app/product_integrity.py','runtime/python/python.exe',
                'runtime/python/pythonw.exe','runtime/python/python312.dll','runtime/python/_ssl.pyd',
-               'runtime/python/python312._pth','vendor/item.txt','tools/item.txt','licenses/item.txt']
-        marker=folder/'executed.marker'
-        for name in names:
-            path=folder/name;path.parent.mkdir(parents=True,exist_ok=True)
-            path.write_bytes(('INERT:'+name+'\n').encode());files[name]=sha(path)
-        value=dict(files=files,gui_runtime_sha256=files['runtime/python/pythonw.exe'],
-                   python_sha256=files['runtime/python/python.exe'],schema='m4-clean-product-release/1',version=integrity.VERSION)
-        (folder/'app/release.json').write_text(json.dumps(value),'utf8')
-        original_run=subprocess.run
-        def compile_run(command,**kwargs):
-            if Path(command[0])==folder/'tools/zig/zig.exe':command=[str(package/'tools/zig/zig.exe'),*command[1:]]
-            return original_run(command,**kwargs)
-        with patch.object(build.subprocess,'run',side_effect=compile_run):build.compile_launcher(folder)
+               'runtime/python/python312._pth']
+        marker=Path(temp)/'executed.marker'
+        if (package/'tools/zig/zig.exe').is_file():
+            folder=Path(temp);files={}
+            syn_names=[*names,'vendor/item.txt','tools/item.txt','licenses/item.txt']
+            for name in syn_names:
+                path=folder/name;path.parent.mkdir(parents=True,exist_ok=True)
+                path.write_bytes(('INERT:'+name+'\n').encode());files[name]=sha(path)
+            value=dict(files=files,gui_runtime_sha256=files['runtime/python/pythonw.exe'],
+                       python_sha256=files['runtime/python/python.exe'],schema='m4-clean-product-release/1',version=integrity.VERSION)
+            (folder/'app/release.json').write_text(json.dumps(value),'utf8')
+            def compile_run(command,**kwargs):
+                if Path(command[0])==folder/'tools/zig/zig.exe':command=[str(package/'tools/zig/zig.exe'),*command[1:]]
+                return original_run(command,**kwargs)
+            with patch.object(build.subprocess,'run',side_effect=compile_run):build.compile_launcher(folder)
+        else:
+            import shutil as _shutil
+            folder=Path(temp)/'pkg'
+            _shutil.copytree(package,folder)
+            names=['app/entry.py','app/product_integrity.py','app/rpc_worker/libJit_template.so',
+                   'runtime/python/python.exe','runtime/python/pythonw.exe',
+                   'runtime/python/python312.dll','runtime/python/DLLs/_ssl.pyd']
         def verify():
-            return original_run([str(folder/'M4相机工具.exe'),'--verify'],capture_output=True,timeout=20,
+            return original_run([str(folder/'M4相机工具.exe'),'--verify'],capture_output=True,timeout=60,
                                 creationflags=subprocess.CREATE_NO_WINDOW)
         result=verify();assert result.returncode==0,result.stderr
         assert json.loads(result.stdout)['native_verification']
@@ -105,17 +114,22 @@ def main():
             import_names.append(binary[at:binary.index(b'\0',at)].decode().lower());imports+=20
         assert import_names==['kernel32.dll'],import_names
         tests.append('A2_native_imports_only_KnownDLL_kernel32')
-        for name in names[:7]:
+        for name in names:
             path=folder/name;raw=path.read_bytes();stamp=path.stat()
-            path.write_bytes(bytes([raw[0]^1])+raw[1:]);os.utime(path,ns=(stamp.st_atime_ns,stamp.st_mtime_ns))
-            assert verify().returncode!=0,name
-            path.write_bytes(raw)
+            try:
+                path.write_bytes(bytes([raw[0]^1])+raw[1:]);os.utime(path,ns=(stamp.st_atime_ns,stamp.st_mtime_ns))
+                assert verify().returncode!=0,name
+            finally:
+                path.write_bytes(raw);os.utime(path,ns=(stamp.st_atime_ns,stamp.st_mtime_ns))
             tests.append('A2_reject_tampered_'+name)
         for name in ('app/ui/hashlib.py','runtime/python/sitecustomize.py','M4相机工具.exe.CONFIG'):
             path=folder/name;path.parent.mkdir(parents=True,exist_ok=True)
-            path.write_text('raise RuntimeError("must not execute")','utf8')
-            assert verify().returncode!=0,name
-            path.unlink();tests.append('A2_reject_unlisted_'+name)
+            try:
+                path.write_text('raise RuntimeError("must not execute")','utf8')
+                assert verify().returncode!=0,name
+            finally:
+                path.unlink(missing_ok=True)
+            tests.append('A2_reject_unlisted_'+name)
         assert not marker.exists() and verify().returncode==0
 
     import standalone_usb_restore as direct

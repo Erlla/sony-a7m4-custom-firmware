@@ -25,7 +25,15 @@ LEGACY_RUNNER_SHA = '9164db8aaf334c91d935fee333c2be7ed5d8a2e7edac5b654ef25326769
 PRIVATE = data_root(ROOT) / 'ui'
 CORE_SHA = 'a1dd5358d89fe321671d9fb76507cbfde590dfb89120d16ce2b888096cd7fe1d'
 PYTHON = Path(sys.executable).with_name('python.exe')
-ALLOWED = {'simple-start', 'simple-continue', 'simple-installed', 'simple-failure', 'simple-recover-usb', 'flow-setup'}
+ALLOWED = {
+    'simple-start', 'simple-continue', 'simple-installed', 'simple-failure', 'simple-recover-usb', 'flow-setup',
+    'toolbox-inspect', 'toolbox-set-version', 'toolbox-patch-p1', 'toolbox-restore-p1',
+    'toolbox-backup-sd', 'toolbox-backup-pc', 'toolbox-backups',
+    'enter_service', 'recover_usb', 'backup_pc', 'set_version', 'patch_p1', 'restore_p1', 'refresh_info',
+}
+SERVICE_COMMANDS = {
+    'enter_service', 'recover_usb', 'backup_pc', 'set_version', 'patch_p1', 'restore_p1', 'refresh_info',
+}
 
 def sha(path):
     with Path(path).open('rb') as stream:
@@ -134,7 +142,7 @@ class Jobs:
             self.events.put(('idle', None))
 
     def _execute(self, action, arguments, folder):
-        if action.startswith('simple-') or action == 'flow-setup':
+        if action.startswith(('simple-', 'toolbox-')) or action == 'flow-setup':
             command = [str(PYTHON), '-I', '-B', '-u', '-X', 'utf8', str(ROOT / 'app/entry.py'), action, *arguments]
         else:
             raise ValueError('不支持的操作')
@@ -170,3 +178,189 @@ class Jobs:
             if log_error is not None:
                 raise OSError('日志保存失败，子任务已结束，请核对任务记录：' + str(log_error))
         return (code, ''.join(tail))
+
+
+class ServiceBridge:
+    """Manages one persistent `entry.py service-host` subprocess for instant multi-step USB ops."""
+
+    def __init__(self, events=None, private=None, validate=True):
+        self.events = events or queue.Queue()
+        self.private = operation_path('ui') if private is None else Path(private)
+        self.validate = validate
+        self.busy = False
+        self.service_active = False
+        self._guard = threading.Lock()
+        self._proc = None
+        self._reader = None
+        self._req_counter = 0
+        self._pending_cmd = None
+        self._log_file = None
+        self._log_folder = None
+
+    def _ensure_host(self):
+        if self._proc is not None and self._proc.poll() is None:
+            return
+        if self.validate:
+            verify_release()
+        folder = self.private / 'service_host' / (datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S_') + uuid.uuid4().hex[:8])
+        folder.mkdir(parents=True, exist_ok=True)
+        self._log_folder = folder
+        self._log_file = (folder / 'service_host.log').open('a', encoding='utf-8', newline='\n')
+        command = [str(PYTHON), '-I', '-B', '-u', '-X', 'utf8', str(ROOT / 'app/entry.py'), 'service-host']
+        flags = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
+        environment = dict(os.environ, PYTHONUTF8='1', PYTHONUNBUFFERED='1')
+        proc = subprocess.Popen(
+            command,
+            cwd=ROOT,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding='utf-8',
+            errors='replace',
+            bufsize=1,
+            creationflags=flags,
+            env=environment,
+            shell=False,
+        )
+        self._proc = proc
+        self._reader = threading.Thread(target=self._read_loop, args=(proc,), daemon=True)
+        self._reader.start()
+
+    def _read_loop(self, proc):
+        try:
+            for raw in proc.stdout:
+                line = raw.rstrip('\r\n')
+                if self._log_file is not None:
+                    try:
+                        self._log_file.write(line + '\n')
+                        self._log_file.flush()
+                    except OSError:
+                        pass
+                try:
+                    msg = json.loads(line)
+                except ValueError:
+                    if line:
+                        self.events.put(('line', line))
+                    continue
+                if not isinstance(msg, dict):
+                    continue
+                ev = msg.get('event')
+                if ev == 'ready':
+                    continue
+                if ev == 'line':
+                    self.events.put(('line', str(msg.get('text') or '')))
+                elif ev == 'progress':
+                    done = int(msg.get('done', 0))
+                    total = max(1, int(msg.get('total', 1)))
+                    self.events.put(('progress', (min(1.0, max(0.0, done / total)), str(msg.get('label') or ''))))
+                elif ev == 'done':
+                    ok = bool(msg.get('ok'))
+                    cmd = str(msg.get('cmd') or self._pending_cmd or '')
+                    result = msg.get('result') or {}
+                    if ok:
+                        self.service_active = bool(result.get('active', self.service_active))
+                        summary = (
+                            result.get('message')
+                            or ('已进入服务模式，可直接备份或刷写。' if cmd == 'enter_service' else
+                                '普通 USB 连接已恢复。' if cmd == 'recover_usb' else '操作已完成。')
+                        )
+                        phase = 'SUCCESS'
+                        if cmd == 'recover_usb' and result.get('phase') in (
+                            'USB_RESTORE_WINDOWS_RESTART', 'WINDOWS_RESTART_REQUIRED',
+                            'USB_RESTORE_REPLUG', 'USB_RESTORE_WAITING', 'USB_RESTORE_RETRY', 'USB_RESTORE_CANCELLED',
+                        ):
+                            phase = 'WAITING'
+                        receipt = dict(
+                            action=cmd,
+                            phase=phase,
+                            summary=summary,
+                            result=result,
+                            folder=result.get('folder') or (str(self._log_folder) if self._log_folder else ''),
+                        )
+                    else:
+                        self.service_active = bool(msg.get('active', False))
+                        err_text = str(msg.get('error') or '操作失败，请查看日志。')
+                        receipt = dict(
+                            action=cmd,
+                            phase='FAILED',
+                            summary=err_text,
+                            error=err_text,
+                            diagnostic=msg.get('diagnostic'),
+                            result=dict(active=self.service_active, error=err_text, diagnostic=msg.get('diagnostic')),
+                            folder=str(self._log_folder) if self._log_folder else '',
+                        )
+                    with self._guard:
+                        self.busy = False
+                        self._pending_cmd = None
+                    self.events.put(('finished', receipt))
+                    self.events.put(('idle', None))
+        finally:
+            code = proc.wait()
+            try:
+                proc.stdout.close()
+            except Exception:
+                pass
+            was_busy = False
+            pending = None
+            with self._guard:
+                if self._proc is proc:
+                    self._proc = None
+                self.service_active = False
+                if self.busy:
+                    was_busy = True
+                    pending = self._pending_cmd
+                    self.busy = False
+                    self._pending_cmd = None
+            if self._log_file is not None:
+                try:
+                    self._log_file.close()
+                except Exception:
+                    pass
+                self._log_file = None
+            if was_busy:
+                self.events.put(('finished', dict(
+                    action=pending or 'service-host',
+                    phase='FAILED',
+                    summary=f'服务后台进程意外退出（代码 {code}），请重新点击「进入服务模式」或「恢复 USB」。',
+                    result=dict(active=False),
+                )))
+                self.events.put(('idle', None))
+
+    def start(self, cmd, args=None):
+        if cmd not in SERVICE_COMMANDS:
+            raise ValueError('不支持的服务命令: ' + str(cmd))
+        with self._guard:
+            if self.busy:
+                raise RuntimeError('已有任务正在执行，请稍候。')
+            self.busy = True
+            self._pending_cmd = cmd
+            self._req_counter += 1
+            req_id = self._req_counter
+        try:
+            self._ensure_host()
+            self.events.put(('started', dict(action=cmd, folder=str(self._log_folder or ''))))
+            payload = json.dumps({'id': req_id, 'cmd': cmd, 'args': dict(args or {})}, ensure_ascii=False)
+            self._proc.stdin.write(payload + '\n')
+            self._proc.stdin.flush()
+        except BaseException as err:
+            with self._guard:
+                self.busy = False
+                self._pending_cmd = None
+            self.events.put(('error', str(err)))
+            self.events.put(('idle', None))
+
+    def shutdown(self):
+        proc = self._proc
+        if proc is None or proc.poll() is not None:
+            return
+        try:
+            proc.stdin.write(json.dumps({'id': 0, 'cmd': 'shutdown', 'args': {}}) + '\n')
+            proc.stdin.flush()
+            proc.stdin.close()
+            proc.wait(timeout=5)
+        except Exception:
+            try:
+                proc.terminate()
+            except Exception:
+                pass

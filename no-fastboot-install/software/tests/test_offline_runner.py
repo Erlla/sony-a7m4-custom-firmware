@@ -177,8 +177,7 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(len(specs), len(runner.PACKAGE_CASES))
         self.assertEqual(specs['startup-session'][0], 'test_startup_session.py')
         self.assertEqual(specs['usb-identity'][0], 'test_usb_identity.py')
-        self.assertEqual(specs['menu-stock'][1], ('--lineage','stock'))
-        self.assertEqual(specs['menu-user'][1], ('--lineage','user'))
+        self.assertEqual(specs['rpc-toolbox'][0], 'test_rpc_worker_package.py')
         self.assertEqual(specs['issue9-boundaries'][0], 'test_issue9.py')
         self.assertEqual(specs['driver-setup'][0], 'run_clean_setup.py')
 

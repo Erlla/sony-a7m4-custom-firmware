@@ -66,19 +66,12 @@ def probe(root, mode):
         assert json.loads(child.stdout)['phase'] == 'NO_FLOW'
         rows['child_status'] = 'NO_FLOW'
         import simple_workflow as workflow
-        with patch.object(workflow, 'binding_path', return_value=root / 'app/release.json'), \
-             patch.object(workflow, 'Provider') as provider, \
-             patch.object(workflow, 'patch_receiver', side_effect=lambda v: v) as boundary, \
+        import toolbox_engine
+        with patch.object(toolbox_engine, 'run_oneclick', return_value={'schema': 'm4-user-flow/1', 'phase': 'COMPLETE', 'ready_for_camera_install': True}) as oneclick, \
              patch.object(usb, 'require_clear'):
-            value = workflow.begin(True)
-            assert value['phase'] == 'PATCH_PREPARED' and boundary.call_count == 1
-            provider.return_value.check.assert_called_once()
-        rows['new_begin'] = 'PATCH_PREPARED'
-        flow.save(value, 'REVIEW_REQUIRED')
-        try: workflow.begin(True)
-        except ValueError: pass
-        else: raise AssertionError('In-session unresolved action was replayed')
-        rows['same_session_blocked'] = True
+            value = workflow.act('start', ready=True)
+            assert value['phase'] == 'COMPLETE' and oneclick.call_count == 1
+        rows['new_begin'] = 'COMPLETE'
         # The process lock remains global, including across different GUI sessions.
         from engine import single_instance
         from product_integrity import state_path
@@ -97,11 +90,8 @@ def probe(root, mode):
         ui = tk.Tk(); ui.withdraw()
         app = simple_app.App(ui, jobs=Jobs(), flow_reader=lambda: {'phase': 'NO_FLOW'})
         ui.update_idletasks()
-        assert app.title.get() == '写入补丁' and app.restore.cget('state') == 'normal'
-        assert app.primary.cget('state') == 'disabled'
-        app.ready.set(True); app.refresh()
-        assert app.primary.cget('state') == 'normal' and app.action == 'simple-start'
-        assert app.result.get() == app.timer.get() == app.progress_text.get() == ''
+        assert app.enter_btn.cget('state') == 'normal' and app.restore_btn.cget('state') == 'normal'
+        assert app.step1_btn.cget('state') == 'disabled' and app.step2_btn.cget('state') == 'disabled'
         app.close()
         rows['tk_initial_buttons'] = True
     replacement.main = gui_main

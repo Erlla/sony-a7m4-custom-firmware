@@ -32,10 +32,11 @@ if(Test-Path -LiteralPath $stageIndex){
   if($stage.run_id -notmatch '^[0-9a-f]{32}$'){throw 'Invalid StageBind restart record.'}
   $stageOriginal=Join-Path (Join-Path (Join-Path $base 'state') $stage.run_id) 'task_result.json'
   $stageConfig=Get-Content -LiteralPath (Join-Path $base 'deployment.private.json') -Raw | ConvertFrom-Json
+  $stageMultiBody=($null -ne $stageConfig.PSObject.Properties['body_scope'] -and $stageConfig.body_scope -eq 'any_single_ilce_7m4')
   if((Get-FileHash -LiteralPath $stageIndex -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $stageOriginal -Algorithm SHA256).Hash -or
    $stageConfig.user_sid -ne $sid -or $stage.elevated -ne $true -or
    $stage.before.instance -ne $stage.after.instance -or
-   (Hash-Body $stage.after.instance) -ne $stageConfig.camera_instance_sha256.ToLowerInvariant()){
+   ((-not $stageMultiBody) -and (Hash-Body $stage.after.instance) -ne $stageConfig.camera_instance_sha256.ToLowerInvariant())){
    throw 'StageBind restart does not match its protected task and body.'
   }
   Reply 'WINDOWS_RESTART_REQUIRED' @{source_run=$stage.run_id;driver_mode='StageBind';finished_utc=$stage.finished_utc}
@@ -57,8 +58,9 @@ if($detail.uninstall_exit_code -ne 3010){Reply 'CLEAR';exit 0}
 $config=Get-Content -LiteralPath (Join-Path $base 'deployment.private.json') -Raw | ConvertFrom-Json
 $originalHash=(Get-FileHash -LiteralPath $original -Algorithm SHA256).Hash
 $indexHash=(Get-FileHash -LiteralPath $index -Algorithm SHA256).Hash
+$restoreMultiBody=($null -ne $config.PSObject.Properties['body_scope'] -and $config.body_scope -eq 'any_single_ilce_7m4')
 if($config.user_sid -ne $sid -or $originalHash -ne $indexHash -or $prior.device_mutation_started -ne $true -or
- (Hash-Body $detail.before.instance) -ne $config.camera_instance_sha256.ToLowerInvariant() -or
+ ((-not $restoreMultiBody) -and (Hash-Body $detail.before.instance) -ne $config.camera_instance_sha256.ToLowerInvariant()) -or
  $prior.before.instance -ne $detail.before.instance -or $detail.package -notmatch '^oem[0-9]+\.inf$'){
  throw 'The saved 3010 restoration does not match its protected task and authorized body.'
 }
@@ -76,7 +78,8 @@ try {
  $service=@($devices|Where-Object{$_.InstanceId -like 'USB\VID_054C&PID_0336\*'})
  if($camera.Count -ne 1 -or $service.Count -ne 0){Reply 'RESTARTED_CONNECTION_PENDING' $facts;exit 0}
  $instance=$camera[0].InstanceId
- if((Hash-Body $instance) -ne $config.camera_instance_sha256.ToLowerInvariant()){throw 'The connected camera differs from the protected restoration.'}
+ $expectedRestoreBody=if($restoreMultiBody){Hash-Body $detail.before.instance}else{$config.camera_instance_sha256.ToLowerInvariant()}
+ if((Hash-Body $instance) -ne $expectedRestoreBody){throw 'The connected camera differs from the protected restoration.'}
  $driver=(Get-PnpDeviceProperty -InstanceId $instance -KeyName DEVPKEY_Device_Service).Data
  $inf=(Get-PnpDeviceProperty -InstanceId $instance -KeyName DEVPKEY_Device_DriverInfPath).Data
  $packageAbsent=-not(Test-Path -LiteralPath (Join-Path (Join-Path $env:SystemRoot 'INF') $detail.package))

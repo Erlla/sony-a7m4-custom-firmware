@@ -9,6 +9,8 @@
 *.dll
 *.pyd
 *.so
+# Allow our own open-source precompiled AArch64 RPC worker template (built from app/rpc_worker/*.c).
+!app/rpc_worker/libJit_template.so
 *.DAT
 *.FDAT
 # Runtime driver packages are locked assets from the portable release.
