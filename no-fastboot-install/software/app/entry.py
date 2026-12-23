@@ -20,6 +20,10 @@ if len(sys.argv) > 1:
         import agent_api
         source = Path(os.environ['M4_TOOL_SOURCE_ROOT'])
         agent_api.run_worker(agent_api.Store(source), *arguments)
+    elif action == 'service-host':
+        ensure_session()
+        import service_session
+        raise SystemExit(service_session.run_service_host())
     elif action.startswith('simple-') or action.startswith('toolbox-'):
         ensure_session()
         cli_action = action[7:] if action.startswith('simple-') else action

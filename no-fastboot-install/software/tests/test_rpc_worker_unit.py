@@ -487,6 +487,129 @@ class RpcClientAndEngineTests(unittest.TestCase):
             self.assertEqual(bodies[tag_a], "6.02")
             self.assertEqual(bodies[tag_b], "6.01")
 
+    def test_persistent_service_manager_single_entry_multi_ops_and_independent_recover(self):
+        import service_session
+        p1_orig = b"\x11" * (300 * 1024)
+        p1_cand = b"\x11" * 1024 + b"\x22" * 64 + b"\x11" * (300 * 1024 - 1088)
+        sess = FakeCameraSession(p1_orig, dat4_ver="6.02")
+
+        bind_calls = []
+        session_opens = []
+        restore_calls = []
+        stop_calls = []
+
+        class FakeProvider:
+            def check(self): return dict(passed=True)
+            def preflight(self, folder): pass
+            def bind(self, folder): bind_calls.append(1)
+            def current_body_tag(self): return "a1b2c3d4"
+            @contextmanager
+            def session(self, folder):
+                session_opens.append(1)
+                yield sess
+
+        class FakeUsbMod:
+            svc_count = 0
+            @classmethod
+            def service_device_count(cls): return cls.svc_count
+            @classmethod
+            def stop_existing_service(cls, ev):
+                stop_calls.append(1)
+                return True
+
+        def fake_inspect(raw):
+            patched = raw == p1_cand
+            return dict(
+                lineage="stock",
+                trust_state="stock_key_version_true" if patched else "stock_key_gate",
+                trust_label="已四点放行" if patched else "官方原厂",
+                bypass_ready=patched,
+                p1_sha256=hashlib.sha256(raw).hexdigest(),
+                bytes=len(raw),
+                key_sha256="0" * 64,
+                initrd_sha256="1" * 64,
+                p1chksum_valid=True,
+            )
+
+        def fake_plan_bypass(raw, work_dir):
+            win = dict(
+                offset=1024, length=64,
+                before_bytes=p1_orig[1024:1088],
+                after_bytes=p1_cand[1024:1088],
+                before_sha256=hashlib.sha256(p1_orig[1024:1088]).digest(),
+                after_sha256=hashlib.sha256(p1_cand[1024:1088]).digest(),
+            )
+            return dict(
+                mode="bypass", lineage="stock",
+                before=fake_inspect(p1_orig), after=fake_inspect(p1_cand),
+                original_p1=p1_orig, candidate_p1=p1_cand,
+                windows=[win], changed_bytes=64, no_change=False,
+            )
+
+        def fake_restore():
+            restore_calls.append(1)
+            return dict(phase="USB_RESTORE_COMPLETE", message="普通 USB 连接已恢复。")
+
+        mgr = service_session.ServiceManager(
+            provider_factory=FakeProvider,
+            template_bytes=self.tpl,
+            usb_session_mod=FakeUsbMod,
+            standalone_restore=fake_restore,
+        )
+
+        # Before entering service mode, backup & flash must refuse and ask user to enter service mode
+        with self.assertRaisesRegex(RuntimeError, "进入服务模式"):
+            mgr.backup_pc(["cnflasha1"])
+        with self.assertRaisesRegex(RuntimeError, "进入服务模式"):
+            mgr.set_version("6.00")
+        with self.assertRaisesRegex(RuntimeError, "进入服务模式"):
+            mgr.patch_p1()
+
+        with patch.object(toolbox_engine, "backups_root", return_value=self.root / "svc_backups"), \
+             patch.object(service_session, "inspect_p1", side_effect=fake_inspect), \
+             patch.object(service_session, "plan_bypass", side_effect=fake_plan_bypass), \
+             patch.object(service_session.time, "sleep", lambda _: None):
+            (self.root / "svc_backups").mkdir(exist_ok=True)
+            # 1. Enter Service Mode ONCE
+            enter_res = mgr.enter_service()
+            self.assertTrue(enter_res["active"])
+            self.assertEqual(enter_res["body_tag"], "body_a1b2c3d4")
+            self.assertEqual(len(enter_res["partitions"]), 3)
+
+            # 2. Run USB streaming backup, Flash Step 1 (set_version), and Flash Step 2 (patch_p1)
+            #    ALL inside the SAME persistent service session!
+            bak_res = mgr.backup_pc(["cnflasha1"])
+            self.assertTrue(bak_res["active"])
+            self.assertTrue(Path(bak_res["backups"][0]["local_path"]).is_file())
+
+            s1_res = mgr.set_version("6.00")
+            self.assertTrue(s1_res["active"])
+            self.assertEqual(s1_res["dat4"]["new_version"], "6.00")
+
+            s2_res = mgr.patch_p1()
+            self.assertTrue(s2_res["active"])
+            self.assertTrue(s2_res["p1"]["bypass_ready"])
+
+            # Verify bind & session happened EXACTLY ONCE and camera did NOT exit service mode yet!
+            self.assertEqual(len(bind_calls), 1)
+            self.assertEqual(len(session_opens), 1)
+            self.assertFalse(sess.exit_called)
+            self.assertEqual(len(restore_calls), 0)
+
+            # 3. Independently trigger Recover USB: cleanly exits worker + restores USBSTOR
+            rec_res = mgr.recover_usb()
+            self.assertFalse(rec_res["active"])
+            self.assertTrue(rec_res["exited_service"])
+            self.assertTrue(sess.exit_called)
+            self.assertEqual(len(restore_calls), 1)
+
+            # 4. Calling Recover USB again when NOT active (with stray PID 0336) still works independently!
+            FakeUsbMod.svc_count = 1
+            rec_res2 = mgr.recover_usb()
+            self.assertTrue(rec_res2["exited_service"])
+            self.assertEqual(len(stop_calls), 1)
+            self.assertEqual(len(restore_calls), 2)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

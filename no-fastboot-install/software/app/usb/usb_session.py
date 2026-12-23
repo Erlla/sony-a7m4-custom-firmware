@@ -50,10 +50,11 @@ def load_backend():
 
 class ResearchSession:
 
-    def __init__(self, evidence, expected=None, *, file_probe=False, progress=None):
+    def __init__(self, evidence, expected=None, *, file_probe=False, progress=None, attach_service_only=False):
         self.evidence = Path(evidence).resolve()
         self.expected = body_binding(expected) if expected is not None else None
         self.file_probe, self.progress = (file_probe, progress)
+        self.attach_service_only = bool(attach_service_only)
         self.driver, self.wire, self.probe, self.rec = (None, None, None, None)
         self.identity, self.error = (None, None)
 
@@ -66,20 +67,23 @@ class ResearchSession:
         self.probe.EVIDENCE = self.evidence
         self.rec = self.probe.Recorder('m4-research-session', 'Authenticated bounded reads; optional unique 32-byte work-area file roundtrip')
         try:
-            from normal_identity import wait_normal_identity, DescriptorReadError
-            try:
-                normal_dev, normal_identity, receipt = wait_normal_identity(self.probe, expected=self.expected)
-            except DescriptorReadError as error:
-                self.rec.note('normal_usb_identity', error.report)
-                raise
-            self.rec.note('normal_usb_identity', receipt)
-            try:
-                normal_location = usb_location(normal_dev)
-                normal = self.probe.LibusbCameraDriver(normal_dev, self.rec)
-                self.probe.authenticate_with_fallback(normal, self.rec, 'first4')
-            finally:
-                self.probe.usb.util.dispose_resources(normal_dev)
-            deadline = time.monotonic() + 90
+            normal_identity = None
+            normal_location = None
+            if not self.attach_service_only:
+                from normal_identity import wait_normal_identity, DescriptorReadError
+                try:
+                    normal_dev, normal_identity, receipt = wait_normal_identity(self.probe, expected=self.expected)
+                except DescriptorReadError as error:
+                    self.rec.note('normal_usb_identity', error.report)
+                    raise
+                self.rec.note('normal_usb_identity', receipt)
+                try:
+                    normal_location = usb_location(normal_dev)
+                    normal = self.probe.LibusbCameraDriver(normal_dev, self.rec)
+                    self.probe.authenticate_with_fallback(normal, self.rec, 'first4')
+                finally:
+                    self.probe.usb.util.dispose_resources(normal_dev)
+            deadline = time.monotonic() + (10 if self.attach_service_only else 90)
             while True:
                 devices = self._devices(822)
                 if len(devices) == 1:
@@ -87,16 +91,17 @@ class ResearchSession:
                 if len(devices) > 1 or time.monotonic() >= deadline:
                     raise RuntimeError('Service 0336 did not enumerate uniquely; inspect driver/connection')
                 time.sleep(0.5)
-            require_service_location(normal_location, devices[0])
+            if normal_location is not None:
+                require_service_location(normal_location, devices[0])
             self.driver = self.probe.LibusbCameraDriver(devices[0], self.rec)
             self.probe.authenticate_with_fallback(self.driver, self.rec, 'keyappend')
             self.wire = SenserWire(self.driver, budget=300)
             response, data = self.wire.send(16, struct.pack('<HHB', 0, 31, 0), maximum=88)
             if response != 1 or len(data) != 88:
                 raise RuntimeError('ProductInfo is not the verified M4 88-byte response')
-            self.identity = normal_identity
+            self.identity = normal_identity or {'model': 'ILCE-7M4', 'attached_service_pid': 822}
             self.rec.note('product_info_observation', {'length': len(data), 'sha256': hashlib.sha256(data).hexdigest(), 'stable_body_identifier': False})
-            self.rec.note('service_port_binding', {'same_physical_port': True})
+            self.rec.note('service_port_binding', {'same_physical_port': normal_location is not None})
             self.rec.note('body_binding', self.identity)
             return self
         except BaseException as error:
@@ -215,3 +220,55 @@ class ResearchSession:
         self._select(path)
         self._jiritsu(18, b'\x00\xff')
         return {'length': 32, 'sha256': hashlib.sha256(data).hexdigest(), 'readback_equal': True, 'delete_response': 0, 'native_execution': False, 'preload_modified': False, 'program_files_modified': False}
+
+
+def service_device_count():
+    """Return count of currently enumerated Sony Service Mode (054c:0336) devices."""
+    probe = load_backend()
+    devices = list(probe.usb.core.find(
+        find_all=True, idVendor=1356, idProduct=822,
+        backend=probe.libusb_package.get_libusb1_backend(),
+    ))
+    for dev in devices:
+        try:
+            probe.usb.util.dispose_resources(dev)
+        except Exception:
+            pass
+    return len(devices)
+
+
+def stop_existing_service(evidence):
+    """Best-effort SenserAuth.stop() on a stray 054c:0336 service device."""
+    evidence = Path(evidence).resolve()
+    evidence.mkdir(parents=True, exist_ok=True)
+    probe = load_backend()
+    probe.EVIDENCE = evidence
+    devices = list(probe.usb.core.find(
+        find_all=True, idVendor=1356, idProduct=822,
+        backend=probe.libusb_package.get_libusb1_backend(),
+    ))
+    if len(devices) != 1:
+        for dev in devices:
+            try:
+                probe.usb.util.dispose_resources(dev)
+            except Exception:
+                pass
+        return False
+    rec = probe.Recorder('m4-stop-service', 'Exit lingering service identity 054c:0336')
+    dev = devices[0]
+    try:
+        driver = probe.LibusbCameraDriver(dev, rec)
+        probe.SenserAuth(driver, rec).stop()
+        rec.finish('completed')
+        return True
+    except Exception as error:
+        try:
+            rec.finish('failed', error)
+        except Exception:
+            pass
+        return False
+    finally:
+        try:
+            probe.usb.util.dispose_resources(dev)
+        except Exception:
+            pass

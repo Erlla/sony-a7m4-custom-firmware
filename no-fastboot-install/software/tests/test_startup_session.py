@@ -90,10 +90,8 @@ def probe(root, mode):
         ui = tk.Tk(); ui.withdraw()
         app = simple_app.App(ui, jobs=Jobs(), flow_reader=lambda: {'phase': 'NO_FLOW'})
         ui.update_idletasks()
-        assert '一键准备' in app.title.get() and app.restore.cget('state') == 'normal'
-        assert app.primary.cget('state') == 'disabled'
-        app.ready.set(True); app.refresh()
-        assert app.primary.cget('state') == 'normal' and app.action == 'simple-start'
+        assert app.enter_btn.cget('state') == 'normal' and app.restore_btn.cget('state') == 'normal'
+        assert app.step1_btn.cget('state') == 'disabled' and app.step2_btn.cget('state') == 'disabled'
         app.close()
         rows['tk_initial_buttons'] = True
     replacement.main = gui_main

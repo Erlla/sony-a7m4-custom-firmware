@@ -255,15 +255,16 @@ def main():
         jobs = Jobs()
         app = simple_app.App(top, jobs=jobs, flow_reader=lambda: state.copy(), patch_reader=lambda: {})
         top.update_idletasks()
-        assert not app.ready.get() and app.primary['state'] == 'disabled'
+        assert app.enter_btn['state'] == 'normal'
         assert app.restore['state'] == 'normal'
+        assert app.step1_btn['state'] == 'disabled' and app.step2_btn['state'] == 'disabled'
         app.restore.invoke()
-        assert jobs.actions == [('simple-recover-usb', [])]
-        assert app.restore['state'] == 'disabled'
+        assert jobs.actions == [('recover_usb', {})]
+        assert app.restore['state'] == 'disabled' and app.enter_btn['state'] == 'disabled'
         jobs.busy = False
         state['phase'] = 'REVIEW_REQUIRED'; app.refresh()
-        assert app.restore['state'] == 'normal'
-        tests.append('gui_recovery_available_at_start_without_checkbox_and_disabled_while_busy')
+        assert app.restore['state'] == 'normal' and app.enter_btn['state'] == 'normal'
+        tests.append('gui_recovery_and_service_entry_always_independent_and_disabled_while_busy')
     finally:
         top.destroy()
     assert not device_calls

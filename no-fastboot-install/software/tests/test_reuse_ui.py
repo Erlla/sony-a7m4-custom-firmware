@@ -1,4 +1,4 @@
-"""Render the 1.04 4-tab desktop toolbox UI offline without camera or driver actions."""
+"""Render the 1.04 4-module desktop UI offline without camera or driver actions."""
 from pathlib import Path
 from types import SimpleNamespace
 import argparse
@@ -24,38 +24,55 @@ def main():
     try:
         app.refresh()
         top.update_idletasks()
-        assert len(app.notebook.tabs()) == 4
-        assert app.action == 'simple-start'
-        assert app.primary.cget('state') == 'disabled'  # requires ready checkbox
-        app.ready.set(True)
+        # Only 2 tabs: 刷写 + 备份 (USB-only streaming)
+        assert len(app.notebook.tabs()) == 2
+        # Top-bar independent actions are ALWAYS enabled when idle and no driver error
+        assert app.enter_btn.cget('state') == 'normal'
+        assert app.restore_btn.cget('state') == 'normal'
+        # Service-dependent Flash/Backup buttons stay disabled until Service Mode is active
+        assert app.step1_btn.cget('state') == 'disabled'
+        assert app.step2_btn.cget('state') == 'disabled'
+        assert app.part_backup_key_btn.cget('state') == 'disabled'
+
+        # Simulate entering Service Mode -> Flash (Step 1 + Step 2) & Backup unlock
+        app._apply_result('enter_service', dict(
+            active=True,
+            body_tag='body_1234abcd',
+            worker_status=dict(dat4_version='6.02', dat4_hex='02 06'),
+            partitions=[dict(name='cnflasha1', size_bytes=25100288, mount_point=None, description='p1')],
+        ))
         app.refresh()
         top.update_idletasks()
-        assert app.primary.cget('state') == 'normal'
+        assert app.step1_btn.cget('state') == 'normal'
+        assert app.step2_btn.cget('state') == 'normal'
+        assert app.part_backup_key_btn.cget('state') == 'normal'
+        assert 'body_1234abcd' in app.service_status_var.get()
+        assert '6.02' in app.cur_ver_var.get()
 
-        state.clear()
-        state.update(
-            phase='COMPLETE',
-            ready_for_camera_install=True,
-            dat4_before='6.02',
-            dat4_version='6.00',
-            p1_after_label='官方公钥 + 免签/跨版本 4 点全放行（已就绪）',
-            normal_usb_restored=True,
-        )
-        app.refresh()
-        top.update_idletasks()
-        assert '6.00' in app.detail.get() and '重启相机' in app.detail.get()
-        assert app.restore.cget('state') == 'normal'
-
+        # Busy disables all action buttons while active transfer runs
         jobs.busy = True
         app.refresh()
         top.update_idletasks()
-        assert app.restore.cget('state') == 'disabled' and app.primary.cget('state') == 'disabled'
+        assert app.enter_btn.cget('state') == 'disabled' and app.restore_btn.cget('state') == 'disabled'
         jobs.busy = False
+
+        # Driver reboot required locks UI safely
+        app.driver_blocked = True
+        app.refresh()
+        top.update_idletasks()
+        assert app.enter_btn.cget('state') == 'disabled' and app.restore_btn.cget('state') == 'disabled'
+        app.driver_blocked = False
     finally:
         app.close()
     result = dict(
-        passed=True, cases=4, device_operations=0, driver_tasks_dispatched=0,
-        tests=['four_tabs_present', 'checkbox_gates_oneclick', 'complete_shows_600_reboot_guidance', 'busy_disables_all_actions'],
+        passed=True, cases=5, device_operations=0, driver_tasks_dispatched=0,
+        tests=[
+            'two_core_tabs_flash_and_usb_backup',
+            'enter_service_and_recover_usb_always_independent',
+            'flash_and_backup_unlock_when_service_mode_active',
+            'busy_disables_all_actions',
+            'driver_error_blocks_actions_safely',
+        ],
     )
     out = root / 'state/source_tests/reuse_ui.json'
     out.parent.mkdir(parents=True, exist_ok=True)

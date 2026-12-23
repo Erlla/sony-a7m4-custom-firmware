@@ -8,7 +8,12 @@
 
 ## 1.04 改进
 
-1. **单会话一键准备，取消 600 秒菜单倒计时**：先流式读取并完整备份 `/dev/cnflasha1`（p1）与兼容性检查，再将 `/setting/updater/dat4` 原子设为 `6.00`（`00 06`，低于 `6.01+` 自定义包与 `6.02` 官方包），接着写入 p1 四点免签跨版本放行补丁（`libsdfileinputupdaterapi.so` 的 `VerifySignature -> 0`、`isVersionOK -> 1`，以及 `libupdatercorecommon.so` 两处 `chkFirmInfo_before -> w19=0`），完成同会话独立完整回读校验并自动尝试恢复普通 USB 连接。用户重启相机一次即可随时进入拍摄菜单手动安装 `BODYDATA.DAT`。
+1. **常驻服务模式 + 四模块解耦流程（消除反复进退服务模式耗时）**：
+   - **进入服务模式**与**恢复 USB**为顶部独立功能（除非驱动报错需重启电脑，否则任何时候都能独立触发）。
+   - 进入服务模式后保持 `PID 0336` 与预编译相机工作器在线，后续所有操作零重复切驱动、零重复认证：
+     - **备份**：仅使用 **USB 256 KiB 流式备份到电脑**（`< 1 MiB` 相机 tmpfs 占用 + `OP_HASH_BLOCK` 全分区 SHA-256 校验）。
+     - **刷写（两步）**：**第一步：修改版本号**（`/setting/updater/dat4` 原子设为 `6.00`，自动备份原版本）；**第二步：免签**（先完整备份 `/dev/cnflasha1` 并检验兼容性，写入 4 点免签跨版本放行补丁 `VerifySignature -> 0` / `isVersionOK -> 1` / 两处 `chkFirmInfo_before -> w19=0` 并同会话独立完整回读校验；另提供本地备份还原入口）。
+   - 全部完成后点击**恢复 USB**，自动退出工作器与服务模式并恢复普通 `USBSTOR` 驱动；用户重启相机一次即可随时在原生拍摄菜单手动安装 `BODYDATA.DAT`（取消 600 秒倒计时）。
 2. **预编译单模板常驻 AArch64 RPC 工作器（零运行时编译）**：新增 `app/rpc_worker/libJit_template.so`（约 18 KiB，LZSS 压缩静态 worker + 128 B 配置槽位），每次连接只修补 128 字节 `M4BT0001` 槽位即直启。用户便携包不再携带 ~200 MiB `tools/zig`，总体积由约 255 MiB 降至约 60 MiB。
 3. **256 KiB 流式分块读与板端全盘校验**：`OP_READ_BLOCK` 每次复用单个 tmpfs 传输文件（占用 `< 1 MiB` 内存，替代旧版 766 个 32 KiB 文件），并结合 `OP_HASH_BLOCK` 做整盘 SHA-256 交叉校验。
 4. **4 页签桌面工具箱与同步 AI Agent API**：桌面端提供「一键准备升级」「版本号管理 (dat4)」「更新器与还原 (p1)」「分区备份（支持机身 SD 卡 `A7IV_BACKUP/` 直拷或 USB 流式传电脑）」；`--agent doctor/status/start/resume/recover-usb` CLI 入口保持兼容，同步切至 1.04 单会话流。
