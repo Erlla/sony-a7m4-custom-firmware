@@ -1,0 +1,30 @@
+{
+  "schema": "m4-precompiled-rpc-worker/1",
+  "worker_raw_bytes": 20420,
+  "worker_raw_sha256": "a2c521ca39a7ee9b8249ef0fb4a4c5725ded74480d27d3731040f1fce715bed4",
+  "worker_raw_fnv": "0x06c7cf51",
+  "worker_lzss_bytes": 13401,
+  "template": {
+    "bytes": 18344,
+    "sha256": "f7bca7be4a282d30808ea004b0dc5c8636b7e8f17ac17f7562b7cb5595210d67",
+    "boot_config_offset": 768,
+    "has_dt_init": true,
+    "dt_needed": 0,
+    "reloc_types": [
+      1027
+    ],
+    "dynsyms": [
+      "_init",
+      "g_boot_cfg"
+    ]
+  },
+  "sources": {
+    "a64_sys.h": "293bb4bcc0aa266d8c299f4ec202c45b359456230321a0029521772b884c3af6",
+    "lzss_tiny.h": "42fe99c9ed79fa97ab2789aba5232d44c994dbbdf93288d1eaed776959f3946f",
+    "rpc_proto.h": "3aa45fb0c939acf6d6c4a0d11c411538586108631c6db059392e2e7133558dfa",
+    "bootstrap.c": "661129fae931be876e6341d38eec728775baf1863149b00a8d053dfe1784f3f9",
+    "worker.c": "1f7596509c2b0551ae8acbb836c0cefef34b236089114c1736e877ecd7e4437c",
+    "build_worker.py": "42514ff58e613ed9cbd8c97fa59ab30ac12704d279d1f8793042c7f7480b1977",
+    "../writer/sha256.h": "92a12379679d481d512e55a6928bf71825651a346d39b2ad15b9bafdea851ae5"
+  }
+}

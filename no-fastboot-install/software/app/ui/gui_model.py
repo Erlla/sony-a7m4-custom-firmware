@@ -76,7 +76,8 @@ def progress(line):
     if isinstance(value, dict) and type(value.get('progress_chunks')) is int:
         total, done = (value.get('total_chunks'), value['progress_chunks'])
         if type(total) is int and 0 <= done <= total and (total > 0):
-            return (done / total, f'{done} / {total} 块')
+            label = value.get('progress_label') or f'{done} / {total} 块'
+            return (done / total, label)
     found = re.search('Validated ([\\d,]+)/([\\d,]+) blocks', line)
     if found:
         done, total = (int(part.replace(',', '')) for part in found.groups())
@@ -121,10 +122,14 @@ def classify(action, code, payload):
             return ('waiting', payload.get('message', '等待普通 USB 连接'))
         if phase == 'USB_RESTORE_COMPLETE':
             return ('success', payload.get('message', '普通 USB 连接已恢复。'))
+    if action.startswith('toolbox-'):
+        if payload.get('schema') == 'm4-toolbox-result/1' and payload.get('passed') is True:
+            return ('success', payload.get('usb_recovery_message') or '工具箱操作已完成')
+        return ('review', '操作结果未确认，请查看日志')
     if action.startswith(('flow-', 'simple-')):
         if payload.get('schema') == 'm4-user-flow/1' and payload.get('passed') is True:
-            return ('success', '安装步骤已完成，请按安装页继续')
-        return ('review', '请查看安装流程和本轮记录')
+            return ('success', '操作已完成，请按提示拔线重启相机后手动安装')
+        return ('review', '请查看当前提示和本轮运行记录')
     if action in DEVICE_ACTIONS:
         if phase == 'P1_COMPLETE':
             return ('success', 'p1 操作已完成，USB 驱动保留')

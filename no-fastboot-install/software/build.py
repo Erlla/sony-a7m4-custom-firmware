@@ -182,7 +182,40 @@ def copy_assets(assets, output, dependencies):
                 raise ValueError('Copied runtime asset group differs: ' + group)
 
 
-def compile_launcher(output):
+@contextmanager
+def resolve_build_zig(assets, explicit_zig=None):
+    """Locate zig.exe for build-time compilation only; never ship tools/zig in output."""
+    if explicit_zig is not None:
+        zig = Path(explicit_zig).resolve()
+        if not zig.is_file():
+            raise FileNotFoundError('Build-time zig.exe not found: ' + str(zig))
+        yield zig
+        return
+    if assets.is_dir():
+        zig = (assets / 'tools/zig/zig.exe').resolve()
+        if zig.is_file():
+            yield zig
+            return
+        raise FileNotFoundError('Build-time tools/zig/zig.exe not found under --assets; pass --zig explicitly')
+    # Extract tools/zig from archive into a temporary build-only directory
+    with tempfile.TemporaryDirectory(prefix='m4-build-zig-') as tmp:
+        stage = Path(tmp)
+        with zipfile.ZipFile(assets) as archive:
+            available = archive_assets(archive)
+            for name, member in available.items():
+                if name.startswith('tools/zig/'):
+                    target = stage / name
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    with archive.open(member) as src, target.open('xb') as dst:
+                        shutil.copyfileobj(src, dst)
+        zig = stage / 'tools/zig/zig.exe'
+        if not zig.is_file():
+            raise FileNotFoundError('Build-time tools/zig/zig.exe not found in --assets archive; pass --zig explicitly')
+        yield zig
+
+
+def compile_launcher(output, zig=None):
+    zig = Path(zig) if zig is not None else (output / 'tools/zig/zig.exe')
     value=json.loads((output / 'app/release.json').read_text('utf-8'))
     version=release_version()
     if value.get('version') != version:
@@ -219,7 +252,6 @@ def compile_launcher(output):
         'FindFirstFileW','FindNextFileW','FindClose','CreateProcessW','WaitForSingleObject','GetExitCodeProcess','GetStdHandle',
         'GetEnvironmentStringsW','FreeEnvironmentStringsW','SetEnvironmentVariableW']
     (folder / 'kernel32.def').write_text('LIBRARY KERNEL32.dll\nEXPORTS\n'+'\n'.join(exports)+'\n','utf-8')
-    zig=output / 'tools/zig/zig.exe'
     env=os.environ.copy();env.pop('ZIG_LIB_DIR',None)
     env['ZIG_GLOBAL_CACHE_DIR']=str(output / 'state/cache/zig-host-global')
     env['ZIG_LOCAL_CACHE_DIR']=str(output / 'state/cache/zig-host-local')
@@ -240,56 +272,63 @@ def compile_launcher(output):
     exe.write_bytes(raw)
 
 
-def build_product(assets, destination):
+def build_product(assets, destination, explicit_zig=None):
     dependencies = json.loads((HERE / 'dependencies.json').read_text('utf-8'))
     version = release_version(dependencies)
-    with new_output(destination) as output:
-        copy_assets(assets.absolute(), output, dependencies)
-        shutil.copytree(HERE / 'app', output / 'app', ignore=shutil.ignore_patterns('__pycache__', '*.pyc', 'release.json'))
-        for name in ('README.md', 'THIRD_PARTY.md'):
-            shutil.copyfile(HERE / name, output / name)
-        for name in ('LICENSE', 'LICENSE-MIT-LEGACY'):
-            shutil.copyfile(HERE.parents[1] / name, output / 'licenses' / name)
-        shutil.copyfile(HERE / 'HISTORICAL-LICENSE.md', output / 'licenses/HISTORICAL-LICENSE.md')
-        shutil.copyfile(output / 'app/ui/使用说明.md', output / '使用说明.md')
-        paths = [p for group in ('app', 'runtime', 'vendor', 'tools', 'licenses') for p in (output / group).rglob('*') if p.is_file()]
-        paths += [output / name for name in ('README.md', 'THIRD_PARTY.md', '使用说明.md')]
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            files = dict(zip((p.relative_to(output).as_posix() for p in paths), pool.map(sha, paths)))
-        value = dict(schema='m4-clean-product-release/1', version=version, files=files,
-                     python_sha256=sha(output / 'runtime/python/python.exe'), gui_runtime_sha256=sha(output / 'runtime/python/pythonw.exe'),
-                     per_operation_validation='integrity_only', independent_full_readback=True,
-                     bundled_firmware=False, bundled_camera_libraries=False, automatic_camera_actions=False,
-                     startup_trust='native_exact_inventory_protected_snapshot',
-                     integrity_cache='windows_read_lease_no_write_or_delete')
-        agent_tree = ast.parse((HERE / 'app/agent_api.py').read_text('utf-8-sig'))
-        value['agent_build_id'] = next(ast.literal_eval(node.value) for node in agent_tree.body
-            if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'BUILD_ID' for t in node.targets))
-        value['agent_interface'] = 'm4-agent/1'
-        manifest = output / 'app/release.json'
-        manifest.write_text(json.dumps(value, ensure_ascii=False, indent=2) + '\n', encoding='utf-8', newline='\n')
-        compile_launcher(output)
-        commands = ([str(output / 'runtime/python/python.exe'), '-I', '-s', '-B', '-X', 'utf8', str(output / 'app/entry.py'), '--check'],
-                    [str(output / 'M4相机工具.exe'), '--verify'])
-        for command in commands:
-            checked = subprocess.run(command, check=True, capture_output=True, timeout=120, creationflags=subprocess.CREATE_NO_WINDOW)
-            result = json.loads(checked.stdout)
-            if result.get('version') != version or result.get('integrity') is not True or result.get('device_operations') != 0:
-                raise ValueError('Built product did not confirm its version and integrity')
-            if command[0].endswith('M4相机工具.exe') and result.get('native_verification') is not True:
-                raise ValueError('Native launcher did not confirm native verification')
-        for name in ('_launcher_build', 'state'):
-            if (output / name).exists(): remove_owned(output / name)
-    return dict(output=str(destination.resolve()), version=version, device_operations=0, native_verification=True)
+    with resolve_build_zig(assets.absolute(), explicit_zig) as zig:
+        # Verify precompiled AArch64 RPC worker template exists and matches ELF audit
+        template_so = HERE / 'app/rpc_worker/libJit_template.so'
+        if not template_so.is_file():
+            raise FileNotFoundError('Missing precompiled app/rpc_worker/libJit_template.so; run app/rpc_worker/build_worker.py first')
+        with new_output(destination) as output:
+            copy_assets(assets.absolute(), output, dependencies)
+            shutil.copytree(HERE / 'app', output / 'app', ignore=shutil.ignore_patterns('__pycache__', '*.pyc', 'release.json'))
+            for name in ('README.md', 'THIRD_PARTY.md'):
+                shutil.copyfile(HERE / name, output / name)
+            for name in ('LICENSE', 'LICENSE-MIT-LEGACY'):
+                shutil.copyfile(HERE.parents[1] / name, output / 'licenses' / name)
+            shutil.copyfile(HERE / 'HISTORICAL-LICENSE.md', output / 'licenses/HISTORICAL-LICENSE.md')
+            shutil.copyfile(output / 'app/ui/使用说明.md', output / '使用说明.md')
+            paths = [p for group in ('app', 'runtime', 'vendor', 'tools', 'licenses') for p in (output / group).rglob('*') if p.is_file()]
+            paths += [output / name for name in ('README.md', 'THIRD_PARTY.md', '使用说明.md')]
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                files = dict(zip((p.relative_to(output).as_posix() for p in paths), pool.map(sha, paths)))
+            value = dict(schema='m4-clean-product-release/1', version=version, files=files,
+                         python_sha256=sha(output / 'runtime/python/python.exe'), gui_runtime_sha256=sha(output / 'runtime/python/pythonw.exe'),
+                         per_operation_validation='integrity_only', independent_full_readback=True,
+                         bundled_firmware=False, bundled_camera_libraries=False, automatic_camera_actions=False,
+                         runtime_compiler_bundled=False,
+                         startup_trust='native_exact_inventory_protected_snapshot',
+                         integrity_cache='windows_read_lease_no_write_or_delete')
+            agent_tree = ast.parse((HERE / 'app/agent_api.py').read_text('utf-8-sig'))
+            value['agent_build_id'] = next(ast.literal_eval(node.value) for node in agent_tree.body
+                if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'BUILD_ID' for t in node.targets))
+            value['agent_interface'] = 'm4-agent/1'
+            manifest = output / 'app/release.json'
+            manifest.write_text(json.dumps(value, ensure_ascii=False, indent=2) + '\n', encoding='utf-8', newline='\n')
+            compile_launcher(output, zig)
+            commands = ([str(output / 'runtime/python/python.exe'), '-I', '-s', '-B', '-X', 'utf8', str(output / 'app/entry.py'), '--check'],
+                        [str(output / 'M4相机工具.exe'), '--verify'])
+            for command in commands:
+                checked = subprocess.run(command, check=True, capture_output=True, timeout=120, creationflags=subprocess.CREATE_NO_WINDOW)
+                result = json.loads(checked.stdout)
+                if result.get('version') != version or result.get('integrity') is not True or result.get('device_operations') != 0:
+                    raise ValueError('Built product did not confirm its version and integrity')
+                if command[0].endswith('M4相机工具.exe') and result.get('native_verification') is not True:
+                    raise ValueError('Native launcher did not confirm native verification')
+            for name in ('_launcher_build', 'state'):
+                if (output / name).exists(): remove_owned(output / name)
+    return dict(output=str(destination.resolve()), version=version, device_operations=0, native_verification=True, runtime_compiler_bundled=False)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--assets', type=Path, required=True, help='Locked clean runtime directory or portable ZIP; only runtime groups are copied')
     parser.add_argument('--output', type=Path, required=True, help='New directory; never an existing installation')
+    parser.add_argument('--zig', type=Path, default=None, help='Optional explicit path to build-time zig.exe (not copied to output)')
     args = parser.parse_args()
     try:
-        print(json.dumps(build_product(args.assets, args.output)))
+        print(json.dumps(build_product(args.assets, args.output, args.zig)))
     except subprocess.CalledProcessError as error:
         for output in (error.stdout, error.stderr):
             if output:

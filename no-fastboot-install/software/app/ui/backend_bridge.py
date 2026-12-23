@@ -25,7 +25,11 @@ LEGACY_RUNNER_SHA = '9164db8aaf334c91d935fee333c2be7ed5d8a2e7edac5b654ef25326769
 PRIVATE = data_root(ROOT) / 'ui'
 CORE_SHA = 'a1dd5358d89fe321671d9fb76507cbfde590dfb89120d16ce2b888096cd7fe1d'
 PYTHON = Path(sys.executable).with_name('python.exe')
-ALLOWED = {'simple-start', 'simple-continue', 'simple-installed', 'simple-failure', 'simple-recover-usb', 'flow-setup'}
+ALLOWED = {
+    'simple-start', 'simple-continue', 'simple-installed', 'simple-failure', 'simple-recover-usb', 'flow-setup',
+    'toolbox-inspect', 'toolbox-set-version', 'toolbox-patch-p1', 'toolbox-restore-p1',
+    'toolbox-backup-sd', 'toolbox-backup-pc', 'toolbox-backups',
+}
 
 def sha(path):
     with Path(path).open('rb') as stream:
@@ -134,7 +138,7 @@ class Jobs:
             self.events.put(('idle', None))
 
     def _execute(self, action, arguments, folder):
-        if action.startswith('simple-') or action == 'flow-setup':
+        if action.startswith(('simple-', 'toolbox-')) or action == 'flow-setup':
             command = [str(PYTHON), '-I', '-B', '-u', '-X', 'utf8', str(ROOT / 'app/entry.py'), action, *arguments]
         else:
             raise ValueError('不支持的操作')

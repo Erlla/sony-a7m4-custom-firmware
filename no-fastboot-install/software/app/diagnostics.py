@@ -7,6 +7,7 @@ import traceback
 STAGES = {
     'PREPARING': '准备工具', 'PREFLIGHT': '检查连接', 'BINDING': '切换 USB 驱动',
     'BOUND': '建立相机服务会话', 'READ_STARTING': '备份 p1',
+    'DAT4_VERIFIED': '修改相机版本号',
     'PATCH_PREPARING': '生成补丁', 'WRITE_STARTING': '写入 p1',
     'WRITE_VERIFIED': '写入后收尾', 'READBACK_STARTING': '独立回读 p1',
     'MENU_PREPARING': '准备菜单材料', 'MENU_RUNNING': '准备相机菜单',
