@@ -1,15 +1,15 @@
 {
   "schema": "m4-agent-resources/1",
   "published": false,
-  "version": "1.03",
-  "build_id": "1.03-agent-20261111-r1",
+  "version": "1.04",
+  "build_id": "1.04-agent-20261223-r1",
   "source_commit": null,
   "platforms": {
     "windows-x64": {
       "url": null,
       "sha256": null,
       "bytes": null,
-      "root": "M4Agent_1.03",
+      "root": "M4Agent_1.04",
       "entry": "M4相机工具.exe",
       "status": "local_review_only"
     },

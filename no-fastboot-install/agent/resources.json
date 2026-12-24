@@ -1,19 +1,19 @@
 {
   "schema": "m4-agent-resources/1",
   "published": true,
-  "version": "1.03",
-  "build_id": "1.03-agent-20261111-r1",
-  "source_commit": "c7d200647b99c806a28f1f76182e8fbb9dfc8034",
+  "version": "1.04",
+  "build_id": "1.04-agent-20261223-r1",
+  "source_commit": "b68f5e839234b1bfb53d63eb5e622ea369b24330",
   "platforms": {
     "windows-x64": {
-      "url": "https://github.com/Erlla/sony-a7m4-custom-firmware/releases/download/A7M4-Agent-ToolKit-V1.03/M4Agent_1.03_Windows_x64.zip",
-      "sha256": "8656f327515273c374cce5ccef721e1520a027a1195a877a2f3c41c40e7e252a",
-      "bytes": 84610575,
-      "root": "M4Agent_1.03",
+      "url": "https://github.com/Erlla/sony-a7m4-custom-firmware/releases/download/M4%E7%9B%B8%E6%9C%BA%E5%B7%A5%E5%85%B7-v0.1.4/M4Agent_1.04_Windows_x64.zip",
+      "sha256": "0ba14b027176826b67eb708e70f65c0d896028408316dfde90a5ee2549b7bab6",
+      "bytes": 23484875,
+      "root": "M4Agent_1.04",
       "entry": "M4相机工具.exe",
       "status": "validated",
-      "local_file": "M4Agent_1.03_Windows_x64.zip",
-      "asset_id": 732377768
+      "local_file": "M4Agent_1.04_Windows_x64.zip",
+      "asset_id": 932549097
     },
     "macos-arm64": {
       "status": "not_validated"
@@ -27,14 +27,13 @@
     "clean_windows": "not_performed",
     "camera": "not_performed",
     "download": "published_asset_size_and_sha256_match_local_archive",
-    "source_tests": 211,
-    "package_checks": 16,
-    "download_helper_checks": 8,
-    "powershell_51_parsed_files": 21
+    "source_tests": 221,
+    "package_checks": 12,
+    "download_helper_checks": 8
   },
   "release_channel": "stable",
-  "release_url": "https://github.com/Erlla/sony-a7m4-custom-firmware/releases/tag/A7M4-Agent-ToolKit-V1.03",
-  "build_source_commit": "c7d200647b99c806a28f1f76182e8fbb9dfc8034",
+  "release_url": "https://github.com/Erlla/sony-a7m4-custom-firmware/releases/tag/M4%E7%9B%B8%E6%9C%BA%E5%B7%A5%E5%85%B7-v0.1.4",
+  "build_source_commit": "b68f5e839234b1bfb53d63eb5e622ea369b24330",
   "source_path": "no-fastboot-install/software"
 }
 

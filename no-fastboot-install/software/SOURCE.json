@@ -1,8 +1,8 @@
 {
   "schema": "m4-shared-source/1",
-  "version": "1.03",
-  "build_id": "1.03-agent-20261111-r1",
-  "based_on_public_commit": "0f4863c90f5fe1dad570140471a8832ec905019d",
+  "version": "1.04",
+  "build_id": "1.04-agent-20261223-r1",
+  "based_on_public_commit": "b68f5e839234b1bfb53d63eb5e622ea369b24330",
   "source_path": "no-fastboot-install/software",
-  "purpose": "Unified desktop and Agent core; single-process PnP wait, menu-only continuation and actionable descriptor diagnostics"
+  "purpose": "Unified desktop and Agent 1.04 core; precompiled 18 KB persistent RPC worker, single-session dat4 + p1 patch without 600s menu window, and native SetupAPI driver engine"
 }

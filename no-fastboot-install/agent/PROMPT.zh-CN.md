@@ -4,7 +4,7 @@
 
 建议用户使用 DeepSeek V4.1 Flash 或推理、代码与工具调用能力相当及以上的大模型。Agent 需要具备联网、本机文件访问和命令执行能力。
 
-当前 Windows x64 源码版本为 **M4 Agent 1.04**（构建标识 `1.04-agent-20261223-r1`；已取消旧版 600 秒 RAM 菜单倒计时，改为单会话 `dat4 -> 6.00` + `p1` 四点免签放行）。若 [资源清单](resources.json) 尚未切换为 1.04 附件，请以清单实际标注的 `build_id` 对应操作。对应实现见[统一源码](../software/README.md)，macOS 进度见[平台说明](MACOS.md)。
+当前 Windows x64 正式发布版本为 **M4 Agent 1.04**（构建标识 `1.04-agent-20261223-r1`，发布于 [`M4相机工具-v0.1.4`](https://github.com/Erlla/sony-a7m4-custom-firmware/releases/tag/M4%E7%9B%B8%E6%9C%BA%E5%B7%A5%E5%85%B7-v0.1.4)，压缩包约 `22.4 MiB` / 解压约 `60.3 MiB`，内置 18 KB 预编译常驻工作器、零运行时 Zig、原生 SetupAPI 驱动引擎，已取消旧版 600 秒 RAM 菜单倒计时，改为单会话 `dat4 -> 6.00` + `p1` 四点免签放行）。下载地址、大小与 SHA-256 以[资源清单](resources.json)为准。对应实现见[统一源码](../software/README.md)，macOS 进度见[平台说明](MACOS.md)。
 
 ## 给 AI Agent 的执行说明
 
@@ -48,10 +48,11 @@
 | 文件 | 来源 | 用户需要放置的位置 |
 |---|---|---|
 | 固件 `BODYDATA.DAT` | 从项目 Releases 下载（或用户自备） | 卡槽 1 存储卡根目录 |
-| LUT 滤镜 JSON | 用户自行从上述两个 LUT 网站下载 | 存储卡 `PRIVATE/M4ROOT/GENERAL/LUT/` |
-| 音频 WAV | 用户自行从上述音频网站下载 | 存储卡 `PRIVATE/M4ROOT/GENERAL/SOUNDS/` |
+| 创意外观 LUT JSON | 用户自行从上述两个 LUT 网站下载 | 存储卡根目录 `CLOOK/` 或 `PRIVATE/M4ROOT/GENERAL/LUT/`（新版双路径均支持） |
+| 3D-LUT `.cube`（Log 拍摄） | 用户自备或下载标准 17³/33³ `.cube` | 存储卡根目录 `LUT/` 或原厂 `PRIVATE/SONY/PRO/LUT/` |
+| 音频 WAV | 用户自行从上述音频网站下载 | 存储卡根目录 `SOUND/` 或 `PRIVATE/M4ROOT/GENERAL/SOUNDS/`（新版双路径均支持） |
 
-提示用户直接把对应 JSON 或 WAV 放入目标目录，不要嵌套子文件夹（LUT 目录最多 256 项、单文件 ≤ 128 KiB、文件名与 `name` 均 ≤ 63 UTF-8 字节）。目录名以本次固件的功能文档为准。
+提示用户直接把对应 JSON / `.cube` / WAV 放入目标目录，不要嵌套子文件夹（创意外观 LUT 目录最多 256 项、单文件 ≤ 128 KiB、文件名与 `name` 均 ≤ 63 UTF-8 字节）。目录名以本次固件的功能文档为准。
 
 请用户把固件放好、装回卡槽 1，并保持原厂电池电量充足和供电稳定。连接电脑前，明确给出以下操作提示。
 
@@ -75,37 +76,35 @@ Windows 管理员和证书授权由用户在系统窗口确认。明确区分重
 
 | 命令 | 用途 |
 |---|---|
-| `doctor` | 环境与任务检查，安装路径可生成补丁确认 |
-| `start <job> <pending.id>` | 执行已获用户确认的补丁任务 |
+| `doctor` | 只读检查环境与任务；空闲且检测到单台相机时生成补丁确认待办 |
+| `start <job> <pending.id>` | 执行已获用户确认的单会话补丁任务（`dat4 -> 6.00` + `p1` 四点免签 + 独立回读 + 尝试恢复 USB） |
 | `status [job]` | 查询原任务 |
-| `status <job> --watch` | 持续读取原任务进度，适用于返回 monitor_arguments 的构建 |
-| `resume <job>` | 为支持的已停止菜单任务生成继续确认 |
-| `resume <job> <pending.id> <answer>` | 提交当前待办的用户回复并继续 |
-| `recover-usb [job pending.id]` | 独立恢复普通 USB |
+| `status <job> --watch` | 持续输出最多 45 秒 JSONL 进度，适用于返回 `monitor_arguments` 的构建 |
+| `resume <job> <pending.id> <answer>` | 提交当前待办的用户回复（如 `windows-restarted`、`usb-replugged`）并继续恢复 |
+| `recover-usb [job pending.id]` | 独立恢复普通 USB 驱动 |
 
 使用当前 JSON 的 `commands[].arguments` 和任务编号。命令宿主要等待查询进程并捕获 stdout，PowerShell 可用 `Start-Process -Wait` 配合输出重定向。入口行为与现场矛盾时，进入第 8 节排障。
 
-保存原 job 和工具目录。优先使用返回的 monitor_arguments，支持的构建每 3 秒输出 JSONL、单次最长 45 秒。读取到用户待办立即提示，监控结束后继续查询原任务。没有监控参数时约每 15 秒查询，长操作约每 30 秒更新一次简短进度。
+保存原 job 和工具目录。优先使用返回的 `monitor_arguments`，每 3 秒输出 JSONL、单次最长 45 秒。读取到用户待办立即提示，监控结束后继续查询原任务。没有监控参数时约每 15 秒查询，长操作约每 30 秒更新一次简短进度。
 
-用户回复对应当前 pending.id。实际授权、拔插、重启和相机操作等待真实回复。超时或换对话后，先核对原派发的进程、结果和待办，再决定查询、续接或重新尝试。Agent 与桌面端通过共用任务锁协调设备访问。
+用户回复对应当前 `pending.id`。实际授权、拔插、重启和相机操作等待真实回复。超时或换对话后，先核对原派发的进程、结果和待办，再决定查询、恢复或重新尝试。Agent 与桌面端通过共用任务锁协调设备访问。
 
-### p1 已完成、菜单连接停止时如何继续（1.03）
+### 历史 1.00–1.03 旧任务处理（1.04 已移除 600 秒菜单阶段）
 
-适用于独立 Agent 1.00 r1、1.01 r1 和当前 1.03 中，p1 已完整验证、菜单会话尚未开始的 `MENU_CONNECTION_STOPPED` 任务。
+1.04 已取消旧版 600 秒 RAM 菜单窗口及二次菜单续接流程。若原目录仍残留旧版独立 Agent `1.00` / `1.01` / `1.03` 未结束任务：
 
-1. 保留原目录和 state，查询 `--agent status <job>`，核对实际阶段及原派发结果。
-2. 旧构建的任务已停止时，按资源清单升级原目录中的程序文件，保留原任务路径和记录。
-3. 执行 `--agent resume <原job>`，取得当前待办。收到用户对连接与供电的回复后，提交 continue-menu 或用户选择的 restore-usb。
-4. 工具保留 patch_run，创建新的 menu attempt，重新预读当前 p1 后续接菜单。菜单就绪时按第 6 节交接。
+1. 保留原目录和 `state`，先查询 `--agent status <job>`，核对实际阶段、是否已完成写入及原派发结果。
+2. 1.04 读取历史构建（`1.00` / `1.01` / `1.03`）的未结束任务时，仅放行 `recover-usb` 恢复普通 USB；若需开始新的写入，请在恢复正常连接并核对原记录后创建新的 1.04 任务。
+3. 历史旧版 `1.03` 任务的 `MENU_CONNECTION_STOPPED` 菜单续接仅在原 `1.03` 运行包内有效，1.04 不再派发 600 秒 RAM 菜单窗口。
 
-其他阶段按第 8 节判断继续位置。normal_usb_restored 表示工具记录的恢复确认，实际连接状态结合当前 Windows 枚举结果判断。
+其他阶段按第 8 节判断继续位置。`normal_usb_restored` 表示工具记录的恢复确认，实际连接状态结合当前 Windows 枚举结果判断。
 
 ### 6. 交接相机安装（1.04 无倒计时限制）
 
 分别跟踪 `p1_operation_complete`、`ready_for_camera_install`、`dat4_version`、`installation_outcome` 和 `normal_usb_restored`。
 
 - **1.04 构建**：程序确认 `ready_for_camera_install = true`（`dat4` 已设为 `6.00` 且 `p1` 独立回读验证通过）后，提示用户拔下 USB、**关闭相机并重新开机一次**（使机身显示版本刷新为 `6.00`，无 10 分钟倒计时限制），再进入「设置 → 设置选项 → 版本 → 软件更新」先查看确认页。
-- **历史 1.03 构建**：若仍使用 `1.03` 附件，则按原 10 分钟菜单窗口倒计时提示用户保持相机开机直接进入「版本／软件更新」。
+- **历史 1.03 构建**：仅当复用旧版 `1.03` 运行包时，按原 10 分钟菜单窗口倒计时提示用户保持相机开机直接进入「版本／软件更新」。
 
 等待用户报告当前版本和目标版本，核对是否符合本次安装目的，再提示用户在相机上执行更新。安装期间保持供电，等待相机完成并自动重启。
 
@@ -116,18 +115,26 @@ Windows 管理员和证书授权由用户在系统窗口确认。明确区分重
 用户确认安装成功后，按实际固件 Release 和对应版本文档提供功能引导。用户已要求结束时，以其选择结束本轮。
 
 再次列出已下载固件的绝对路径，并提醒 LUT 与音频需由用户自行下载及对应的存储卡目录：
-- LUT 下载：`https://hearts-ace.github.io/sony-a7r5-custom-firmware/#m4` 与 `https://erlla.github.io/sony-a7m4-custom-firmware/` → 放 `PRIVATE/M4ROOT/GENERAL/LUT/`
-- 音频下载：`https://erlla.github.io/sony-a7m4-custom-firmware/sounds.html` → 放 `PRIVATE/M4ROOT/GENERAL/SOUNDS/`
+- 创意外观 LUT 下载：`https://hearts-ace.github.io/sony-a7r5-custom-firmware/#m4` 与 `https://erlla.github.io/sony-a7m4-custom-firmware/` → 放 `CLOOK/` 或 `PRIVATE/M4ROOT/GENERAL/LUT/`
+- 3D-LUT `.cube`（Log 拍摄）→ 放 `LUT/` 或 `PRIVATE/SONY/PRO/LUT/`
+- 音频下载：`https://erlla.github.io/sony-a7m4-custom-firmware/sounds.html` → 放 `SOUND/` 或 `PRIVATE/M4ROOT/GENERAL/SOUNDS/`
 
 按本次固件实际包含的功能逐项讲解（未包含的条目注明跳过）：
 
 | 功能 | 菜单入口与使用指导 |
 |---|---|
-| [自定义创意外观（原自定义 LUTS）](../../methods/08-custom-lut/README.md) | `曝光/颜色 → 颜色/色调 → 自定义创意外观`（旧版显示“自定义 LUTS”，新版已全 34 语种更名，并支持绑定自定义键及加入 Fn 菜单）。从 SD 卡导入 JSON，支持 16 槽位、触摸编号栏预览、8 项微调与强度调节；开机初次使用约需 1 秒载入。 |
-| [自定义快门声与对焦声](../../methods/06-custom-sounds/README.md) | `拍摄 → 快门/静音 → 自定义快门声／自定义对焦声音`（新版支持绑定自定义键及加入 Fn 菜单「快门/静音」组）。导入 WAV、分别调节音量；说明静音模式、原厂音频信号及合焦模式对播放的影响。 |
-| [OpenGate（3:2 片门全开视频）](../../methods/11-open-gate/README.md) | 视频模式下 `拍摄 → 影像质量 → 文件格式`，底部可选 `XAVC S 4K 3:2 24/25P`（3840×2560）、`XAVC S 5.7K 3:2 24/25P`（5760×3840，机内拦截回放请电脑观看）以及 `XAVC HS / S 3.5K OG`（3456×2304，24–60P，支持机内回放）。提示须先关闭代理录制；支持存入视频转盘 `MR1 / MR2 / MR3` 独立调用；S&Q/延时模式下自动置灰。 |
-| [无裁切全画幅 4K 60P / 50P](../../methods/12-uncropped-4k60-ff/README.md) | 视频模式下 `拍摄 → 影像质量 → 文件格式`，顶部可选 `XAVC S 4K 60/50P FF`（H.264）与 `XAVC HS 4K 60/50P FF`（H.265）。支持全画幅视野、Active EIS 对齐、720p/1080p 真代理录制与独立 `MR1 / MR2 / MR3` 存储；S&Q/延时模式下自动置灰。 |
-| [3.5K 超采全画幅 1080P](../../methods/15-oversampled-35k-1080p/README.md) | 视频模式下 `拍摄 → 影像质量 → 文件格式`，底部可选 `XAVC S 3.5K HD`（H.264）与 `XAVC HS 3.5K HD`（H.265 10-bit 4:2:2）。支持 24–60P（自动隐藏 100/120P）、代理录制、机内回放（带专属 `XAVC HS HD` 角标）与 `MR1 / MR2 / MR3` 独立存储。 |
+| [机内 RAW 视频录制（CinemaDNG & `.SRAW v3`）](../../methods/23-internal-raw-video-cinemadng-sraw/README.md) | 视频模式下 `拍摄 → 影像质量/记录` 新增原生 4 行菜单（开关 / 分辨率 / 帧率 / 压缩比）：支持 **12-bit 无压缩 CinemaDNG**（`2.3K 16:9` / `3.5K OG 3:2`，直导 DaVinci Resolve）与 **Sony 硬件 RDC6 `.SRAW v3`**（`2.3K–7K 3:2 OG` 全 6 档分辨率，附多核 PC 转码器 `sraw_to_cdng.py`）。录制统一输出到当前媒体根目录 `SONY_RAW/CDNGxxxx/`，同步生成 16-bit BWF `.WAV` 与 2000 Hz Gyroflow `.gcsv`。 |
+| [OpenGate（3:2 片门全开视频）](../../methods/11-open-gate/README.md) | 视频模式下 `拍摄 → 影像质量/记录 → 文件格式`，可选 `XAVC S 4K OG`（3840×2560 24/25P）、`XAVC S 5.7K OG`（5760×3840 24/25P，机内拦截回放请电脑观看）以及 `XAVC HS / S 3.5K OG`（3456×2304，24–60P，支持机内回放）。提示须先关闭代理录制；支持存入 `MR1–3` / 卡槽 `M1–4` 独立调用；S&Q/延时模式下自动置灰。 |
+| [无裁切全画幅 4K 60P / 50P](../../methods/12-uncropped-4k60-ff/README.md) | 视频模式下 `拍摄 → 影像质量/记录 → 文件格式`，顶部可选 `XAVC S 4K FF`（H.264）与 `XAVC HS 4K FF`（H.265）。支持全画幅视野、Log 拍摄 S-Log3 录制与 `显示 LUT` 监看分离、Active EIS 对齐、720p/1080p 真代理录制与独立 `MR1–3` 存储；S&Q/延时模式下自动置灰。 |
+| [5.8K 超采 PAL 50P 视频](../../methods/17-oversampled-58k-pal50p/README.md) | PAL 50P 模式下在 `文件格式` 中可选 `XAVC HS 5.8K->4K` 与 `XAVC S-I 5.8K->HD`（All-Intra），支持代理与原生回放。 |
+| [3.5K 超采全画幅 1080P](../../methods/15-oversampled-35k-1080p/README.md) | 视频模式下 `拍摄 → 影像质量/记录 → 文件格式`，可选 `XAVC S 3.5K->HD`（H.264）与 `XAVC HS 3.5K->HD`（H.265 10-bit 4:2:2）。支持 24–60P（自动隐藏 100/120P）、代理录制、机内回放（带专属 `XAVC HS HD` 角标）与 `MR1–3` 独立存储。 |
+| [USB-C 外置固态硬盘录制](../../methods/19-usb-ssd-recording/README.md) | 菜单支持启用 USB-C 10 Gbps 主机模式直连外置 SSD（UASP 32 流 + AIO/UPIN 异步写入），透明接管插槽 1 或插槽 2，带实时型号/速率内联显示；提示录制结束后等待指示灯灭再安全拔盘，并说明连接电脑传图前关闭主机模式或使用单口 MSC 模式。 |
+| [自定义创意外观（原自定义 LUTS）](../../methods/08-custom-lut/README.md) | `曝光/颜色 → 颜色/色调 → 自定义创意外观`（支持绑定自定义键及加入 Fn 菜单）。从 `CLOOK/` 或 `PRIVATE/M4ROOT/GENERAL/LUT/` 导入 JSON，支持 16 槽位、触摸编号栏预览、8 项微调与强度调节；开启 PP/Log 时自动置灰。 |
+| [原生 17³ 3D-LUT](../../methods/16-native-3d-lut/README.md) / [相册视频回放实时 3D-LUT](../../methods/21-album-playback-3d-lut/README.md) | 支持从 `LUT/` 或原厂目录导入 `.cube`（16 槽持久化），用于 Log 拍摄监看分离与 `PPLUT1–4` 烘焙直出；相册回放 S-Log3 影片时自动实时套用嵌入/侧车/当前 3D-LUT（支持热切换，静态照片与非 Log 视频旁路）。 |
+| [机内 LCD 屏幕校色](../../methods/18-display-color-calibration/README.md) | 在设置菜单打开屏幕校色工作台，支持 SD 配置文件加载与 60 fps 实拍对比调色（RGB 增益 / 3×3 矩阵 / Gamma，仅校准 LCD 保持 EVF 原厂色，零 NV 写入）。 |
+| [实时曝光波形图 V2 与直方图水平线](../../methods/20-exposure-waveform-v2/README.md) | `设置 → 显示选项` 新增「波形图显示」与「直方图水平线」开关，实时显示基于 1200+ 分区 OPD 测光的曝光波形图（适配全纵横比、OpenGate 3:2 与竖拍），并支持在直方图/波形图页叠加原厂双轴水平仪。 |
+| [高速连拍（全画幅 20 fps / APS-C 30 fps）](../../methods/22-high-speed-burst-20-30fps/README.md) | `拍摄 → 拍摄模式` 新增「高速连拍」开关，开启后在电子快门 `Hi+` 下解锁全画幅 20 fps / APS-C 30 fps（支持压缩 RAW、无损压缩 S/M/L 与纯 JPEG，零 NVRAM 写入，关闭即 100% 还原）。 |
+| [自定义快门声与对焦声](../../methods/06-custom-sounds/README.md) | `拍摄 → 快门/静音 → 自定义快门声／自定义对焦声音`（支持绑定自定义键及加入 Fn 菜单）。从 `SOUND/` 或 `PRIVATE/M4ROOT/GENERAL/SOUNDS/` 导入 WAV，支持独立音量与连拍硬件曝光时间戳同步无吞音重触发。 |
 | [去除常用提示弹窗](../../methods/13-suppress-ntsc-pal-popup/README.md) | 本包包含时自动生效：跨区切换 NTSC/PAL 后开机不再弹出“运行于 NTSC / PAL”确认框，选择 `XAVC HS 4:2:2 10bit` 时不再弹出播放环境提示框。 |
 | [解除视频 SD 卡速限制](../../methods/14-bypass-media-speed-check/README.md) | 本包包含时自动生效：解除全格式与 S&Q 下的软件层卡速等级拦截（保留无卡、写保护、卡满、未格式化检测）；仍提醒低速卡持续写入不足时可能中途停录。 |
 | [自定义纵横比](../../methods/07-custom-aspect-ratios/README.md) | 本包包含时，从“纵横比”或 Fn 选择 17:6、65:24、5:4、7:6、21:9、2.35:1。说明 JPEG／HEIF 裁切与 RAW 保留原始幅面。 |
@@ -178,7 +185,7 @@ Agent 可以读取日志和对应源码、调用本机诊断工具、设计定�
 
 补丁字节、机身与库的匹配、完整备份和写后回读采用项目已有实现。校验失败沿输入和生成链定位，经过源码修复与构建生成自洽的运行包。
 
-当前 1.03 r1 的正式命令见第 5 节。后台启动失败的通用归档／重新派发接口存在实现缺口，处理该情况需要先完成主机端修复。本说明授权自主诊断和修复，实际命令能力以所用构建为准。
+当前 1.04（`1.04-agent-20261223-r1`）的正式命令见第 5 节，驱动层已改为原生 SetupAPI 引擎（不再依赖 `ProgramData` 计划任务 Broker）。若仍遇到后台启动失败（`LAUNCH_FAILED`），需按上述源码追踪步骤核对并收尾后再创建新尝试。本说明授权自主诊断和修复，实际命令能力以所用构建为准。
 
 #### 持续推进到可确认的结果
 

@@ -1,8 +1,8 @@
 {
   "schema": "m4-agent-known-issues/1",
-  "updated": "2026-11-11",
-  "independent_agent_version": "1.03",
-  "independent_build": "1.03-agent-20261111-r1",
+  "updated": "2026-12-24",
+  "independent_agent_version": "1.04",
+  "independent_build": "1.04-agent-20261223-r1",
   "independent_build_publication": "stable",
   "matching": "symptom_then_stage_build_and_current_evidence",
   "entries": [
