@@ -159,8 +159,8 @@
     },
     {
       "path": "training/source/native_codec.py",
-      "bytes": 8873,
-      "sha256": "06d6c19939d039387d7dceea258fe5529b17f586d4b12c7494ae55c554a36dac"
+      "bytes": 9326,
+      "sha256": "e867e5bd527897f2dc2fcca997aaa5238b41bdb1162cdd67e3fd06d83bf99298"
     },
     {
       "path": "training/source/native_family.py",
@@ -386,6 +386,11 @@
       "path": "training/tests/test_chart_target.py",
       "bytes": 4249,
       "sha256": "8cdbeb8b268e8646f2b8ebe6a91bd38965494da62b7dbff1e74c565ababe24b7"
+    },
+    {
+      "path": "training/tests/test_gamma_endpoints.py",
+      "bytes": 4823,
+      "sha256": "a6f31a0f53eed1bae6dc19dc1fbf3c6dbff7a7f2a48e574b44d0496e5983b4bf"
     }
   ],
   "proprietary_Sony_runtime_included": false,
