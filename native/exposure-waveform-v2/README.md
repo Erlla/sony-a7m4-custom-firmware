@@ -1,6 +1,6 @@
 # Real-Time Exposure Waveform V2 & Histogram Level Overlay Source
 
-Self-contained authored C / ARM Thumb-2 / ARM64 assembly sources and exact A7M4 layout manifest for **Method 20: Real-Time Exposure Waveform V2 & Histogram Level Overlay**, ported and adapted from [`Hearts-Ace/sony-a7r5-custom-firmware`](https://github.com/Hearts-Ace/sony-a7r5-custom-firmware) for Sony ILCE-7M4 (A7 IV) unified main (`6.39`, LensWB omitted).
+Self-contained authored C / ARM Thumb-2 / ARM64 assembly sources and exact A7M4 layout manifest for **Method 20: Real-Time Exposure Waveform V2 & Histogram Level Overlay**, ported and adapted from [`Hearts-Ace/sony-a7r5-custom-firmware`](https://github.com/Hearts-Ace/sony-a7r5-custom-firmware) for Sony ILCE-7M4 (A7 IV) (LensWB omitted).
 
 See:
 - [Method 20: Real-Time Exposure Waveform V2 & Histogram Level Overlay](../../methods/20-exposure-waveform-v2/README.md) ([English](../../methods/20-exposure-waveform-v2/README.en.md))

@@ -109,3 +109,11 @@ DWC3 f10c0000.usb 主从角色切换 & xHCI 枚举
 - **限制**：
   - 当前按单一外置 SCSI 块设备 `/dev/sda` 实现，不支持通过 USB Hub 同时挂载多块硬盘；
   - 仅适用于已核对的 ILCE-7M4 `6.02` 衍生统一主线布局与对应基线 `libInfraMediaCommon.so` / `libInfraMediaDetect.so` / `appFw.so`。
+
+---
+
+## UASP 32 流加速、零拷贝 AIO 与热拔盘保护
+
+- **UASP 32 流内核模块（`uas.ko`）与自动调优（已实机验收）**：配套 [`build_uas_kmod.py`](../../native/usb-ssd-recording/build_uas_kmod.py) 构建精准匹配 A7M4 `4.9.337-scel` 内核 54/54 符号 ABI 的 `/usr/kmod/uas.ko`，连接支持 UASP 的硬盘盒时自动启用 32 流并发队列（不支持时回退 BOT `4096 KiB` 优化），同步配置 `max_sectors_kb = 1024`、`nr_requests = 128` 与 `rq_affinity = 1`，并在初次降速 `480 Mbps` 时执行 1 次链路重训练。
+- **零拷贝 Linux AIO 与 `UPIN 0x80200` 异步写环**：`media_common_hook.c` 采用 1 MiB UASP 对齐零拷贝 Linux AIO（0 `mmap` / 0 `memcpy`，16 MiB 单次上限，`pg_mode == 0` 真实 `fsync`），并暴露固定偏移 **`UPIN 0x80200`** 跨文件异步写环（滑窗并发维持 `QD = 24..28`），与 Route B exFAT 直写共同支撑[方法 23：机内 RAW 视频录制](../23-internal-raw-video-cinemadng-sraw/README.md)（其中 UASP / 零拷贝 AIO / `UPIN` 核心链路已实机验收，最新 `QD = 24..28` 平滑子波补充已通过离线 Unicorn 回归、待实机复测）。
+- **三层热拔盘快退保护（已实机验收）**：`usb_ssd_daemon.c`、`media_detect_hook.c` 与 `media_common_hook.c` 协同在意外断盘时立即向在途 I/O 返回 `-ENODEV` 并安全收尾，防止录制卡死或阻塞关机。

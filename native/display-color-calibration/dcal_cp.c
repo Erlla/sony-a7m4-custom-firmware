@@ -74,7 +74,7 @@ typedef struct {
     u32 hook_hits_mtx2;
     u32 hook_hits_gamma;
     u32 live_apply_count;
-    dcal_cp_slot_t slot[2]; /* [0]=LCD (L=0), [1]=EVF (L=2) */
+    dcal_cp_slot_t slot[1]; /* [0]=LCD (L=0); EVF (L=2) stays 100% factory passthrough */
 } dcal_cp_state_t;
 
 /* Reserve 0x015667E0..0x015667FF (32 B) for hs58k_pipeline_hooks.S K60_COPY1_SAVE_VA. */
@@ -151,7 +151,6 @@ static void dcal_ensure_init(void) {
     dcal_cp_state_t *st = dcal_state();
     if (st->magic != DCAL_CP_MAGIC) {
         dcal_init_slot_identity(&st->slot[0]);
-        dcal_init_slot_identity(&st->slot[1]);
         st->magic = DCAL_CP_MAGIC;
     }
 }
@@ -223,14 +222,13 @@ static void dcal_emit_gamma(dcal_cp_slot_t *s, const u16 *stock_gam, u32 phys_ch
 }
 
 void dcal_hook_rgb_gain(u32 r, u32 g, u32 b, u32 phys_ch, u32 disp) {
-    s32 si = disp_to_slot(disp);
-    if (si < 0 || phys_ch != 1u) {
+    if (disp_to_slot(disp) < 0 || phys_ch != 1u) {
         ((vph_rgb_gain_fn)VPH_WR_RGB_GAIN_FN)(r, g, b, phys_ch);
         return;
     }
     dcal_ensure_init();
     dcal_cp_state_t *st = dcal_state();
-    dcal_cp_slot_t *s = &st->slot[si];
+    dcal_cp_slot_t *s = &st->slot[0];
     st->hook_hits_gain++;
     s->stock_gain[0] = (u8)r;
     s->stock_gain[1] = (u8)g;
@@ -240,14 +238,13 @@ void dcal_hook_rgb_gain(u32 r, u32 g, u32 b, u32 phys_ch, u32 disp) {
 }
 
 void dcal_hook_mtx2(const u16 *mtx9, u32 phys_ch, u32 disp) {
-    s32 si = disp_to_slot(disp);
-    if (si < 0 || phys_ch != 1u || !mtx9) {
+    if (disp_to_slot(disp) < 0 || phys_ch != 1u || !mtx9) {
         ((vph_mtx2_fn)VPH_WR_MTX2_FN)(mtx9, phys_ch);
         return;
     }
     dcal_ensure_init();
     dcal_cp_state_t *st = dcal_state();
-    dcal_cp_slot_t *s = &st->slot[si];
+    dcal_cp_slot_t *s = &st->slot[0];
     st->hook_hits_mtx2++;
     for (u32 i = 0u; i < 9u; i++)
         s->stock_mtx2[i] = mtx9[i];
@@ -256,14 +253,13 @@ void dcal_hook_mtx2(const u16 *mtx9, u32 phys_ch, u32 disp) {
 }
 
 void dcal_hook_gamma(const u16 *gam49x3, u32 phys_ch, u32 disp) {
-    s32 si = disp_to_slot(disp);
-    if (si < 0 || phys_ch != 1u || !gam49x3) {
+    if (disp_to_slot(disp) < 0 || phys_ch != 1u || !gam49x3) {
         ((vph_gamma_fn)VPH_WR_GAMMA_FN)(gam49x3, phys_ch);
         return;
     }
     dcal_ensure_init();
     dcal_cp_state_t *st = dcal_state();
-    dcal_cp_slot_t *s = &st->slot[si];
+    dcal_cp_slot_t *s = &st->slot[0];
     st->hook_hits_gamma++;
     for (u32 i = 0u; i < 3u * 49u; i++)
         s->stock_gamma[0][i] = gam49x3[i];
@@ -271,26 +267,18 @@ void dcal_hook_gamma(const u16 *gam49x3, u32 phys_ch, u32 disp) {
     dcal_emit_gamma(s, gam49x3, phys_ch);
 }
 
-/* Populate stock cache fallback from CP VPH workspace if boot occurred before first hook hit. */
-static void dcal_seed_stock_from_workspace(dcal_cp_slot_t *s, u32 disp) {
-    u32 base = VPH_WS_BASE + disp * VPH_WS_STRIDE;
+/* Populate LCD (L=0) stock cache fallback from CP VPH workspace if boot occurred before first hook hit. */
+static void dcal_seed_stock_from_workspace(dcal_cp_slot_t *s) {
+    u32 base = VPH_WS_BASE;
     if (!s->stock_gain_valid) {
-        if (disp == 0u) {
-            /* Stage 0 verified: L0 NV GAIN at +0x1F5A is [B, R]; G is 128 */
-            u8 b = *(const volatile u8 *)(base + VPH_WS_GAIN_OFF + 0u);
-            u8 r = *(const volatile u8 *)(base + VPH_WS_GAIN_OFF + 1u);
-            if (b == 0u) b = 128u;
-            if (r == 0u) r = 128u;
-            s->stock_gain[0] = r;
-            s->stock_gain[1] = 128u;
-            s->stock_gain[2] = b;
-        } else {
-            /* EVF active header gain @ +0x5368+0x46..0x48 (usually 128,128,128) */
-            const volatile u8 *hdr = (const volatile u8 *)(base + VPH_WS_ACT_HDR_OFF + 0x46u);
-            s->stock_gain[0] = hdr[2] ? hdr[2] : 128u;
-            s->stock_gain[1] = hdr[1] ? hdr[1] : 128u;
-            s->stock_gain[2] = hdr[0] ? hdr[0] : 128u;
-        }
+        /* Stage 0 verified: L0 NV GAIN at +0x1F5A is [B, R]; G is 128 */
+        u8 b = *(const volatile u8 *)(base + VPH_WS_GAIN_OFF + 0u);
+        u8 r = *(const volatile u8 *)(base + VPH_WS_GAIN_OFF + 1u);
+        if (b == 0u) b = 128u;
+        if (r == 0u) r = 128u;
+        s->stock_gain[0] = r;
+        s->stock_gain[1] = 128u;
+        s->stock_gain[2] = b;
         s->stock_gain_valid = 1u;
     }
     if (!s->stock_mtx2_valid) {
@@ -324,7 +312,7 @@ static void dcal_apply_live(u32 req_disp) {
     if (req_disp != 3u && req_disp != 0u)
         return;
     dcal_cp_slot_t *s = &st->slot[0];
-    dcal_seed_stock_from_workspace(s, 0u);
+    dcal_seed_stock_from_workspace(s);
     dcal_emit_gain(s, s->stock_gain[0], s->stock_gain[1], s->stock_gain[2], 1u);
     dcal_emit_mtx2(s, s->stock_mtx2, 1u);
     dcal_emit_gamma(s, &s->stock_gamma[0][0], 1u);
@@ -451,9 +439,8 @@ u32 dcal_handle_cmd4000(const u8 *req) {
             dcal_apply_live(0u);
             val = DCAL_STATUS_OK;
         } else {
-            s32 si = disp_to_slot(disp);
-            if (si >= 0) {
-                st->slot[si].flags = f;
+            if (disp_to_slot(disp) >= 0) {
+                st->slot[0].flags = f;
                 val = DCAL_STATUS_OK;
             } else {
                 val = DCAL_STATUS_DENY;
@@ -466,7 +453,7 @@ u32 dcal_handle_cmd4000(const u8 *req) {
         u32 ch = (arg >> 16) & 0xFFu;
         u32 g = arg & 0xFFFFu;
         if (si >= 0 && ch < 3u && g <= 512u) {
-            st->slot[si].gain_q8[ch] = (u16)g;
+            st->slot[0].gain_q8[ch] = (u16)g;
             val = DCAL_STATUS_OK;
         } else if (si < 0) {
             val = DCAL_STATUS_DENY;
@@ -480,7 +467,7 @@ u32 dcal_handle_cmd4000(const u8 *req) {
             s16 v = (s16)(arg & 0xFFFFu);
             if (v > 1023) v = 1023;
             if (v < -1024) v = -1024;
-            st->slot[si].mtx2[idx] = v;
+            st->slot[0].mtx2[idx] = v;
             val = DCAL_STATUS_OK;
         } else if (si < 0) {
             val = DCAL_STATUS_DENY;
@@ -515,7 +502,6 @@ u32 dcal_handle_cmd4000(const u8 *req) {
         if (arg == 0u) {
             u32 act = active_p1_disp();
             val = ((act & 0xFu) << 28) |
-                  ((st->slot[1].flags & 0xFFu) << 16) |
                   ((st->slot[0].flags & 0xFFu) << 8) |
                   ((st->hook_hits_gain + st->hook_hits_mtx2 + st->hook_hits_gamma) & 0xFFu);
         } else if (arg == 1u) {

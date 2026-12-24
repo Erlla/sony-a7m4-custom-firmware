@@ -223,7 +223,7 @@ static void sb_put_u64(strbuf_t *sb, uint64_t v)
  * 1. Shared State IPC with usb_ssd_daemon (/tmp_wbshd/usb_ssd_state.bin)
  * ============================================================================ */
 
-volatile usb_ssd_state_t *usb_ap_get_state(void)
+static volatile usb_ssd_state_t *usb_ap_get_state(void)
 {
     volatile usb_ssd_state_t *cur = __atomic_load_n(&g_state, __ATOMIC_ACQUIRE);
     if (cur) {
@@ -261,20 +261,20 @@ volatile usb_ssd_state_t *usb_ap_get_state(void)
     return (volatile usb_ssd_state_t *)0;
 }
 
-int usb_ap_is_enabled(void)
+static int usb_ap_is_enabled(void)
 {
     volatile usb_ssd_state_t *st = usb_ap_get_state();
     return (st && st->enabled != 0u) ? 1 : 0;
 }
 
-int usb_ap_is_recording(void)
+static int usb_ap_is_recording(void)
 {
     if (g_rec_busy_local) return 1;
     volatile usb_ssd_state_t *st = usb_ap_get_state();
     return (st && st->recording_busy != 0u) ? 1 : 0;
 }
 
-int usb_ap_send_cmd(uint32_t op, uint32_t arg)
+static int usb_ap_send_cmd(uint32_t op, uint32_t arg)
 {
     volatile usb_ssd_state_t *st = usb_ap_get_state();
     if (!st) return -1;

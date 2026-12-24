@@ -111,6 +111,11 @@ The current mainline fix upgrades this to a **hardware-safe two-phase async in-l
 
 See [async burst shutter source and layout](../../native/custom-sounds/burst/async/README.md) (the legacy 2026-11-21 synchronous `--burst` recipe remains archived at [burst/README.md](../../native/custom-sounds/burst/README.md)).
 
+## Root-Folder Scanning & Hardware Exposure-Synced Burst Audio
+
+- **Dual-path scanning**: Alongside `PRIVATE/M4ROOT/GENERAL/SOUNDS/` (and CFexpress `M4ROOT/GENERAL/SOUNDS/`), `ap_media_dual_paths.c` scans a root **`SOUND/`** folder with case-insensitive deduplication (`SOUND/` takes precedence) on both SD and CFexpress Type A cards, with deferred post-CamReady cold-boot initialization for reliable startup.
+- **Hardware exposure-start cadence sync**: During steady-state electronic-shutter bursts, `cp_shutter_burst_handoff.c` drives 5 ms Sysnd in-lease rewinds directly from CP's hardware exposure timestamp `W(0x0143ac88)` while suppressing late duplicate AP packets, delivering rock-steady cadence even during [Method 22 (20/30 fps High-Speed Burst)](../22-high-speed-burst-20-30fps/README.en.md).
+
 ## Source and firmware integration
 
 The [implementation map](IMPLEMENTATION.md) identifies shutter policy, directory construction, menu resource IDs, persistence, AP/CP ownership and volume changes. The [native build guide](../../native/custom-sounds/README.md) covers all six modules, address-preserving post-link edits and generation of current-policy sources.

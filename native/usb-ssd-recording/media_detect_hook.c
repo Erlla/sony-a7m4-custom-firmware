@@ -49,7 +49,9 @@
 #define RM_OFF_EXTRA4   0x14u
 
 /* Non-blocking settle delay between OUT and IN on same slot (3 x 100 ms = 300 ms) */
-#define USB_DET_SETTLE_TICKS 3u
+#define USB_DET_SETTLE_TICKS        3u
+/* Max extra cyclic ticks waiting for active_open_count == 0 after pulsing OUT (50 x 100 ms = 5 s) */
+#define USB_DET_OPEN_WAIT_MAX_TICKS 50u
 
 typedef struct {
     uint32_t prev4;
@@ -72,8 +74,9 @@ static uint8_t   g_phys_captured;  /* bitmask of captured physical rm_data entri
 static uint8_t   g_applied_active; /* 0=pass-through, 1=g_applied_mask overlaid */
 static uint8_t   g_applied_rm;     /* primary rm_idx driven with want_online (1 or 2) */
 static uint8_t   g_applied_mask;   /* full MediaInfo rm_port_bitmask (Slot 1 = 0x5, Slot 2 = 0x2) */
-static uint8_t   g_applied_online; /* 0 or 1 */
-static uint8_t   g_settle_ticks;   /* remaining 100 ms cyclic ticks before next OUT->IN edge */
+static uint8_t   g_applied_online;  /* 0 or 1 */
+static uint8_t   g_settle_ticks;    /* remaining 100 ms cyclic ticks before next OUT->IN edge */
+static uint8_t   g_open_wait_ticks; /* elapsed 100 ms cyclic ticks waiting for active_open_count==0 */
 static uint32_t  g_applied_gen;
 static uint8_t   g_usb_seq[3];
 static rm_snap_t g_phys_rm[3];
@@ -317,8 +320,9 @@ static void usb_det_sync(void *self)
          * /dev/sda before remounting the physical card. */
         if (old_online && phys_mask_has_in(old_mask)) {
             write_usb_mask_overlay(self, old_mask, old_rm, 0u, 1);
-            g_applied_online = 0u;
-            g_settle_ticks   = USB_DET_SETTLE_TICKS;
+            g_applied_online  = 0u;
+            g_settle_ticks    = USB_DET_SETTLE_TICKS;
+            g_open_wait_ticks = 0u;
             orig_update(self);
             g_in_usb_sync = 0u;
             return;
@@ -339,12 +343,13 @@ static void usb_det_sync(void *self)
              * and settle 300 ms so Sony rejects & unmounts /dev/nvme0n1 BEFORE mounting /dev/sda. */
             if (live_mask_has_in(self, want_mask) && want_online) {
                 write_usb_mask_overlay(self, want_mask, want_rm, 0u, 1);
-                g_applied_active = 1u;
-                g_applied_rm     = want_rm;
-                g_applied_mask   = want_mask;
-                g_applied_online = 0u;
-                g_applied_gen    = 0u;
-                g_settle_ticks   = USB_DET_SETTLE_TICKS;
+                g_applied_active  = 1u;
+                g_applied_rm      = want_rm;
+                g_applied_mask    = want_mask;
+                g_applied_online  = 0u;
+                g_applied_gen     = 0u;
+                g_settle_ticks    = USB_DET_SETTLE_TICKS;
+                g_open_wait_ticks = 0u;
                 orig_update(self);
                 g_in_usb_sync = 0u;
                 return;
@@ -352,8 +357,9 @@ static void usb_det_sync(void *self)
         } else if (g_applied_online && want_online && want_gen != g_applied_gen) {
             /* Generation bumped while staying online (rapid swap): force OUT -> 300 ms settle -> IN */
             write_usb_mask_overlay(self, want_mask, want_rm, 0u, 1);
-            g_applied_online = 0u;
-            g_settle_ticks   = USB_DET_SETTLE_TICKS;
+            g_applied_online  = 0u;
+            g_settle_ticks    = USB_DET_SETTLE_TICKS;
+            g_open_wait_ticks = 0u;
             orig_update(self);
             g_in_usb_sync = 0u;
             return;
@@ -439,6 +445,20 @@ void usb_det_cyclic_hook(void *self)
             return;
         }
     }
+    /* v6.57 hot-unplug hardening: while a taken-over slot is pulsed OUT before restoring
+     * a parked physical card (e.g. CFexpress in Slot 1), wait until BOTH g_settle_ticks==0
+     * AND st->active_open_count==0 (capped at 50 ticks = 5 s) so physical card IN never
+     * collides with an in-progress /dev/sda unmount! */
+    if (g_applied_active && !g_applied_online) {
+        volatile const usb_ssd_state_t *st = usb_det_get_state();
+        if (st && __atomic_load_n(&st->active_open_count, __ATOMIC_ACQUIRE) > 0u) {
+            if (g_open_wait_ticks < USB_DET_OPEN_WAIT_MAX_TICKS) {
+                g_open_wait_ticks++;
+                return;
+            }
+        }
+    }
+    g_open_wait_ticks = 0u;
     usb_det_sync(self);
 }
 

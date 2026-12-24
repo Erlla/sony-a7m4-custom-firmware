@@ -379,14 +379,6 @@ void r322_consume(Q video,W index,const W *wire) {
     leave(l);if(pass){native_consume(video,index);l=enter();state.consuming--;leave(l);}
 }
 Q r322_state(void) { return (Q)(uintptr_t)&state; }
-W r322_trace(Q after,struct observation *out,W capacity,Q *last,W *lost) {
-    if(!out||!last||!lost)return 0;
-    W l=enter();Q end=state.sequence,first=end>256?end-255:1;W n=0;
-    *lost=after+1<first?(W)(first-after-1):0;
-    if(after>=first)first=after+1;
-    while(first<=end&&n<capacity)out[n++]=state.trace[(first++-1)%256];
-    *last=n?out[n-1].sequence:after;leave(l);return n;
-}
 void r324_joined(Q out,W index) {
     W l=enter();struct slot *s=slot(out,index);
     if(s){
@@ -394,13 +386,6 @@ void r324_joined(Q out,W index) {
         confirm(s);
     }
     leave(l);flush_ack();
-}
-W r325_confirmation(W channel,const W *expected,struct confirmation *out) {
-    if(channel>=4||!expected||!out)return 0;
-    W l=enter();struct confirmation *c=&state.confirmed[channel];
-    W ok=!state.restart_required&&!state.quarantined[channel]&&c->sequence&&same_request(c->request,expected);
-    if(ok)*out=*c;
-    leave(l);return ok;
 }
 W r325_pool_reset(Q out) {
     W l=enter();W ok=!state.restart_required&&!state.consuming&&!state.submitting;

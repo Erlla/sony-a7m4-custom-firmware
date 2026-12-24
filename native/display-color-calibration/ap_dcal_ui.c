@@ -7,15 +7,15 @@
  *         over the current Playback photo or Live View (ZERO physical buttons occupied).
  *       * "Reset to Stock" / "恢复出厂色彩" -> deletes /setting/dcal.bin & resets LCD to stock.
  *   - Transparent B1 Workbench Geometry (640x480 virtual OSD, >70% photo unobstructed; >90% during Drag-to-Peek):
- *       * Top Bar (y=0..56, black alpha=68, 4 slots):
- *           < 校色  |  开/关  |  预设 ▼  |  按住对比原色
+ *       * Top Bar (y=0..56, black alpha=68, 5 slots):
+ *           < 校色  |  ■ 开/关  |  预设 ▼  |  ■ 配置文件  |  按住对比原色
  *       * Drop-down Preset Drawer (y=56..108, black alpha=119):
  *           6 presets (自定义 / D65标准 / 苹果风 / 冷白 / 高对比 / 低饱和), tap photo to dismiss.
  *       * Horizontal Physical-Wheel Ruler Bar (y=390..430, black alpha=119, always visible):
  *           Left [Param +Val] (tap to zero) | Center rolling tick ruler (9px/step, drag=wheel + Drag-to-Peek,
  *           tap L/R=-1/+1) | Right [重置] button.
  *       * Bottom 8-Parameter Dock (y=430..480, black alpha=119, 8 x 80px cells):
- *           色温 / 色调 / 饱和 / 对比 / 伽马 / 红 / 绿 / 蓝 (all -30..+30, non-zero amber dot).
+ *           色温 / 色调 / 饱和 / 对比 / 伽马 / 红 / 绿 / 蓝 (all -50..+50, non-zero amber dot).
  *   - Dual Input (Touch + All 4 Hardware Dials + D-Pad / OK / Delete / MENU / PLAY).
  *   - Lock-free atomic rendering via libObj.so PRE_TRAMP (0x0f3d8c) + handshake-safe PUSH_TRAMP (0x242790)
  *     with 1-shot skip_next_pre_present and zero-ghosting transparent band clearing.
@@ -53,6 +53,9 @@ extern void     dcal_ui_post_touch_orig(void *screen_mgr, void *arg1);
 /* Bridge mailbox API in src/ap_dcal_bridge.c */
 extern void     ap_dcal_stage0_enable(void);
 extern int      ap_dcal_bridge_get_loaded(dcal_file_t *out);
+extern uint32_t ap_dcal_bridge_sd_probe_seq(void);
+extern int      ap_dcal_bridge_get_sd_profile(dcal_file_t *out, uint32_t *out_probe_seq, uint32_t *out_import_gen);
+extern void     ap_dcal_bridge_request_sd_probe(void);
 extern uint32_t ap_dcal_bridge_post_live(const dcal_file_t *f, uint32_t dirty_mask);
 extern uint32_t ap_dcal_bridge_post_save(const dcal_file_t *f);
 extern uint32_t ap_dcal_bridge_post_reset(void);
@@ -122,7 +125,7 @@ extern uint32_t ap_dcal_bridge_post_reset(void);
 #define LANG_SC            1u  /* raw == 25: 简体中文 */
 #define LANG_TC            2u  /* raw == 24: 繁體中文 */
 
-/* 8 ZVE10-Plugin B1 calibration parameters (all -30..+30) */
+/* 8 ZVE10-Plugin B1 calibration parameters (all -50..+50) */
 #define UI_P_TEMP          0
 #define UI_P_TINT          1
 #define UI_P_SAT           2
@@ -132,8 +135,8 @@ extern uint32_t ap_dcal_bridge_post_reset(void);
 #define UI_P_G             6
 #define UI_P_B             7
 #define UI_PARAMS          8
-#define UI_PARAM_MIN     (-30)
-#define UI_PARAM_MAX       30
+#define UI_PARAM_MIN     (-50)
+#define UI_PARAM_MAX       50
 
 /* 6 ZVE10-Plugin built-in presets */
 #define UI_PRESET_CUSTOM   0u
@@ -141,14 +144,15 @@ extern uint32_t ap_dcal_bridge_post_reset(void);
 
 /* Focus zones for hardware button navigation */
 #define FOCUS_DOCK         0u  /* Bottom 8 params (0..7) + Reset (8) */
-#define FOCUS_TOP          1u  /* Top 4 slots: 0=Back, 1=On/Off, 2=Preset, 3=Compare */
+#define FOCUS_TOP          1u  /* Top 5 slots: 0=Back, 1=On/Off, 2=Preset, 3=Profile, 4=Compare */
 #define FOCUS_DRAWER       2u  /* Preset Drawer 6 cells (0..5) */
 
 #define TOP_BACK           0u
 #define TOP_TOGGLE         1u
 #define TOP_PRESET         2u
-#define TOP_COMPARE        3u
-#define TOP_SLOTS          4u
+#define TOP_PROFILE        3u
+#define TOP_COMPARE        4u
+#define TOP_SLOTS          5u
 
 /* Touch interaction modes */
 #define TOUCH_NONE         0u
@@ -160,9 +164,10 @@ extern uint32_t ap_dcal_bridge_post_reset(void);
 #define UI_VH              480
 #define TOP_Y0             0
 #define TOP_Y1             56
-#define TOP_X_BACK_END     140
-#define TOP_X_TOGGLE_END   250
-#define TOP_X_PRESET_END   450
+#define TOP_X_BACK_END     104
+#define TOP_X_TOGGLE_END   184
+#define TOP_X_PRESET_END   316
+#define TOP_X_PROFILE_END  464
 #define DRAWER_Y0          56
 #define DRAWER_Y1          108
 #define RULER_Y0           390
@@ -192,16 +197,29 @@ typedef struct {
     uint32_t focus_zone;              /* FOCUS_DOCK / FOCUS_TOP / FOCUS_DRAWER */
     int32_t  param_sel;               /* Active calibration parameter 0..7 */
     uint32_t dock_on_reset;           /* 1 when FOCUS_DOCK highlight is on Ruler [重置] */
-    uint32_t top_sel;                 /* Focused top slot 0..3 when FOCUS_TOP */
+    uint32_t top_sel;                 /* Focused top slot 0..4 when FOCUS_TOP */
     uint32_t drawer_open;             /* 1 when Preset Drawer (y=56..108) is visible */
     uint32_t drawer_sel;              /* Focused preset cell 0..5 when FOCUS_DRAWER */
     uint32_t preset_idx;              /* Active preset 0..5 (0 = Custom) */
-    int32_t  val[UI_PARAMS];          /* Temp, Tint, Sat, Contrast, Gamma, R, G, B (-30..+30) */
+    int32_t  val[UI_PARAMS];          /* Displayed Temp, Tint, Sat, Contrast, Gamma, R, G, B (-50..+50) */
     uint32_t bypass;                  /* 0 = calibration ON (开), 1 = calibration OFF (关) */
     uint32_t hold_bypass;             /* Temporary raw comparison (按住对比原色 / Delete toggle) */
     uint32_t peeking;                 /* Drag-to-Peek: hides Top Bar, Drawer, Bottom Dock */
     uint32_t unsaved;                 /* 1 when modified since last load/save/reset */
-    void    *screen_mgr;              /* Cached ScreenManager* for Menu-open check & closing */
+    /* SD Calibration Profile status & loss-free base composition */
+    uint32_t       has_sd_profile;        /* 1 if valid SD calibration profile is available */
+    uint32_t       profile_modified;      /* 0 = matches SD profile (GREEN), 1 = OFF/modified/absent (RED) */
+    uint32_t       profile_off;           /* 1 = user explicitly toggled SD profile OFF via 配置文件 */
+    uint32_t       user_modified;         /* 1 = user edited sliders / preset / turned OFF away from SD profile */
+    uint32_t       use_base_profile;      /* 1 = compose (val[i] - base_val[i]) deltas on top of base_lcd */
+    uint32_t       pending_profile_apply; /* 1 = re-probe triggered by clicking 配置文件 while RED */
+    uint32_t       sd_seen_probe_seq;     /* Last observed bridge SD probe sequence */
+    uint32_t       sd_seen_import_gen;    /* Last observed bridge fresh SD import generation */
+    int32_t        base_val[UI_PARAMS];   /* Decomposed slider baseline matching unmodified base_lcd */
+    dcal_profile_t base_lcd;              /* Exact baseline LCD profile for loss-free manual tweaks */
+    dcal_file_t    sd_profile;            /* Cached pristine SD calibration profile */
+    void          *gfxeng;                /* Cached GraphicsEngine* for worker-safe UI wakeup */
+    void          *screen_mgr;            /* Cached ScreenManager* for Menu-open check & closing */
     /* Touch state */
     uint32_t touch_down;
     uint32_t touch_id;
@@ -344,60 +362,264 @@ static int32_t clamp_i32(int32_t v, int32_t lo, int32_t hi) {
     return v;
 }
 
+static int32_t div_round_i64(int64_t num, int64_t den) {
+    if (den <= 0) return 0;
+    if (num >= 0) return (int32_t)((num + (den >> 1)) / den);
+    return (int32_t)(-(((-num) + (den >> 1)) / den));
+}
+
+/* Exact pure-integer inverse decomposition of an arbitrary LCD calibration profile (gain + 3x3 MTX2 +
+ * 49x3 DIRECT or SCALE gamma LUT) into the 8 UI workbench sliders [-50..+50], inverting our own
+ * forward math in ui_build_file_from_state() with ZERO floating-point instructions (-mgeneral-regs-only).
+ * Used ONLY to populate displayed base_val[0..7]; unmodified profiles still push 100% bit-exact base_lcd. */
+static void ui_decompose_lcd_to_vals(const dcal_profile_t *p, int32_t out_val[UI_PARAMS]) {
+    for (int i = 0; i < UI_PARAMS; i++)
+        out_val[i] = 0;
+    if (!p)
+        return;
+
+    /* 1. Gain Q8 (256=1.0x) -> orthogonal (TEMP, TINT) chromaticity + per-channel (R, G, B) residual:
+     *    dr =  2*temp +   tint + 2*rg
+     *    dg =         - 2*tint + 2*gg
+     *    db = -2*temp +   tint + 2*bg */
+    if (p->flags & DCAL_F_GAIN) {
+        int32_t g[3];
+        for (int c = 0; c < 3; c++) {
+            int32_t v = (int32_t)p->gain_q8[c];
+            g[c] = (v >= 1 && v <= 512) ? v : 256;
+        }
+        int32_t dr = g[0] - 256;
+        int32_t dg = g[1] - 256;
+        int32_t db = g[2] - 256;
+        int32_t temp = clamp_i32(div_round_i64((int64_t)(dr - db), 4), UI_PARAM_MIN, UI_PARAM_MAX);
+        int32_t tint = clamp_i32(div_round_i64((int64_t)((dr + db) - 2 * dg), 6), UI_PARAM_MIN, UI_PARAM_MAX);
+        int32_t rg   = clamp_i32(div_round_i64((int64_t)(dr - (temp * 2 + tint)), 2), UI_PARAM_MIN, UI_PARAM_MAX);
+        int32_t gg   = clamp_i32(div_round_i64((int64_t)(dg - (-tint * 2)), 2), UI_PARAM_MIN, UI_PARAM_MAX);
+        int32_t bg   = clamp_i32(div_round_i64((int64_t)(db - (-temp * 2 + tint)), 2), UI_PARAM_MIN, UI_PARAM_MAX);
+        out_val[UI_P_TEMP] = temp;
+        out_val[UI_P_TINT] = tint;
+        out_val[UI_P_R]    = rg;
+        out_val[UI_P_G]    = gg;
+        out_val[UI_P_B]    = bg;
+    }
+
+    /* 2. 3x3 MTX2 Q9 (512=1.0x) -> Saturation via row-sum-normalized chromatic trace:
+     *    For M = k*(s*I + (1-s)*1*w^T), trace(M) = k*(1 + 2*s) and rsum = sum(M) = 3*k,
+     *    so (s_q9 - 512) / 10 = (trace - rsum) * 384 / (5 * rsum) (exact (trace - 1536)/20 when rsum=1536). */
+    if (p->flags & DCAL_F_MTX2) {
+        int64_t rsum = 0;
+        for (int i = 0; i < 9; i++)
+            rsum += (int64_t)p->mtx2[i];
+        if (rsum >= 192) {
+            int64_t trace = (int64_t)p->mtx2[0] + (int64_t)p->mtx2[4] + (int64_t)p->mtx2[8];
+            out_val[UI_P_SAT] = clamp_i32(div_round_i64((trace - rsum) * 384, 5 * rsum),
+                                          UI_PARAM_MIN, UI_PARAM_MAX);
+        }
+    }
+
+    /* 3. 49x3 Gamma LUT (DIRECT 11-bit or Q10 SCALE) -> orthogonal least-squares projection onto:
+     *    gam_delta(i) = (3/100) * gam * w(i)          [even on i=1..39, sum(w^2) = 3,413,332]
+     *    con_delta(i) = (1/800) * con * (i-20) * w(i) [odd  on i=1..39, sum(u^2) = 195,046,020] */
+    if (p->flags & (DCAL_F_GAMMA_DIRECT | DCAL_F_GAMMA_SCALE)) {
+        int is_dir = (p->flags & DCAL_F_GAMMA_DIRECT) ? 1 : 0;
+        int64_t ref_w3 = (int64_t)(p->gamma[0][40] & 0x7FFu) +
+                         (int64_t)(p->gamma[1][40] & 0x7FFu) +
+                         (int64_t)(p->gamma[2][40] & 0x7FFu);
+        if (!is_dir || ref_w3 >= 192) {
+            int64_t num_g = 0;
+            int64_t num_c = 0;
+            for (int i = 1; i < 40; i++) {
+                int64_t sum3 = (int64_t)(p->gamma[0][i] & 0x7FFu) +
+                               (int64_t)(p->gamma[1][i] & 0x7FFu) +
+                               (int64_t)(p->gamma[2][i] & 0x7FFu);
+                int64_t d3;
+                if (is_dir) {
+                    int32_t sc_eq = clamp_i32(div_round_i64(sum3 * 40960, (int64_t)i * ref_w3), 512, 1600);
+                    d3 = (int64_t)(sc_eq - 1024) * 3;
+                } else {
+                    d3 = sum3 - 3072;
+                }
+                int64_t w = (int64_t)(i * (40 - i));
+                int64_t u = (int64_t)(i - 20) * w;
+                num_g += d3 * w;
+                num_c += d3 * u;
+            }
+            out_val[UI_P_GAMMA]    = clamp_i32(div_round_i64(num_g * 100, 9 * INT64_C(3413332)),
+                                               UI_PARAM_MIN, UI_PARAM_MAX);
+            out_val[UI_P_CONTRAST] = clamp_i32(div_round_i64(num_c * 800, 3 * INT64_C(195046020)),
+                                               UI_PARAM_MIN, UI_PARAM_MAX);
+        }
+    }
+}
+
+static int ui_file_is_pure_ui(const dcal_file_t *f) {
+    return ((f->reserved[0] >> 16) == DCAL_UI_MAGIC &&
+            (f->reserved[2] & DCAL_UI_FLAG_BASE_PROFILE) == 0u) ? 1 : 0;
+}
+
+static void ui_unpack_sliders(const dcal_file_t *f) {
+    g_ui.val[UI_P_TEMP]     = clamp_i32((int8_t)((f->reserved[0] >> 8) & 0xFFu),  UI_PARAM_MIN, UI_PARAM_MAX);
+    g_ui.val[UI_P_TINT]     = clamp_i32((int8_t)(f->reserved[0] & 0xFFu),         UI_PARAM_MIN, UI_PARAM_MAX);
+    g_ui.val[UI_P_R]        = clamp_i32((int8_t)((f->reserved[1] >> 24) & 0xFFu), UI_PARAM_MIN, UI_PARAM_MAX);
+    g_ui.val[UI_P_G]        = clamp_i32((int8_t)((f->reserved[1] >> 16) & 0xFFu), UI_PARAM_MIN, UI_PARAM_MAX);
+    g_ui.val[UI_P_B]        = clamp_i32((int8_t)((f->reserved[1] >> 8) & 0xFFu),  UI_PARAM_MIN, UI_PARAM_MAX);
+    g_ui.val[UI_P_GAMMA]    = clamp_i32((int8_t)(f->reserved[1] & 0xFFu),         UI_PARAM_MIN, UI_PARAM_MAX);
+    g_ui.val[UI_P_SAT]      = clamp_i32((int8_t)((f->reserved[2] >> 24) & 0xFFu), UI_PARAM_MIN, UI_PARAM_MAX);
+    g_ui.val[UI_P_CONTRAST] = clamp_i32((int8_t)((f->reserved[2] >> 8) & 0xFFu),  UI_PARAM_MIN, UI_PARAM_MAX);
+    uint32_t meta = (f->reserved[2] >> 16) & 0xFFu;
+    g_ui.bypass = meta & 1u;
+    uint32_t p_idx = (meta >> 1) & 0x0Fu;
+    g_ui.preset_idx = (p_idx < UI_PRESETS) ? p_idx : UI_PRESET_CUSTOM;
+}
+
+static int ui_files_match_lcd(const dcal_file_t *a, const dcal_file_t *b) {
+    if (a->master_enable != b->master_enable) return 0;
+    if (ui_file_is_pure_ui(a) && ui_file_is_pure_ui(b)) {
+        if ((a->reserved[0] & 0xFFFFu) != (b->reserved[0] & 0xFFFFu)) return 0;
+        if (a->reserved[1] != b->reserved[1]) return 0;
+        if ((a->reserved[2] & 0xFF00FF00u) != (b->reserved[2] & 0xFF00FF00u)) return 0;
+    }
+    uint32_t fa = a->lcd.flags & ~(uint32_t)DCAL_F_BYPASS;
+    uint32_t fb = b->lcd.flags & ~(uint32_t)DCAL_F_BYPASS;
+    if (fa != fb) return 0;
+    if (fa & DCAL_F_GAIN) {
+        for (int c = 0; c < 3; c++)
+            if (a->lcd.gain_q8[c] != b->lcd.gain_q8[c]) return 0;
+    }
+    if (fa & DCAL_F_MTX2) {
+        for (int i = 0; i < 9; i++)
+            if (a->lcd.mtx2[i] != b->lcd.mtx2[i]) return 0;
+    }
+    if (fa & (DCAL_F_GAMMA_DIRECT | DCAL_F_GAMMA_SCALE)) {
+        for (int c = 0; c < 3; c++)
+            for (int i = 0; i < 49; i++)
+                if ((a->lcd.gamma[c][i] & 0x7FFu) != (b->lcd.gamma[c][i] & 0x7FFu)) return 0;
+    }
+    return 1;
+}
+
+static void ui_apply_sd_profile_to_state(void) {
+    for (int i = 0; i < UI_PARAMS; i++) {
+        g_ui.val[i] = 0;
+        g_ui.base_val[i] = 0;
+    }
+    g_ui.preset_idx = UI_PRESET_CUSTOM;
+    g_ui.bypass = 0u;
+    g_ui.hold_bypass = 0u;
+    if (ui_file_is_pure_ui(&g_ui.sd_profile)) {
+        g_ui.use_base_profile = 0u;
+        ui_unpack_sliders(&g_ui.sd_profile);
+        g_ui.bypass = 0u;
+    } else {
+        g_ui.use_base_profile = 1u;
+        g_ui.base_lcd = g_ui.sd_profile.lcd;
+        ui_decompose_lcd_to_vals(&g_ui.base_lcd, g_ui.base_val);
+        for (int i = 0; i < UI_PARAMS; i++)
+            g_ui.val[i] = g_ui.base_val[i];
+    }
+    g_ui.profile_modified = 0u;
+    g_ui.profile_off = 0u;
+    g_ui.user_modified = 0u;
+    g_ui.unsaved = 0u;
+}
+
 static void ui_build_file_from_state(dcal_file_t *f) {
     uint8_t *raw = (uint8_t *)f;
     for (size_t i = 0u; i < sizeof(*f); i++) raw[i] = 0u;
 
-    int32_t temp = clamp_i32(g_ui.val[UI_P_TEMP],     UI_PARAM_MIN, UI_PARAM_MAX);
-    int32_t tint = clamp_i32(g_ui.val[UI_P_TINT],     UI_PARAM_MIN, UI_PARAM_MAX);
-    int32_t sat  = clamp_i32(g_ui.val[UI_P_SAT],      UI_PARAM_MIN, UI_PARAM_MAX);
-    int32_t con  = clamp_i32(g_ui.val[UI_P_CONTRAST], UI_PARAM_MIN, UI_PARAM_MAX);
-    int32_t gam  = clamp_i32(g_ui.val[UI_P_GAMMA],    UI_PARAM_MIN, UI_PARAM_MAX);
-    int32_t rg   = clamp_i32(g_ui.val[UI_P_R],        UI_PARAM_MIN, UI_PARAM_MAX);
-    int32_t gg   = clamp_i32(g_ui.val[UI_P_G],        UI_PARAM_MIN, UI_PARAM_MAX);
-    int32_t bg   = clamp_i32(g_ui.val[UI_P_B],        UI_PARAM_MIN, UI_PARAM_MAX);
+    int32_t disp[UI_PARAMS];
+    int32_t d[UI_PARAMS];
+    for (int i = 0; i < UI_PARAMS; i++) {
+        disp[i] = clamp_i32(g_ui.val[i], UI_PARAM_MIN, UI_PARAM_MAX);
+        d[i] = g_ui.use_base_profile ? (disp[i] - g_ui.base_val[i]) : disp[i];
+    }
+    int32_t temp = d[UI_P_TEMP];
+    int32_t tint = d[UI_P_TINT];
+    int32_t sat  = d[UI_P_SAT];
+    int32_t con  = d[UI_P_CONTRAST];
+    int32_t gam  = d[UI_P_GAMMA];
+    int32_t rg   = d[UI_P_R];
+    int32_t gg   = d[UI_P_G];
+    int32_t bg   = d[UI_P_B];
     uint32_t p_idx = (g_ui.preset_idx < UI_PRESETS) ? g_ui.preset_idx : 0u;
+    uint32_t ui_flags = DCAL_UI_FLAG_ABS_DISPLAY;
+    if (g_ui.use_base_profile) ui_flags |= DCAL_UI_FLAG_BASE_PROFILE;
+    if (g_ui.user_modified)    ui_flags |= DCAL_UI_FLAG_PROFILE_MOD;
+    if (g_ui.profile_off)      ui_flags |= DCAL_UI_FLAG_PROFILE_OFF;
 
     /* Backward-compatible packing inside dcal_file_t.reserved[0..2] (12 bytes):
-     *   reserved[0]: [31:16]=DCAL_UI_MAGIC, [15:8]=temp, [7:0]=tint
-     *   reserved[1]: [31:24]=rg, [23:16]=gg, [15:8]=bg, [7:0]=gam
-     *   reserved[2]: [31:24]=sat, [23:16]=(preset_idx<<1)|(bypass&1), [15:8]=contrast, [7:0]=0 */
+     *   reserved[0]: [31:16]=DCAL_UI_MAGIC, [15:8]=disp_temp, [7:0]=disp_tint
+     *   reserved[1]: [31:24]=disp_rg, [23:16]=disp_gg, [15:8]=disp_bg, [7:0]=disp_gam
+     *   reserved[2]: [31:24]=disp_sat, [23:16]=(preset_idx<<1)|(bypass&1), [15:8]=disp_con, [7:0]=ui_flags */
     f->magic = DCAL_FILE_MAGIC;
     f->version = DCAL_FILE_VERSION;
     f->size = DCAL_FILE_SIZE;
     f->reserved[0] = ((uint32_t)DCAL_UI_MAGIC << 16) |
-                     (((uint32_t)(uint8_t)(int8_t)temp) << 8) |
-                     ((uint32_t)(uint8_t)(int8_t)tint);
-    f->reserved[1] = (((uint32_t)(uint8_t)(int8_t)rg) << 24) |
-                     (((uint32_t)(uint8_t)(int8_t)gg) << 16) |
-                     (((uint32_t)(uint8_t)(int8_t)bg) << 8) |
-                     ((uint32_t)(uint8_t)(int8_t)gam);
-    f->reserved[2] = (((uint32_t)(uint8_t)(int8_t)sat) << 24) |
+                     (((uint32_t)(uint8_t)(int8_t)disp[UI_P_TEMP]) << 8) |
+                     ((uint32_t)(uint8_t)(int8_t)disp[UI_P_TINT]);
+    f->reserved[1] = (((uint32_t)(uint8_t)(int8_t)disp[UI_P_R]) << 24) |
+                     (((uint32_t)(uint8_t)(int8_t)disp[UI_P_G]) << 16) |
+                     (((uint32_t)(uint8_t)(int8_t)disp[UI_P_B]) << 8) |
+                     ((uint32_t)(uint8_t)(int8_t)disp[UI_P_GAMMA]);
+    f->reserved[2] = (((uint32_t)(uint8_t)(int8_t)disp[UI_P_SAT]) << 24) |
                      (((p_idx << 1) | (g_ui.bypass ? 1u : 0u)) << 16) |
-                     (((uint32_t)(uint8_t)(int8_t)con) << 8);
+                     (((uint32_t)(uint8_t)(int8_t)disp[UI_P_CONTRAST]) << 8) |
+                     (ui_flags & 0xFFu);
 
-    /* 1. RGB Gain Q8 (256 = 1.0x): Temp (+warm = +R/-B), Tint (+magenta = -G/+R/+B), R/G/B */
-    int32_t g_r = clamp_i32(256 + temp * 2 + tint + rg * 2, 128, 384);
-    int32_t g_g = clamp_i32(256 - tint * 2 + gg * 2,        128, 384);
-    int32_t g_b = clamp_i32(256 - temp * 2 + tint + bg * 2, 128, 384);
-    f->lcd.gain_q8[0] = (uint16_t)g_r;
-    f->lcd.gain_q8[1] = (uint16_t)g_g;
-    f->lcd.gain_q8[2] = (uint16_t)g_b;
+    /* 1. RGB Gain Q8 (256 = 1.0x): compose UI delta on top of imported base_lcd if active */
+    int32_t ug[3];
+    ug[0] = clamp_i32(256 + temp * 2 + tint + rg * 2, 128, 384);
+    ug[1] = clamp_i32(256 - tint * 2 + gg * 2,        128, 384);
+    ug[2] = clamp_i32(256 - temp * 2 + tint + bg * 2, 128, 384);
+    uint32_t base_has_gain = (g_ui.use_base_profile && (g_ui.base_lcd.flags & DCAL_F_GAIN)) ? 1u : 0u;
+    uint32_t any_gain = (base_has_gain || ug[0] != 256 || ug[1] != 256 || ug[2] != 256) ? 1u : 0u;
+    for (int c = 0; c < 3; c++) {
+        int32_t eg = ug[c];
+        if (base_has_gain) {
+            int32_t bg_c = (int32_t)g_ui.base_lcd.gain_q8[c];
+            if (bg_c < 1 || bg_c > 512) bg_c = 256;
+            eg = (ug[c] == 256) ? bg_c : clamp_i32((bg_c * ug[c] + 128) >> 8, 1, 512);
+        }
+        f->lcd.gain_q8[c] = (uint16_t)eg;
+    }
 
-    /* 2. Saturation 3x3 MTX2 Q9 (512 = 1.0x), Rec.709 luma weights (109, 366, 37), sum = 512 */
-    int32_t s_q9 = 512 + sat * 10; /* -30 -> 212 (0.41x), 0 -> 512 (1.0x), +30 -> 812 (1.59x) */
+    /* 2. Saturation 3x3 MTX2 Q9 (512 = 1.0x), composed as M_base * M_sat when base_lcd has MTX2 */
+    int32_t m_sat[9];
+    int32_t s_q9 = clamp_i32(512 + sat * 10, 0, 1024); /* -50 -> 12 (0.02x), 0 -> 512 (1.0x), +50 -> 1012 (1.98x) */
     int32_t inv_s = 512 - s_q9;
     static const int32_t luma_w[3] = { 109, 366, 37 };
     for (int r = 0; r < 3; r++) {
         for (int c = 0; c < 3; c++) {
             int32_t m = (inv_s * luma_w[c] + (inv_s >= 0 ? 256 : -256)) / 512;
             if (r == c) m += s_q9;
-            f->lcd.mtx2[r * 3 + c] = (int16_t)clamp_i32(m, -1024, 1023);
+            m_sat[r * 3 + c] = clamp_i32(m, -1024, 1023);
+        }
+    }
+    uint32_t base_has_mtx = (g_ui.use_base_profile && (g_ui.base_lcd.flags & DCAL_F_MTX2)) ? 1u : 0u;
+    uint32_t any_mtx = (base_has_mtx || sat != 0) ? 1u : 0u;
+    if (!base_has_mtx) {
+        for (int i = 0; i < 9; i++)
+            f->lcd.mtx2[i] = (int16_t)m_sat[i];
+    } else if (sat == 0) {
+        for (int i = 0; i < 9; i++)
+            f->lcd.mtx2[i] = g_ui.base_lcd.mtx2[i];
+    } else {
+        for (int r = 0; r < 3; r++) {
+            for (int c = 0; c < 3; c++) {
+                int32_t acc = 0;
+                for (int k = 0; k < 3; k++)
+                    acc += (int32_t)g_ui.base_lcd.mtx2[r * 3 + k] * m_sat[k * 3 + c];
+                int32_t m = (acc + (acc >= 0 ? 256 : -256)) / 512;
+                f->lcd.mtx2[r * 3 + c] = (int16_t)clamp_i32(m, -1024, 1023);
+            }
         }
     }
 
-    /* 3. Combined Gamma (parabolic midtone lift) + Contrast (cubic S-curve) 49-pt Q10 scale curve
-     *    (1024 = 1.0x, strictly pinned at black i=0 & white i>=40) */
+    /* 3. Combined Gamma (parabolic lift) + Contrast (cubic S-curve) 49-pt Q10 scale curve,
+     *    composed multiplicatively on top of imported base_lcd DIRECT or SCALE gamma LUT */
+    uint32_t base_gam_dir = (g_ui.use_base_profile && (g_ui.base_lcd.flags & DCAL_F_GAMMA_DIRECT)) ? 1u : 0u;
+    uint32_t base_gam_scl = (g_ui.use_base_profile && !base_gam_dir &&
+                             (g_ui.base_lcd.flags & DCAL_F_GAMMA_SCALE)) ? 1u : 0u;
     for (int i = 0; i < 49; i++) {
         int32_t sc = 1024;
         if ((gam != 0 || con != 0) && i > 0 && i < 40) {
@@ -406,28 +628,43 @@ static void ui_build_file_from_state(dcal_file_t *f) {
             int32_t con_delta = (con * 10 * (i - 20) * w) / 8000;
             sc = clamp_i32(1024 + gam_delta + con_delta, 512, 1600);
         }
-        f->lcd.gamma[0][i] = (uint16_t)sc;
-        f->lcd.gamma[1][i] = (uint16_t)sc;
-        f->lcd.gamma[2][i] = (uint16_t)sc;
+        if (base_gam_dir || base_gam_scl) {
+            int32_t lo_clamp = base_gam_dir ? 0 : 64;
+            for (int c = 0; c < 3; c++) {
+                int32_t bv = (int32_t)(g_ui.base_lcd.gamma[c][i] & 0x7FFu);
+                int32_t ev = (sc == 1024) ? bv : clamp_i32((bv * sc + 512) >> 10, lo_clamp, 2047);
+                f->lcd.gamma[c][i] = (uint16_t)ev;
+            }
+        } else {
+            f->lcd.gamma[0][i] = (uint16_t)sc;
+            f->lcd.gamma[1][i] = (uint16_t)sc;
+            f->lcd.gamma[2][i] = (uint16_t)sc;
+        }
     }
 
-    uint32_t any_gain  = (g_r != 256 || g_g != 256 || g_b != 256) ? 1u : 0u;
-    uint32_t any_mtx   = (sat != 0) ? 1u : 0u;
-    uint32_t any_gamma = (gam != 0 || con != 0) ? 1u : 0u;
+    uint32_t any_gam_dir = base_gam_dir;
+    uint32_t any_gam_scl = (!base_gam_dir && (base_gam_scl || gam != 0 || con != 0)) ? 1u : 0u;
     uint32_t flags = 0u;
-    if (any_gain || any_mtx || any_gamma) {
+    if ((g_ui.use_base_profile && (g_ui.base_lcd.flags & DCAL_F_ENABLE)) ||
+        any_gain || any_mtx || any_gam_dir || any_gam_scl) {
         flags |= DCAL_F_ENABLE;
-        if (any_gain)  flags |= DCAL_F_GAIN;
-        if (any_mtx)   flags |= DCAL_F_MTX2;
-        if (any_gamma) flags |= DCAL_F_GAMMA_SCALE;
+        if (any_gain)        flags |= DCAL_F_GAIN;
+        if (any_mtx)         flags |= DCAL_F_MTX2;
+        if (any_gam_dir)     flags |= DCAL_F_GAMMA_DIRECT;
+        else if (any_gam_scl) flags |= DCAL_F_GAMMA_SCALE;
     }
     if (g_ui.bypass || g_ui.hold_bypass)
         flags |= DCAL_F_BYPASS;
 
     f->lcd.flags = flags;
     f->master_enable = (flags & DCAL_F_ENABLE) ? 1u : 0u;
-    f->lcd.name[0]='L'; f->lcd.name[1]='C'; f->lcd.name[2]='D'; f->lcd.name[3]='_';
-    f->lcd.name[4]='B'; f->lcd.name[5]='1'; f->lcd.name[6]='\0';
+    if (g_ui.use_base_profile && g_ui.base_lcd.name[0] != '\0') {
+        for (int i = 0; i < 16; i++) f->lcd.name[i] = g_ui.base_lcd.name[i];
+        f->lcd.name[15] = '\0';
+    } else {
+        f->lcd.name[0]='L'; f->lcd.name[1]='C'; f->lcd.name[2]='D'; f->lcd.name[3]='_';
+        f->lcd.name[4]='B'; f->lcd.name[5]='1'; f->lcd.name[6]='\0';
+    }
 
     /* EVF stays 100% factory passthrough (flags=0, identity) */
     f->evf.flags = 0u;
@@ -436,33 +673,92 @@ static void ui_build_file_from_state(dcal_file_t *f) {
 }
 
 static void ui_load_state_from_bridge(void) {
-    for (int i = 0; i < UI_PARAMS; i++) g_ui.val[i] = 0;
+    for (int i = 0; i < UI_PARAMS; i++) {
+        g_ui.val[i] = 0;
+        g_ui.base_val[i] = 0;
+    }
     g_ui.preset_idx = UI_PRESET_CUSTOM;
     g_ui.bypass = 0u;
     g_ui.hold_bypass = 0u;
     g_ui.unsaved = 0u;
+    g_ui.use_base_profile = 0u;
+    g_ui.pending_profile_apply = 0u;
+    g_ui.profile_off = 0u;
+    g_ui.user_modified = 0u;
 
-    if (ap_dcal_bridge_get_loaded(&g_ui.work_file)) {
-        if ((g_ui.work_file.reserved[0] >> 16) == DCAL_UI_MAGIC) {
-            g_ui.val[UI_P_TEMP]     = clamp_i32((int8_t)((g_ui.work_file.reserved[0] >> 8) & 0xFFu),  UI_PARAM_MIN, UI_PARAM_MAX);
-            g_ui.val[UI_P_TINT]     = clamp_i32((int8_t)(g_ui.work_file.reserved[0] & 0xFFu),         UI_PARAM_MIN, UI_PARAM_MAX);
-            g_ui.val[UI_P_R]        = clamp_i32((int8_t)((g_ui.work_file.reserved[1] >> 24) & 0xFFu), UI_PARAM_MIN, UI_PARAM_MAX);
-            g_ui.val[UI_P_G]        = clamp_i32((int8_t)((g_ui.work_file.reserved[1] >> 16) & 0xFFu), UI_PARAM_MIN, UI_PARAM_MAX);
-            g_ui.val[UI_P_B]        = clamp_i32((int8_t)((g_ui.work_file.reserved[1] >> 8) & 0xFFu),  UI_PARAM_MIN, UI_PARAM_MAX);
-            g_ui.val[UI_P_GAMMA]    = clamp_i32((int8_t)(g_ui.work_file.reserved[1] & 0xFFu),         UI_PARAM_MIN, UI_PARAM_MAX);
-            g_ui.val[UI_P_SAT]      = clamp_i32((int8_t)((g_ui.work_file.reserved[2] >> 24) & 0xFFu), UI_PARAM_MIN, UI_PARAM_MAX);
-            g_ui.val[UI_P_CONTRAST] = clamp_i32((int8_t)((g_ui.work_file.reserved[2] >> 8) & 0xFFu),  UI_PARAM_MIN, UI_PARAM_MAX);
-            uint32_t meta = (g_ui.work_file.reserved[2] >> 16) & 0xFFu;
-            g_ui.bypass = meta & 1u;
-            uint32_t p_idx = (meta >> 1) & 0x0Fu;
-            g_ui.preset_idx = (p_idx < UI_PRESETS) ? p_idx : UI_PRESET_CUSTOM;
-        } else if (g_ui.work_file.lcd.flags & DCAL_F_GAIN) {
-            /* Approximate back-projection if profile came from SD/CLI */
-            g_ui.val[UI_P_R] = clamp_i32(((int32_t)g_ui.work_file.lcd.gain_q8[0] - 256) / 2, UI_PARAM_MIN, UI_PARAM_MAX);
-            g_ui.val[UI_P_G] = clamp_i32(((int32_t)g_ui.work_file.lcd.gain_q8[1] - 256) / 2, UI_PARAM_MIN, UI_PARAM_MAX);
-            g_ui.val[UI_P_B] = clamp_i32(((int32_t)g_ui.work_file.lcd.gain_q8[2] - 256) / 2, UI_PARAM_MIN, UI_PARAM_MAX);
+    uint32_t pseq = 0u, igen = 0u;
+    g_ui.has_sd_profile = ap_dcal_bridge_get_sd_profile(&g_ui.sd_profile, &pseq, &igen) ? 1u : 0u;
+    g_ui.sd_seen_probe_seq = pseq;
+    g_ui.sd_seen_import_gen = igen;
+    g_ui.profile_modified = 1u;
+
+    int has_loaded = ap_dcal_bridge_get_loaded(&g_ui.work_file);
+    if (!has_loaded)
+        return;
+
+    uint32_t has_ui_magic = ((g_ui.work_file.reserved[0] >> 16) == DCAL_UI_MAGIC) ? 1u : 0u;
+    uint32_t ui_flags     = has_ui_magic ? (g_ui.work_file.reserved[2] & 0xFFu) : 0u;
+    uint32_t is_prof_off  = (has_ui_magic && (ui_flags & DCAL_UI_FLAG_PROFILE_OFF)) ? 1u : 0u;
+    uint32_t is_abs_disp  = (has_ui_magic && (ui_flags & DCAL_UI_FLAG_ABS_DISPLAY)) ? 1u : 0u;
+    uint32_t is_v2_mod    = (is_abs_disp && (ui_flags & DCAL_UI_FLAG_PROFILE_MOD)) ? 1u : 0u;
+
+    /* Case 1: Explicitly toggled OFF by user -> stay OFF (RED, val=0, neutral) across reopen! */
+    if (is_prof_off) {
+        ui_unpack_sliders(&g_ui.work_file);
+        for (int i = 0; i < UI_PARAMS; i++) {
+            g_ui.val[i] = 0;
+            g_ui.base_val[i] = 0;
         }
+        g_ui.use_base_profile = 0u;
+        g_ui.profile_off = 1u;
+        g_ui.user_modified = 1u;
+        g_ui.profile_modified = 1u;
+        return;
     }
+
+    /* Case 2: Valid SD profile matches active calibration cleanly (and not v6.48 user-modified) -> GREEN! */
+    if (g_ui.has_sd_profile && !is_v2_mod && ui_files_match_lcd(&g_ui.work_file, &g_ui.sd_profile)) {
+        uint32_t cur_bypass = (g_ui.work_file.lcd.flags & DCAL_F_BYPASS) ? 1u : 0u;
+        ui_apply_sd_profile_to_state();
+        g_ui.bypass = cur_bypass;
+        g_ui.profile_modified = 0u;
+        return;
+    }
+
+    /* Case 3: Pure-UI file (no BASE_PROFILE) — manual custom sliders or preset */
+    if (ui_file_is_pure_ui(&g_ui.work_file)) {
+        ui_unpack_sliders(&g_ui.work_file);
+        g_ui.user_modified = (ui_flags & DCAL_UI_FLAG_PROFILE_MOD) ? 1u : 0u;
+        g_ui.profile_modified = 1u;
+        return;
+    }
+
+    /* Case 4: Non-pure-UI file (raw DisplayCAL profile OR BASE_PROFILE modified file) */
+    g_ui.use_base_profile = 1u;
+    g_ui.base_lcd = g_ui.work_file.lcd;
+    if (has_ui_magic && (ui_flags & DCAL_UI_FLAG_BASE_PROFILE)) {
+        ui_unpack_sliders(&g_ui.work_file);
+        if (is_abs_disp) {
+            /* v6.48+: work_file.lcd already embeds all deltas and reserved holds displayed val[0..7];
+             * pin base_val = val so initial delta = 0 (ZERO double-apply even if SD removed/swapped!). */
+            for (int i = 0; i < UI_PARAMS; i++)
+                g_ui.base_val[i] = g_ui.val[i];
+        } else {
+            /* Legacy v6.47 file: decompose work_file.lcd so displayed values match actual HW state */
+            ui_decompose_lcd_to_vals(&g_ui.base_lcd, g_ui.base_val);
+            for (int i = 0; i < UI_PARAMS; i++)
+                g_ui.val[i] = g_ui.base_val[i];
+        }
+        g_ui.user_modified = (ui_flags & DCAL_UI_FLAG_PROFILE_MOD) ? 1u : 0u;
+    } else {
+        /* Raw DisplayCAL / external dcal.bin loaded before SD probe completed */
+        g_ui.bypass = (g_ui.work_file.lcd.flags & DCAL_F_BYPASS) ? 1u : 0u;
+        ui_decompose_lcd_to_vals(&g_ui.base_lcd, g_ui.base_val);
+        for (int i = 0; i < UI_PARAMS; i++)
+            g_ui.val[i] = g_ui.base_val[i];
+        g_ui.user_modified = 0u;
+    }
+    g_ui.profile_modified = 1u;
 }
 
 static void ui_trigger_osd_repaint(void);
@@ -496,14 +792,134 @@ static void ui_save_now(void) {
 }
 
 static void ui_trigger_reset(void) {
-    for (int i = 0; i < UI_PARAMS; i++) g_ui.val[i] = 0;
+    for (int i = 0; i < UI_PARAMS; i++) {
+        g_ui.val[i] = 0;
+        g_ui.base_val[i] = 0;
+    }
     g_ui.preset_idx = UI_PRESET_CUSTOM;
     g_ui.bypass = 0u;
     g_ui.hold_bypass = 0u;
     g_ui.unsaved = 0u;
+    g_ui.use_base_profile = 0u;
+    g_ui.profile_modified = 1u;
+    g_ui.profile_off = 1u;
+    g_ui.user_modified = 1u;
+    g_ui.pending_profile_apply = 0u;
     g_ui.drawer_open = 0u;
     (void)ap_dcal_bridge_post_reset();
     ui_request_redraw();
+}
+
+static void ui_disable_profile(void) {
+    /* Turn OFF active SD profile (GREEN -> RED): revert sliders to neutral 0, push uncalibrated neutral HW,
+     * persist PROFILE_OFF cleanly across reopen, and keep master ■ 开/关 (g_ui.bypass) independent! */
+    g_ui.drawer_open = 0u;
+    g_ui.pending_profile_apply = 0u;
+    g_ui.use_base_profile = 0u;
+    g_ui.profile_modified = 1u;
+    g_ui.profile_off = 1u;
+    g_ui.user_modified = 1u;
+    g_ui.preset_idx = UI_PRESET_CUSTOM;
+    g_ui.hold_bypass = 0u;
+    for (int i = 0; i < UI_PARAMS; i++) {
+        g_ui.val[i] = 0;
+        g_ui.base_val[i] = 0;
+    }
+    ui_save_now();
+    ui_request_redraw();
+}
+
+static void ui_restore_sd_profile(int allow_redraw) {
+    if (!g_ui.has_sd_profile)
+        return;
+    uint32_t cur_bypass = g_ui.bypass;
+    g_ui.drawer_open = 0u;
+    ui_apply_sd_profile_to_state();
+    g_ui.bypass = cur_bypass;
+    g_ui.work_file = g_ui.sd_profile;
+    if (cur_bypass)
+        g_ui.work_file.lcd.flags |= (uint32_t)DCAL_F_BYPASS;
+    else
+        g_ui.work_file.lcd.flags &= ~(uint32_t)DCAL_F_BYPASS;
+    if (ui_file_is_pure_ui(&g_ui.work_file)) {
+        if (cur_bypass)
+            g_ui.work_file.reserved[2] |= (uint32_t)(1u << 16);
+        else
+            g_ui.work_file.reserved[2] &= ~(uint32_t)(1u << 16);
+    }
+    (void)ap_dcal_bridge_post_save(&g_ui.work_file);
+    g_ui.unsaved = 0u;
+    if (allow_redraw)
+        ui_request_redraw();
+}
+
+static void ui_click_profile(void) {
+    g_ui.drawer_open = 0u;
+    if (g_ui.has_sd_profile && !g_ui.profile_modified) {
+        /* Currently GREEN (profile active & unmodified) -> toggle OFF immediately (RED, neutral HW) */
+        ui_disable_profile();
+        return;
+    }
+    /* Currently RED (turned OFF, modified, or absent) -> re-probe SD cleanly & restore if valid */
+    g_ui.pending_profile_apply = 1u;
+    ap_dcal_bridge_request_sd_probe();
+    ui_request_redraw();
+}
+
+static void ui_sync_sd_profile(int allow_fast_redraw) {
+    if (!g_ui.open)
+        return;
+    if (ap_dcal_bridge_sd_probe_seq() == g_ui.sd_seen_probe_seq)
+        return;
+    uint32_t pseq = 0u, igen = 0u;
+    uint32_t old_valid = g_ui.has_sd_profile;
+    uint32_t old_mod   = g_ui.profile_modified;
+    uint32_t old_igen  = g_ui.sd_seen_import_gen;
+    g_ui.has_sd_profile = ap_dcal_bridge_get_sd_profile(&g_ui.sd_profile, &pseq, &igen) ? 1u : 0u;
+    g_ui.sd_seen_probe_seq = pseq;
+    g_ui.sd_seen_import_gen = igen;
+
+    if (g_ui.has_sd_profile && igen != old_igen) {
+        /* Brand-new dcal.bin auto-imported from SD card -> immediately reflect GREEN state & values */
+        g_ui.pending_profile_apply = 0u;
+        g_ui.drawer_open = 0u;
+        ui_apply_sd_profile_to_state();
+        if (allow_fast_redraw)
+            ui_request_redraw();
+        return;
+    }
+    if (g_ui.pending_profile_apply) {
+        g_ui.pending_profile_apply = 0u;
+        if (g_ui.has_sd_profile) {
+            ui_restore_sd_profile(allow_fast_redraw);
+            return;
+        }
+        g_ui.profile_modified = 1u;
+        if (allow_fast_redraw && (g_ui.has_sd_profile != old_valid || g_ui.profile_modified != old_mod))
+            ui_request_redraw();
+        return;
+    }
+    if (!g_ui.has_sd_profile) {
+        g_ui.profile_modified = 1u;
+    } else if (!g_ui.profile_off && !g_ui.user_modified) {
+        /* Re-verify active calibration against fresh SD profile so swapped .applied cards cannot stay falsely GREEN */
+        ui_build_file_from_state(&g_ui.work_file);
+        int matches = ui_files_match_lcd(&g_ui.work_file, &g_ui.sd_profile);
+        if (matches) {
+            if (g_ui.profile_modified || !old_valid) {
+                uint32_t cur_bypass = g_ui.bypass;
+                ui_apply_sd_profile_to_state();
+                g_ui.bypass = cur_bypass;
+                g_ui.profile_modified = 0u;
+            }
+        } else {
+            g_ui.profile_modified = 1u;
+        }
+    } else {
+        g_ui.profile_modified = 1u;
+    }
+    if (allow_fast_redraw && (g_ui.has_sd_profile != old_valid || g_ui.profile_modified != old_mod))
+        ui_request_redraw();
 }
 
 static void ui_apply_preset(uint32_t idx) {
@@ -512,11 +928,18 @@ static void ui_apply_preset(uint32_t idx) {
     g_ui.drawer_open = 0u;
     g_ui.focus_zone = FOCUS_DOCK;
     g_ui.dock_on_reset = 0u;
+    g_ui.pending_profile_apply = 0u;
     if (idx > UI_PRESET_CUSTOM) {
-        for (int i = 0; i < UI_PARAMS; i++)
+        g_ui.use_base_profile = 0u;
+        for (int i = 0; i < UI_PARAMS; i++) {
             g_ui.val[i] = ui_preset_vals[idx][i];
+            g_ui.base_val[i] = 0;
+        }
         g_ui.bypass = 0u;
         g_ui.hold_bypass = 0u;
+        g_ui.profile_modified = 1u;
+        g_ui.profile_off = 0u;
+        g_ui.user_modified = 1u;
         ui_push_live(DCAL_DIRTY_ALL);
         ui_save_now();
     } else if (g_ui.unsaved) {
@@ -533,6 +956,10 @@ static void ui_adjust_param(int32_t idx, int32_t new_val) {
     g_ui.preset_idx = UI_PRESET_CUSTOM;
     g_ui.bypass = 0u;
     g_ui.unsaved = 1u;
+    g_ui.profile_modified = 1u;
+    g_ui.profile_off = 0u;
+    g_ui.user_modified = 1u;
+    g_ui.pending_profile_apply = 0u;
     uint32_t dirty = DCAL_DIRTY_GAIN;
     if (idx == UI_P_SAT) dirty = DCAL_DIRTY_MTX2;
     else if (idx == UI_P_GAMMA || idx == UI_P_CONTRAST) dirty = DCAL_DIRTY_GAMMA;
@@ -761,15 +1188,16 @@ static void ui_draw_overlay_on_fb(const fb_ctx_t *fb) {
 
     /* ====================================================================
      * 1. Top Bar (y=0..56, black alpha=68) — hidden during Drag-to-Peek
-     *    4 Slots: < 校色 | 开/关 | 预设 ▼ | 按住对比原色
+     *    5 Slots: < 校色 | ■ 开/关 | 预设 ▼ | ■ 配置文件 | 按住对比原色
      * ==================================================================== */
     if (!g_ui.peeking) {
         fb_fill_rect(fb, 0, TOP_Y0, UI_VW, TOP_Y1, 0, 0, 0, 68);
         fb_fill_rect(fb, 0, TOP_Y1 - 1, UI_VW, TOP_Y1, 112, 112, 112, 128);
-        /* Vertical dividers between the 4 top-bar slots */
-        fb_fill_rect(fb, TOP_X_BACK_END,   14, TOP_X_BACK_END + 1,   42, 112, 112, 112, 136);
-        fb_fill_rect(fb, TOP_X_TOGGLE_END, 14, TOP_X_TOGGLE_END + 1, 42, 112, 112, 112, 136);
-        fb_fill_rect(fb, TOP_X_PRESET_END, 14, TOP_X_PRESET_END + 1, 42, 112, 112, 112, 136);
+        /* Vertical dividers between the 5 top-bar slots */
+        fb_fill_rect(fb, TOP_X_BACK_END,    14, TOP_X_BACK_END + 1,    42, 112, 112, 112, 136);
+        fb_fill_rect(fb, TOP_X_TOGGLE_END,  14, TOP_X_TOGGLE_END + 1,  42, 112, 112, 112, 136);
+        fb_fill_rect(fb, TOP_X_PRESET_END,  14, TOP_X_PRESET_END + 1,  42, 112, 112, 112, 136);
+        fb_fill_rect(fb, TOP_X_PROFILE_END, 14, TOP_X_PROFILE_END + 1, 42, 112, 112, 112, 136);
 
         /* Slot 0: < 校色 / < CAL */
         const char *back_txt = (lang == LANG_EN) ? "< CAL" : "< \xe6\xa0\xa1\xe8\x89\xb2";
@@ -816,10 +1244,29 @@ static void ui_draw_overlay_on_fb(const fb_ctx_t *fb) {
         if (g_ui.focus_zone == FOCUS_TOP && g_ui.top_sel == TOP_PRESET)
             fb_draw_focus_ring(fb, TOP_X_TOGGLE_END + 2, 2, TOP_X_PRESET_END - 2, TOP_Y1 - 2);
 
-        /* Slot 3: 按住对比原色 / 对比原色中 */
+        /* Slot 3: ■ 配置文件 / ■ PROFILE (matching Slot 1's 8x8 indicator square style) */
+        const char *prof_txt = (lang == LANG_EN) ? "PROFILE"
+                                                 : "\xe9\x85\x8d\xe7\xbd\xae\xe6\x96\x87\xe4\xbb\xb6";
+        uint32_t prof_green = (g_ui.has_sd_profile && !g_ui.profile_modified) ? 1u : 0u;
+        int32_t prw = fb_measure_utf8(prof_txt);
+        int32_t prx = TOP_X_PRESET_END + ((TOP_X_PROFILE_END - TOP_X_PRESET_END) - (prw + 14)) / 2;
+        if (prof_green) {
+            fb_fill_rect(fb, prx, 24, prx + 8, 32, 64, 218, 124, 255);
+            fb_draw_utf8(fb, prx + 14, 20, prof_txt, 92, 236, 148, 255);
+        } else {
+            fb_fill_rect(fb, prx, 24, prx + 8, 32, 236, 64, 64, 255);
+            uint8_t tr = g_ui.has_sd_profile ? 236u : 188u;
+            uint8_t tg = g_ui.has_sd_profile ? 240u : 194u;
+            uint8_t tb = g_ui.has_sd_profile ? 248u : 204u;
+            fb_draw_utf8(fb, prx + 14, 20, prof_txt, tr, tg, tb, 255);
+        }
+        if (g_ui.focus_zone == FOCUS_TOP && g_ui.top_sel == TOP_PROFILE)
+            fb_draw_focus_ring(fb, TOP_X_PRESET_END + 2, 2, TOP_X_PROFILE_END - 2, TOP_Y1 - 2);
+
+        /* Slot 4: 按住对比原色 / 对比原色中 */
         const char *cmp_txt;
         if (g_ui.hold_bypass) {
-            fb_fill_rect(fb, TOP_X_PRESET_END + 1, TOP_Y0, UI_VW, TOP_Y1 - 1, 152, 98, 0, 186);
+            fb_fill_rect(fb, TOP_X_PROFILE_END + 1, TOP_Y0, UI_VW, TOP_Y1 - 1, 152, 98, 0, 186);
             cmp_txt = (lang == LANG_SC) ? "\xe5\xaf\xb9\xe6\xaf\x94\xe5\x8e\x9f\xe8\x89\xb2\xe4\xb8\xad"
                     : (lang == LANG_TC) ? "\xe5\xb0\x8d\xe6\xaf\x94\xe5\x8e\x9f\xe8\x89\xb2\xe4\xb8\xad"
                                         : "RAW PREVIEW";
@@ -829,11 +1276,11 @@ static void ui_draw_overlay_on_fb(const fb_ctx_t *fb) {
                                         : "HOLD RAW";
         }
         int32_t cw = fb_measure_utf8(cmp_txt);
-        int32_t cx = TOP_X_PRESET_END + ((UI_VW - TOP_X_PRESET_END) - cw) / 2;
+        int32_t cx = TOP_X_PROFILE_END + ((UI_VW - TOP_X_PROFILE_END) - cw) / 2;
         fb_draw_utf8(fb, cx, 20, cmp_txt,
                      255, g_ui.hold_bypass ? 244 : 232, g_ui.hold_bypass ? 210 : 240, 255);
         if (g_ui.focus_zone == FOCUS_TOP && g_ui.top_sel == TOP_COMPARE)
-            fb_draw_focus_ring(fb, TOP_X_PRESET_END + 2, 2, UI_VW - 2, TOP_Y1 - 2);
+            fb_draw_focus_ring(fb, TOP_X_PROFILE_END + 2, 2, UI_VW - 2, TOP_Y1 - 2);
 
         /* ================================================================
          * 2. Drop-down Preset Drawer (y=56..108, black alpha=119)
@@ -1078,6 +1525,22 @@ int32_t ap_dcal_ui_pre_present(void *dst_bmp, void *copy_src_bmp) {
 static void ui_trigger_osd_repaint(void) {
     void *ge = dcal_ui_gfxeng_plt();
     if (ge) {
+        __atomic_store_n(&g_ui.gfxeng, ge, __ATOMIC_RELEASE);
+        ((volatile uint8_t *)ge)[0x310] = 0u;
+        ((volatile uint8_t *)ge)[0x32a] = 0u;
+    }
+    __asm__ volatile ("dmb ish" ::: "memory");
+    dcal_ui_draw_state_var = 0u;
+}
+
+/* Worker-thread safe UI wakeup called from ap_dcal_bridge.c after async SD probe/import completes.
+ * ZERO Sony PLT calls; simply clears dirty flags & draw_state=0 so Sony's static-Playback UI loop
+ * runs port_dcal_ui_draw_fb() -> ui_sync_sd_profile(0) -> ap_dcal_ui_pre_present() automatically. */
+void ap_dcal_ui_on_sd_probe_done(void) {
+    if (!__atomic_load_n(&g_ui.open, __ATOMIC_ACQUIRE))
+        return;
+    void *ge = __atomic_load_n(&g_ui.gfxeng, __ATOMIC_ACQUIRE);
+    if (ge) {
         ((volatile uint8_t *)ge)[0x310] = 0u;
         ((volatile uint8_t *)ge)[0x32a] = 0u;
     }
@@ -1092,6 +1555,7 @@ static void ui_open_overlay(void) {
         g_ui.pre_present_registered = 1u;
     }
     ui_load_state_from_bridge();
+    ap_dcal_bridge_request_sd_probe();
     g_ui.lang = ui_cur_lang();
     const volatile uint32_t *m = native_mode();
     g_ui.open_mode = m ? *m : 0u;
@@ -1129,6 +1593,7 @@ static void ui_close_overlay(void) {
     g_ui.open = 0u;
     __asm__ volatile ("dmb ish" ::: "memory");
     g_ui.pending_open = 0u;
+    g_ui.pending_profile_apply = 0u;
     g_ui.need_menu_close_retry = 0u;
     g_ui.skip_next_pre_present = 0u;
     g_ui.drawer_open = 0u;
@@ -1202,22 +1667,35 @@ uint32_t port_dcal_menu_get_val(void) {
     return 0u;
 }
 
+static void ui_menu_reset_all(uint32_t mark_clicked) {
+    g_ui.menu_reset_just_clicked = mark_clicked;
+    g_ui.pending_open = 0u;
+    g_ui.need_menu_close_retry = 0u;
+    ap_dcal_stage0_enable();
+    for (int i = 0; i < UI_PARAMS; i++) {
+        g_ui.val[i] = 0;
+        g_ui.base_val[i] = 0;
+    }
+    g_ui.preset_idx = UI_PRESET_CUSTOM;
+    g_ui.bypass = 0u;
+    g_ui.hold_bypass = 0u;
+    g_ui.unsaved = 0u;
+    g_ui.use_base_profile = 0u;
+    g_ui.profile_modified = 1u;
+    g_ui.profile_off = 1u;
+    g_ui.user_modified = 1u;
+    (void)ap_dcal_bridge_post_reset();
+}
+
 void port_dcal_menu_set_val(uint32_t raw) {
     if (raw == 0u) {
         g_ui.menu_reset_just_clicked = 0u;
+        ap_dcal_stage0_enable();
+        ap_dcal_bridge_request_sd_probe();
         if (!g_ui.open)
             g_ui.pending_open = 1u;
     } else if (raw == 1u) {
-        g_ui.menu_reset_just_clicked = 1u;
-        g_ui.pending_open = 0u;
-        g_ui.need_menu_close_retry = 0u;
-        ap_dcal_stage0_enable();
-        for (int i = 0; i < UI_PARAMS; i++) g_ui.val[i] = 0;
-        g_ui.preset_idx = UI_PRESET_CUSTOM;
-        g_ui.bypass = 0u;
-        g_ui.hold_bypass = 0u;
-        g_ui.unsaved = 0u;
-        (void)ap_dcal_bridge_post_reset();
+        ui_menu_reset_all(1u);
     }
 }
 
@@ -1227,19 +1705,12 @@ void port_dcal_menu_commit(uint32_t alias) {
             g_ui.menu_reset_just_clicked = 0u;
             return;
         }
+        ap_dcal_stage0_enable();
+        ap_dcal_bridge_request_sd_probe();
         if (!g_ui.open && g_ui.pending_open == 0u)
             g_ui.pending_open = 1u;
     } else if (alias == 0xca4u) {
-        g_ui.menu_reset_just_clicked = 0u;
-        g_ui.pending_open = 0u;
-        g_ui.need_menu_close_retry = 0u;
-        ap_dcal_stage0_enable();
-        for (int i = 0; i < UI_PARAMS; i++) g_ui.val[i] = 0;
-        g_ui.preset_idx = UI_PRESET_CUSTOM;
-        g_ui.bypass = 0u;
-        g_ui.hold_bypass = 0u;
-        g_ui.unsaved = 0u;
-        (void)ap_dcal_bridge_post_reset();
+        ui_menu_reset_all(0u);
     }
 }
 
@@ -1248,6 +1719,8 @@ void port_dcal_menu_commit(uint32_t alias) {
  * ============================================================================ */
 
 int32_t port_dcal_ui_draw_fb(void *gfxeng) {
+    if (gfxeng)
+        __atomic_store_n(&g_ui.gfxeng, gfxeng, __ATOMIC_RELEASE);
     if (!g_ui.open && g_ui.pending_open != 0u) {
         if (!g_ui.screen_mgr || !screen_mgr_has_menu_open(g_ui.screen_mgr)) {
             ui_open_overlay();
@@ -1272,6 +1745,7 @@ int32_t port_dcal_ui_draw_fb(void *gfxeng) {
         }
     }
     if (g_ui.open) {
+        ui_sync_sd_profile(0);
         const volatile uint32_t *m = native_mode();
         uint32_t cur_m = m ? *m : 0u;
         if (cur_m != g_ui.open_mode || (g_ui.screen_mgr && screen_mgr_has_menu_open(g_ui.screen_mgr))) {
@@ -1344,6 +1818,8 @@ static void ui_handle_enter(void) {
                 g_ui.focus_zone = FOCUS_DRAWER;
             }
             ui_request_redraw();
+        } else if (g_ui.top_sel == TOP_PROFILE) {
+            ui_click_profile();
         } else if (g_ui.top_sel == TOP_COMPARE) {
             ui_toggle_compare();
         }
@@ -1388,6 +1864,7 @@ uint32_t port_dcal_ui_dispatch_event(void *screen_mgr, void *ev, uint32_t w2, ui
         ui_close_overlay();
         return dcal_ui_dispatch_event_orig(screen_mgr, ev, w2, w3);
     }
+    ui_sync_sd_profile(1);
     if (ev_type != 0u)
         return dcal_ui_dispatch_event_orig(screen_mgr, ev, w2, w3);
 
@@ -1516,6 +1993,8 @@ uint32_t port_dcal_ui_dispatch_event(void *screen_mgr, void *ev, uint32_t w2, ui
 uint32_t port_dcal_ui_dispatch_event_sys(void *screen_mgr, void *ev, uint32_t w2, uint32_t w3) {
     if (screen_mgr)
         g_ui.screen_mgr = screen_mgr;
+    if (g_ui.open)
+        ui_sync_sd_profile(1);
     uint32_t r = dcal_ui_dispatch_event_orig(screen_mgr, ev, w2, w3);
     if (!g_ui.open && (g_ui.pending_open == 1u || g_ui.need_menu_close_retry))
         ui_try_close_main_menu(screen_mgr);
@@ -1538,7 +2017,7 @@ static void ui_handle_touch_press(int32_t x, int32_t y) {
     g_ui.touch_down = 1u;
     g_ui.touch_mode = TOUCH_NONE;
 
-    /* 1. Top Bar (y = 0..56): 4 slots */
+    /* 1. Top Bar (y = 0..56): 5 slots */
     if (y < TOP_Y1) {
         if (x < TOP_X_BACK_END) {
             uint32_t tid = g_ui.touch_id;
@@ -1548,6 +2027,7 @@ static void ui_handle_touch_press(int32_t x, int32_t y) {
             return;
         }
         if (x < TOP_X_TOGGLE_END) {
+            g_ui.drawer_open = 0u;
             g_ui.focus_zone = FOCUS_TOP;
             g_ui.top_sel = TOP_TOGGLE;
             ui_toggle_enable();
@@ -1564,7 +2044,15 @@ static void ui_handle_touch_press(int32_t x, int32_t y) {
             ui_request_redraw();
             return;
         }
-        /* Slot 3: 按住对比原色 (hold to compare raw) */
+        if (x < TOP_X_PROFILE_END) {
+            g_ui.drawer_open = 0u;
+            g_ui.focus_zone = FOCUS_TOP;
+            g_ui.top_sel = TOP_PROFILE;
+            ui_click_profile();
+            return;
+        }
+        /* Slot 4: 按住对比原色 (hold to compare raw) */
+        g_ui.drawer_open = 0u;
         g_ui.focus_zone = FOCUS_TOP;
         g_ui.top_sel = TOP_COMPARE;
         g_ui.touch_mode = TOUCH_COMPARE;
@@ -1699,6 +2187,7 @@ void port_dcal_ui_post_mouse_press(void *ws, uint32_t id, uint32_t btn, const vo
         return;
     }
     if (!g_ui.touch_down) {
+        ui_sync_sd_profile(1);
         g_ui.touch_id = id;
         ui_handle_touch_press(g_ui.touch_x, g_ui.touch_y);
     }

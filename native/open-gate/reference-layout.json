@@ -1,7 +1,7 @@
 {
   "schema": 3,
   "feature": "open-gate-and-35k-pure-firmware-branch",
-  "target": "Sony ILCE-7M4 (A7 IV) 6.02-derived unified layout (aligned to main 6.39: OpenGate + 3.5K/5.8K + Native 17^3 VFX MLUT 3D-LUT + In-Camera LCD Color Calibration + 3.5K OG Photo-mode playback fix + Still-Photo 4-dial Custom Creative Look + Auto Review Custom Creative Look fix + Exposure Waveform V2 & Histogram Level Overlay)",
+  "target": "Sony ILCE-7M4 (A7 IV) 6.02-derived unified layout (OpenGate + 3.5K/5.8K + Native 17^3 VFX MLUT 3D-LUT + Album Playback 3D-LUT + LCD Color Calibration + 4KFF Log Split + Dual-Path SD/CFexpress Media + RemotePresenter MenuDB Filter + Exposure Waveform V2)",
   "pure_firmware_branch": true,
   "runtime_injection_eliminated": true,
   "ap": {
@@ -71,6 +71,74 @@
       "0x32edf8c": {"entry": "port_sequence_return", "chain_target": "0x8f91100"},
       "0x35f8e30": {"entry": "port_cp_movie_format", "chain_target": "0x35ed6e0"},
       "0x35f8e44": {"entry": "port_cp_movie_format_epilogue", "original_bytes": "f35341a9"}
+    },
+    "str_power_lifecycle_hooks": {
+      "purpose": "STR Suspend / Boot / Resume / Power-Off-Cancel CP-ready lifecycle hooks across Photo, Movie, and Playback modes",
+      "0x34b84dc": {"entry": "port_seq_power_off_enter", "chain_target": "0x34b8060"},
+      "0x317ac44": {"entry": "port_seq_boot_done", "chain_target": "0x37259a8"},
+      "0x34ba614": {"entry": "port_seq_power_on_done", "chain_target": "0x35a850c"},
+      "0x34ba54c": {"entry": "port_seq_power_off_cancel_done", "original_bytes": "c0035fd6", "branch": "B"}
+    },
+    "remote_presenter_menu_filter_hook": {
+      "on_camera_verified": true,
+      "source": "native/open-gate/src/ap/event_bridge.S",
+      "hook_va": "0x024506b8",
+      "original_bytes": "fd7bbea9",
+      "entry": "og_remote_presenter_is_menu_supported_hook",
+      "resume_va": "0x024506bc",
+      "filtered_pub_ids_count": 12,
+      "filtered_pub_ids": ["0x01e", "0x020", "0x048", "0x09a", "0x122", "0x41a", "0x430", "0x433", "0x448", "0x449", "0x44a", "0x44b"],
+      "purpose": "Filter all 12 custom-repurposed MenuDB leaves out of Sony PTP RemotePresenter::is_menu_supported (0x024506b8; zero in-camera MenuDB UI callers), preventing PTP 0xD203/0xD252 set_data_enum<u8, 4u> overflow when switching Still Format to HEIF"
+    },
+    "media_dual_paths": {
+      "on_camera_verified": true,
+      "sources": [
+        "native/open-gate/src/ap/ap_common_util.h",
+        "native/open-gate/src/ap/ap_media_dual_paths.c",
+        "native/open-gate/src/ap/ap_media_dual_paths_stub.S"
+      ],
+      "purpose": "Dual-path SD (kind=3) + CFexpress Type A (kind=9) scanner/importer for Custom Creative Look (CLOOK), Native 3D-LUT (LUT), and Custom Sound (SOUND), plus deferred CSND cold-boot initialization",
+      "hooks": {
+        "0x090327f4": {"entry": "port_clook_library_scan", "chain_target": "0x090347a4", "branch": "BL"},
+        "0x09034e04": {"entry": "stub_clook_build_import_path", "original_bytes": "49078052", "resume_va": "0x09034ed8", "branch": "B"},
+        "0x08f83018": {"entry": "port_lut_list_files", "chain_target": "0x03139794", "branch": "BL"},
+        "0x031a0a60": {"entry": "port_lut_read_file", "chain_target": "0x0313985c", "branch": "BL"},
+        "0x08f94064": {"entry": "port_csnd_scan_wavs", "chain_target": "0x08f93294", "branch": "BL"},
+        "0x08f94090": {"entry": "port_csnd_import_sd", "chain_target": "0x08f93590", "branch": "BL"}
+      },
+      "csnd_lifecycle_guards": {
+        "0x08f98228": {"original": "68000054", "new": "1f2003d5", "purpose": "Accept MID 0x60a==2 in Movie/S&Q during csnd_menu_electronic_commit"},
+        "0x08f938b8": {"original": "d7ffff17", "new": "0c000014", "purpose": "Accept MID 0x60a==2 in Movie/S&Q without returning SS_ARG"},
+        "prohibition_sentinel_0x1086": "Use Sony unrestricted sentinel 0x1086 at +0x74 across custom sound aliases 5607..5630",
+        "deferred_cold_init": "csnd_ensure_cold_init deferred 150 ticks (3.0 s) after og_cp_power_ready() once StorageSequenceManager workers [mgr+0x1b40]/[mgr+0x1c90] are populated"
+      }
+    },
+    "vdf_aspect_refresh_preservation": {
+      "source": "native/open-gate/src/ap/movie_adapter.c",
+      "purpose": "Preserve active VDF blank, pending VDF 0x014b aspect layout refresh, and pre-apply/post-unblank timers across Menu->LiveView exit transitions in 4KFF -> 4KOG"
+    },
+    "cdng_res_menu_expansion": {
+      "sources": [
+        "native/open-gate/src/ap/native_menu.h",
+        "native/open-gate/src/ap/native_menu.c",
+        "native/open-gate/src/ap/movie_port.c",
+        "native/open-gate/src/ap/movie_adapter.c"
+      ],
+      "mid32_rows": 6,
+      "table_symbol": "og_cdng_res_rows",
+      "extra_aliases": {"7k_ff_16_9": 5652, "7k_og_3_2": 5653},
+      "live_disable_indices": ["0xfff8", "0xfff7", "0xfff6", "0xfff5", "0xfff4", "0xfff3", "0xfff2", "0xfff1"],
+      "caution_uxc_ids": {
+        "need_rdc6": "0x0204e8fb",
+        "58k_pal50_only": "0x0204e8fc",
+        "fps_unsupported": "0x0204e8fd"
+      }
+    },
+    "album_playback_3d_lut_hooks": {
+      "0x35bf0d4": "ap_bb_set_lut",
+      "0x35bf0e4": "ap_bb_set_lookname",
+      "0x35bf358": "ap_bb_seq1c5_sync",
+      "0x31c4044": {"entry": "port_pblut_send_lut_dmm", "chain_target": "0x313a310"}
     },
     "infra_sync_serialization_hooks": {
       "target_fn": "0x35ed6e0",
@@ -368,7 +436,13 @@
       "dial_lock_not_locked": "0x1be8044",
       "dial_exec_59b_cont": "0x1be81f0",
       "dial_exec_assert_cont": "0x1be80c0",
-      "dial_exec_done_cont": "0x1be7fec"
+      "dial_exec_done_cont": "0x1be7fec",
+      "stock_rp_is_menu_supported_cont": "0x24506bc",
+      "stock_movie_rec_time_cont": "0x241ccb0",
+      "csnd_native_manager_get_sym": "0x3241cf0",
+      "csnd_maintenance_after_exec_sym": "0x8f97bcc",
+      "csnd_ap_state_sym": "0x8fc8008",
+      "mp_clook_import_path_cont": "0x09034ed8"
     }
   },
   "mpr": {
@@ -473,6 +547,51 @@
         "save_slot_va": "0x015667e0",
         "mutex_id": 30,
         "purpose": "Avoid pushing to SP before calling 0x00ba5bff so 0x00112e96 ldr r2,[sp,#0x108] reads exact caller frame_id [SP_4484bc+0xB0] for 4K FF 0x5002 N1WO binding"
+      },
+      "log_split_4kff_routing": {
+        "on_camera_verified": true,
+        "sources": [
+          "native/open-gate/vfx_mlut.c",
+          "native/open-gate/og_cp_gates.S"
+        ],
+        "gates3_jump_slots": {
+          "og_cp_apply_4slot_proxy_target": "k60_4kff_apply_4slot",
+          "og_cp_r356_tcalc_proxy_target": "k60_4kff_tcalc_patch"
+        },
+        "purpose": "Route 4KFF S/HS Log Shooting Main Rec (IMYCO0) to pure S-Log3 3840x2160 SRC1 (lut=0) and LCD/EVF/HDMI (IMYCO1..3) to LUT-applied 1920x1080 SRC2 (lut=1) while scrubbing unused SRC2/SRC3 slots and confirming via og_proxy_frame"
+      },
+      "vef_playback_lut_and_ei_gain": {
+        "on_camera_verified": true,
+        "source": "native/open-gate/vfx_mlut.c",
+        "vef_bss_state_range": "0x01566800..0x0156682f",
+        "colorbar_0167_bypass_patch": {
+          "va": "0x001a3812",
+          "original": "04d1",
+          "new": "04e0",
+          "purpose": "Bypass SendVEF_SetEffectColorbar in SequenceAsync_SetBaseSetting so CMD 0x0167 updates VEF playback cleanly without blocking"
+        },
+        "ei_gain_clip": {
+          "reg_offset": "+0x31C",
+          "value": "0x7FFF",
+          "unity_bypass": "Keep +0x300 bypassed (0) when ei == base_iso to preserve full 15-bit RGB range during VEF playback"
+        }
+      },
+      "stream_select_tailcall_gate8": {
+        "on_camera_verified": true,
+        "sources": [
+          "native/open-gate/hs58k_pipeline.c",
+          "native/open-gate/hs58k_pipeline_hooks.S"
+        ],
+        "hook_va": "0x00a1e48e",
+        "trampoline": "k60_stream_select",
+        "helper": "k60_stream_select_try",
+        "stock_tail_target": "0x0042feb5",
+        "r356_gate8_va": "0x00112a8e",
+        "purpose": "Unconditionally restore original SP/r7/lr=0x00a1e493 and tail-call stock 0x0042feb5 on non-5.8K paths so R356 Gate 8 provenance succeeds after 5.8K PAL 50p"
+      },
+      "cmd4000_chain": {
+        "hooks": ["0x003042e8", "0x0030c414"],
+        "order": ["hsb_cmd4000_*_bridge", "cdng_cmd4000_*_bridge", "dcal_cmd4000_*_tramp", "og_gate_cmd4000_*"]
       }
     },
     "rw_shadow_pool": {
@@ -555,8 +674,27 @@
   "dmmcfg": {
     "bytes": 42976,
     "dmmwb4688_v1_design": "native/open-gate/designs/dmmwb4688_v1.json",
+    "k60_key1578_end_offset": "0x3f84",
+    "pool_0x0b_hsb": {
+      "offset": "0x1db0",
+      "pid": 11,
+      "parent": "0x21",
+      "key": "0x6a",
+      "buffers": 10,
+      "added_buffers": 3,
+      "unit_bytes": 192512
+    },
+    "pool_0x0c_hsb": {
+      "offset": "0x2558",
+      "pid": 12,
+      "parent": "0x22",
+      "key": "0x203",
+      "buffers": 7,
+      "added_buffers": 3,
+      "unit_bytes": 2793472
+    },
     "pool_0xaa": {
-      "offset": "0x922c",
+      "offset": "0x92a4",
       "pid": 170,
       "parent": "0x712",
       "key": "0x8ff",
@@ -564,7 +702,7 @@
       "unit_bytes": 30277632,
       "total_bytes": 242221056,
       "unit_remap": "0x446->0x587 repurposed to 0x43f->0x8ff (5.7K OG output, fixes S-Log3/3D-LUT 0xffff8026 DMM OOM)",
-      "dropped_dead_unit_rows": 17
+      "dropped_dead_unit_rows": 25
     }
   },
   "avcam": {
@@ -580,6 +718,14 @@
   },
   "uxc": {
     "string_builder": "native/open-gate/build_og_uxc.py",
-    "hs_hd_icon_builder": "native/open-gate/build_hs_hd_icon_uxc.py"
+    "hs_hd_icon_builder": "native/open-gate/build_hs_hd_icon_uxc.py",
+    "movie_format_names": {
+      "0x021c6e00": "XAVC S 4K FF",
+      "0x021c6e01": "XAVC HS 4K FF",
+      "0x0204e894": "XAVC S 4K OG",
+      "0x0204e895": "XAVC S 5.7K OG",
+      "0x0204e898": "XAVC S 3.5K->HD",
+      "0x0204e899": "XAVC HS 3.5K->HD"
+    }
   }
 }

@@ -25,8 +25,6 @@ extern int og_manual_apsc_crop_active(void);
 extern int og_35k_hd_active(void);
 extern int og_fps_lock_hs4k_active(void);
 extern int og_fps_lock_s4k_kind(void);
-extern int og_sq_mode_active(void);
-extern int og_movie_dial_active(void);
 extern int og_live_movie_active(void);
 extern int og_movie_or_still_menu_allowed(void);
 extern uint32_t og_deferred_custom_raw(void);
@@ -38,6 +36,8 @@ extern int og_r358_ff_active(void);
 extern uint32_t og_movie_adapter_active_mode(void);
 extern void og_build_ordinary_hint(const og_native_values *native, og_mode mode,
                                    const og_movie_observation *obs, og_movie_config *out);
+extern uint32_t ap_cdng_option_disabled_reason(uint32_t alias);
+extern uint32_t ap_cdng_dis_idx_disabled(uint32_t dis_idx);
 
 static _Alignas(8) uint8_t leaf_image[0xc0], rows[15u + OG_NATIVE_EXTRA_ROWS][0x80];
 _Alignas(8) uint8_t og_native_option_cache[(OG_NATIVE_CACHE_MAX_ALIAS + 1u) * 24];
@@ -68,6 +68,34 @@ const uint32_t og_s4k60_rec60_rows[3u + OG_NATIVE_REC60_EXTRA_ROWS][32] = {
     S4K60_ROW(0x000000edu, 0x0200a0d7u, 0x0200a0d7u, 0xffffffffu, 0xffffffffu, 0x0000005eu, 0x0000001eu, 0x001200b7u),
 };
 #undef S4K60_ROW
+
+/* v6.58: Statically built 6-row table for MID 32 (PRM 0x550, RAW Video Resolution).
+ * 100% pure 32-bit integers (768 B, ZERO pointers / ZERO relocations -> ASLR-safe), pointed to
+ * directly by MID 32 leaf @ 0x59145b8 (+0x54=6, existing RELA 0x5914610 -> og_cdng_res_rows).
+ * Rows [0..3] match patched stock 0x3febe70..0x3fec070 byte-for-byte; rows [4..5] extend
+ * MID 32 with aliases 5652 (7K FF 16:9) & 5653 (7K 3:2 OG) without touching active MID 181 @ 0x3fec070. */
+#define CDNG_RES_ROW(alias, title, help, raw_val, dis_word) \
+    { (alias), (alias), (title), 0xffffffffu, (help), 0xffffffffu, 0x000004cfu, 0x00000100u, \
+      0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu, 0x00000000u, (raw_val), 0x00000550u, 0x00004e21u, \
+      0x00004e21u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, \
+      0x00000000u, 0x00000000u, 0x00010000u, 0x00360036u, 0x00550029u, (dis_word), 0x0000004fu, 0x00000000u }
+
+const uint32_t og_cdng_res_rows[OG_NATIVE_CDNG_RES_ROWS][32] = {
+    /* [0] 2.3K 16:9     (raw=0, alias=0x007a, dis=0x00121086) */
+    CDNG_RES_ROW(0x0000007au, 0x0204e8dbu, 0x0204e8dcu, 0u, 0x00121086u),
+    /* [1] 3.5K OG 3:2   (raw=1, alias=0x007b, dis=0x00121086) */
+    CDNG_RES_ROW(0x0000007bu, 0x0204e8ddu, 0x0204e8deu, 1u, 0x00121086u),
+    /* [2] S35 4.6K 16:9 (raw=2, alias=0x007c, dis=0x0012fff8: RDC6 ONLY) */
+    CDNG_RES_ROW(0x0000007cu, 0x0204e8dfu, 0x0204e8e0u, 2u, 0x0012fff8u),
+    /* [3] 5.8K 1.2x     (raw=3, alias=0x007d, dis=0x0012fff7: RDC6 + PAL 50p ONLY) */
+    CDNG_RES_ROW(0x0000007du, 0x0204e8f5u, 0x0204e8f6u, 3u, 0x0012fff7u),
+    /* [4] 7K FF 16:9    (raw=4, alias=5652,   dis=0x0012fff6: RDC6 ONLY, 24/25/30p) */
+    CDNG_RES_ROW(OG_NATIVE_ALIAS_CDNG_7K_FF, 0x0204e8f7u, 0x0204e8f8u, 4u, 0x0012fff6u),
+    /* [5] 7K 3:2 OG     (raw=5, alias=5653,   dis=0x0012fff5: RDC6 ONLY, 24/25p) */
+    CDNG_RES_ROW(OG_NATIVE_ALIAS_CDNG_7K_OG, 0x0204e8f9u, 0x0204e8fau, 5u, 0x0012fff5u),
+};
+#undef CDNG_RES_ROW
+_Static_assert(sizeof(og_cdng_res_rows) == 768u, "og_cdng_res_rows must be 768 bytes");
 extern uint8_t port_option_cache[sizeof og_native_option_cache]
     __attribute__((alias("og_native_option_cache")));
 static og_movie_switch *engine;
@@ -178,6 +206,16 @@ DEF_DIS_S4K(0x79, 2) DEF_DIS_S4K(0x7a, 2)
 DEF_DIS_S4K(0x7c, 1) DEF_DIS_S4K(0x7d, 1)
 DEF_DIS_S4K(0x7b, 3) DEF_DIS_S4K(0x7e, 3) DEF_DIS_S4K(0x7f, 3) DEF_DIS_S4K(0x80, 3)
 
+/* v6.58: Live per-option disable predicates for MID 32 (4.6K/5.8K/7K FF/7K OG) & MID 30 (25p/30p/50p/60p). */
+static int dis_cdng_46k(void)   { return ap_cdng_dis_idx_disabled(0x0012fff8u) ? 1 : 0; }
+static int dis_cdng_58k(void)   { return ap_cdng_dis_idx_disabled(0x0012fff7u) ? 1 : 0; }
+static int dis_cdng_7kff(void)  { return ap_cdng_dis_idx_disabled(0x0012fff6u) ? 1 : 0; }
+static int dis_cdng_7kog(void)  { return ap_cdng_dis_idx_disabled(0x0012fff5u) ? 1 : 0; }
+static int dis_cdng_fps25(void) { return ap_cdng_option_disabled_reason(0x0072u) ? 1 : 0; }
+static int dis_cdng_fps30(void) { return ap_cdng_option_disabled_reason(0x0073u) ? 1 : 0; }
+static int dis_cdng_fps50(void) { return ap_cdng_option_disabled_reason(0x0074u) ? 1 : 0; }
+static int dis_cdng_fps60(void) { return ap_cdng_option_disabled_reason(0x0075u) ? 1 : 0; }
+
 /* Force PC-relative adrp+add materialization (forbids Clang switch-to-pointer-table optimization
  * which would embed non-relocated static VAs in .rodata and break ASLR at runtime!). */
 static inline og_native_predicate pic_pred(og_native_predicate fn)
@@ -223,6 +261,14 @@ og_native_predicate og_native_option_predicate(uint32_t index)
     if (index == OG_NATIVE_DISABLE_INDEX_FF_HS) return pic_pred(og_native_menu_disabled_ff_hs4k);
     if (index == OG_NATIVE_DISABLE_INDEX_58K_4K) return pic_pred(og_native_menu_disabled_58k_4k);
     if (index == OG_NATIVE_DISABLE_INDEX_58K_HD) return pic_pred(og_native_menu_disabled_58k_hd);
+    if (index == OG_NATIVE_DISABLE_INDEX_CDNG_46K) return pic_pred(dis_cdng_46k);
+    if (index == OG_NATIVE_DISABLE_INDEX_CDNG_58K) return pic_pred(dis_cdng_58k);
+    if (index == OG_NATIVE_DISABLE_INDEX_CDNG_7KFF) return pic_pred(dis_cdng_7kff);
+    if (index == OG_NATIVE_DISABLE_INDEX_CDNG_7KOG) return pic_pred(dis_cdng_7kog);
+    if (index == OG_NATIVE_DISABLE_INDEX_CDNG_FPS25) return pic_pred(dis_cdng_fps25);
+    if (index == OG_NATIVE_DISABLE_INDEX_CDNG_FPS30) return pic_pred(dis_cdng_fps30);
+    if (index == OG_NATIVE_DISABLE_INDEX_CDNG_FPS50) return pic_pred(dis_cdng_fps50);
+    if (index == OG_NATIVE_DISABLE_INDEX_CDNG_FPS60) return pic_pred(dis_cdng_fps60);
     if (index == 0x230u) return pic_pred(port_proxy_opt_on_disabled); /* PRM 0x5a7 Proxy Recording ON (value 0) */
     if (index == 0x23bu) return pic_pred(port_apsc_opt_on_disabled);  /* PRM 0x5aa APS-C S35 On (value 0) */
     if (index == 0x23cu) return pic_pred(port_apsc_opt_auto_disabled);/* PRM 0x5aa APS-C S35 Auto (value 1) */
@@ -333,8 +379,6 @@ void og_native_menu_set(uint32_t value)
     }
 }
 
-void og_native_menu_cancel(void) { staged = 0; staged_age = 0; }
-
 void og_native_menu_tick_cleanup(void)
 {
     if (!staged) return;
@@ -438,6 +482,24 @@ static void install_s4k60_recset_menu(void *option_map, void *parent_map,
                        opts, parents, canon, OG_NATIVE_REC60_EXTRA_ROWS);
 }
 
+static void install_cdng_res_menu(void *option_map, void *parent_map,
+                                  void *secondary_map, void *canonical_map)
+{
+    /* MID 32 leaf @ 0x59145b8 points directly to og_cdng_res_rows[6] in Stage 1C.
+     * Register the 2 new option aliases (5652 = 7K FF 16:9, 5653 = 7K 3:2 OG) into all 4 registries
+     * with parent = 32u so 0x01c0699c NOP renders native UXC titles in BOTH main-menu & submenu. */
+    struct menu_opt_pair opts[OG_NATIVE_CDNG_RES_EXTRA_ROWS];
+    struct menu_alias_pair parents[OG_NATIVE_CDNG_RES_EXTRA_ROWS], canon[OG_NATIVE_CDNG_RES_EXTRA_ROWS];
+    for (unsigned i = 0; i < OG_NATIVE_CDNG_RES_EXTRA_ROWS; i++) {
+        uint32_t a = og_cdng_res_rows[4u + i][0];
+        opts[i] = (struct menu_opt_pair){ a, 0u, og_cdng_res_rows[4u + i] };
+        parents[i] = (struct menu_alias_pair){ a, 32u };
+        canon[i] = (struct menu_alias_pair){ a, a };
+    }
+    register_menu_rows(option_map, parent_map, secondary_map, canonical_map,
+                       opts, parents, canon, OG_NATIVE_CDNG_RES_EXTRA_ROWS);
+}
+
 int og_native_menu_install(const void *source, void *leaf_map, void *option_map,
                            void *parent_map, void *secondary_map, void *canonical_map,
                            const uint32_t titles[OG_NATIVE_EXTRA_ROWS])
@@ -538,5 +600,6 @@ int og_native_menu_install(const void *source, void *leaf_map, void *option_map,
                        options, parents, canonical, OG_NATIVE_EXTRA_ROWS);
     ptr(node, 40, leaf_image);
     install_s4k60_recset_menu(option_map, parent_map, secondary_map, canonical_map);
+    install_cdng_res_menu(option_map, parent_map, secondary_map, canonical_map);
     return 1;
 }

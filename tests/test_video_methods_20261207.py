@@ -1,4 +1,4 @@
-"""Offline unit tests for OpenGate, 3.5K OG/HD, 4K60 FF, popup suppression & card-speed bypass."""
+"""Offline unit tests for OpenGate, 3.5K/5.8K, 4K60 FF, LUT/DCAL/Playback-LUT, USB SSD, Waveform V2, HSB & RAW Video."""
 from __future__ import annotations
 
 import importlib.util
@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import py_compile
 import struct
+import sys
 
 import pytest
 
@@ -20,6 +21,7 @@ def _load_module(name: str, path: Path):
     spec = importlib.util.spec_from_file_location(name, path)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
     spec.loader.exec_module(mod)
     return mod
 
@@ -151,12 +153,12 @@ def test_og_uxc_extends_all_languages_and_preserves_existing(tmp_path: Path):
         assert parsed[0x0204E886] == "entry_0"
         assert parsed[0x0204E88F] == "entry_9"
         assert parsed[0x0204E890] == expected_title
-        assert parsed[0x0204E894] == "XAVC S 4K 3:2 24/25P"
-        assert parsed[0x0204E895] == "XAVC S 5.7K 3:2 24/25P"
+        assert parsed[0x0204E894] == "XAVC S 4K OG"
+        assert parsed[0x0204E895] == "XAVC S 5.7K OG"
         assert parsed[0x0204E896] == "XAVC HS 3.5K OG"
         assert parsed[0x0204E897] == "XAVC S 3.5K OG"
-        assert parsed[0x0204E898] == "XAVC S 3.5K HD"
-        assert parsed[0x0204E899] == "XAVC HS 3.5K HD"
+        assert parsed[0x0204E898] == "XAVC S 3.5K->HD"
+        assert parsed[0x0204E899] == "XAVC HS 3.5K->HD"
         assert parsed[0x0204E89A] == expected_pp
         assert parsed[0x0204E89B] == expected_proxy
         assert parsed[0x0204E89C] == "XAVC HS 5.8K->4K"
@@ -233,8 +235,8 @@ def test_ff_menu_uxc_roundtrip_and_idempotency(flags: int, count: int, threshold
     patched = mod.patch_ff_bank(raw)
     _, rows = mod.parse_uxc7(patched)
     assert rows[0x1E1C6000] == "Stock 0"
-    assert rows[0x1E1C6E00] == "XAVC S 4K 60/50P FF"
-    assert rows[0x1E1C6E01] == "XAVC HS 4K 60/50P FF"
+    assert rows[0x1E1C6E00] == "XAVC S 4K FF"
+    assert rows[0x1E1C6E01] == "XAVC HS 4K FF"
     assert mod.patch_ff_bank(patched) == patched
 
     in_dir = tmp_path / f"in_{flags}"
@@ -291,8 +293,42 @@ def test_open_gate_manifest_designs_and_builders():
     vfx_src = (OG_DIR / "vfx_mlut.c").read_text("utf-8")
     assert "0x00549D64u" in vfx_src and "((fn_mtx_t)0x00549F50u)" not in vfx_src
     assert "g[0x200u / 4u] != 0u" in vfx_src
+    assert "k60_4kff_apply_4slot" in vfx_src and "k60_4kff_tcalc_patch" in vfx_src
     evb_src = (OG_DIR / "src" / "ap" / "event_bridge.S").read_text("utf-8")
     assert "port_infra_sync_enter:" in evb_src and "port_infra_sync_exit:" in evb_src and "og_infra_sync_mtx:" in evb_src
+    assert "og_remote_presenter_is_menu_supported_hook:" in evb_src
+    rp_hook = manifest["ap"]["remote_presenter_menu_filter_hook"]
+    assert rp_hook["hook_va"] == "0x024506b8"
+    assert rp_hook["entry"] == "og_remote_presenter_is_menu_supported_hook"
+    assert rp_hook["filtered_pub_ids_count"] == 12
+    assert len(rp_hook["filtered_pub_ids"]) == 12
+    assert rp_hook["on_camera_verified"] is True
+    dual_paths = manifest["ap"]["media_dual_paths"]
+    assert dual_paths["on_camera_verified"] is True
+    for rel in dual_paths["sources"]:
+        assert (ROOT / rel).exists(), f"Missing dual-path source: {rel}"
+    assert len(dual_paths["hooks"]) == 6
+    for va in ("0x34b84dc", "0x317ac44", "0x34ba614", "0x34ba54c"):
+        assert va in manifest["ap"]["str_power_lifecycle_hooks"]
+    assert manifest["ap"]["cdng_res_menu_expansion"]["mid32_rows"] == 6
+    assert set(manifest["ap"]["album_playback_3d_lut_hooks"].keys()) == {
+        "0x35bf0d4", "0x35bf0e4", "0x35bf358", "0x31c4044"
+    }
+    assert manifest["cp"]["cp_ext_vfx_mlut_and_58k"]["log_split_4kff_routing"]["on_camera_verified"] is True
+    ss_gate8 = manifest["cp"]["cp_ext_vfx_mlut_and_58k"]["stream_select_tailcall_gate8"]
+    assert ss_gate8["hook_va"] == "0x00a1e48e"
+    assert ss_gate8["trampoline"] == "k60_stream_select"
+    assert ss_gate8["stock_tail_target"] == "0x0042feb5"
+    assert ss_gate8["r356_gate8_va"] == "0x00112a8e"
+    assert ss_gate8["on_camera_verified"] is True
+    assert manifest["uxc"]["movie_format_names"] == {
+        "0x021c6e00": "XAVC S 4K FF",
+        "0x021c6e01": "XAVC HS 4K FF",
+        "0x0204e894": "XAVC S 4K OG",
+        "0x0204e895": "XAVC S 5.7K OG",
+        "0x0204e898": "XAVC S 3.5K->HD",
+        "0x0204e899": "XAVC HS 3.5K->HD",
+    }
     assert manifest["ap"]["native_3d_lut_uipc_and_menu"]["haita_prmid_count"] == 11
     assert manifest["ap"]["native_3d_lut_uipc_and_menu"]["custcl_inhibit_and_caution_hooks"]["0x01c0ec78"] == "port_custcl_disabled_caution"
     assert manifest["ap"]["hs58k_pal50p_wire_hooks"]["ntsc_caution_uxc_id"] == "0x0204e89e"
@@ -343,6 +379,10 @@ def test_ff_4k60_manifest_sources_and_builders():
     assert len(manifest["mpr"]["supported_profiles"]) == 10
     assert manifest["cp"]["drive_mode_stby"] == "0x5002"
     assert manifest["menu_uxc"]["banks"] == 34
+    assert [e["title"] for e in manifest["menu_uxc"]["entries"]] == ["XAVC S 4K FF", "XAVC HS 4K FF"]
+    assert manifest["ap"]["key_hooks"]["r357_menu34_array_pinned_va"] == "0x9382de0"
+    assert "k60_4kff_apply_4slot" in manifest["cp_pipeline_integration"]["log_split_src2"]
+    assert "k60_stream_select" in manifest["cp_pipeline_integration"]["stream_select_gate8_tailcall"]
 
     for key in ("ap", "infra", "mpr", "cp", "avcam"):
         for rel in manifest[key]["sources"]:
@@ -475,6 +515,12 @@ def test_shutter_burst_async_manifest_sources_and_og_integration():
     assert layout["cp"]["audio_poll_hook"]["gate_va"] == "0x00ba52e8"
     assert layout["cp"]["audio_poll_hook"]["gate_bytes"] == 24
     assert layout["cp"]["sound_page_crc"]["va"] == "0x00ba51ec"
+    hw_exp = layout["cp"]["hw_exposure_burst_sync"]
+    assert hw_exp["exp_ts_addr"] == "0x0143ac88"
+    assert hw_exp["exp_absorb_ticks"] == 2
+    assert hw_exp["on_camera_verified"] is True
+    shutter_src = (async_dir / "cp_shutter_burst_handoff.c").read_text("utf-8")
+    assert "EXP_TS_ADDR" in shutter_src and "0x0143ac88u" in shutter_src
     assert layout["verification"]["on_camera_verified"] is True
 
     assert og_manifest["cp"]["cp_ext_vfx_mlut_and_58k"]["bridges_va"] == "0x010457a0..0x01045b00"
@@ -490,6 +536,10 @@ def test_display_color_calibration_method18_and_619_fixes(tmp_path: Path):
     layout = json.loads((dcal_dir / "reference-layout.json").read_text("utf-8"))
     assert layout["verification"]["on_camera_verified"] is True
     assert layout["ui_design_reference"]["project"] == "nolan2628/ZVE10-Plugin"
+    assert layout["cp"]["lcd_slot_count"] == 1
+    assert layout["cp"]["k60_copy1_guard"] == "0x015667E0u - DCAL_STATE_ADDR"
+    assert layout["ap"]["profile_ui"]["cjk_glyph_count"] == 55
+    assert len(layout["ap"]["profile_ui"]["ui_flags"]) == 4
 
     for rel in (
         *layout["cp"]["sources"],
@@ -602,6 +652,7 @@ def test_k60_copy1_zero_sp_delta_fix_and_method19_usb_ssd(tmp_path: Path):
     c1_body = hooks_s[c1_start:c1_end]
     assert "push" not in c1_body and "pop" not in c1_body
     assert "blx r12" in c1_body and "0x00ba5bff" in c1_body
+    assert "k60_stream_select:" in hooks_s and "0x0042feb5" in hooks_s
 
     dcal_cp_src = (ROOT / "native/display-color-calibration/dcal_cp.c").read_text("utf-8")
     assert "0x015667E0u - DCAL_STATE_ADDR" in dcal_cp_src
@@ -611,22 +662,49 @@ def test_k60_copy1_zero_sp_delta_fix_and_method19_usb_ssd(tmp_path: Path):
     assert c1_fix["hook_va"] == "0x007d50fa"
     assert c1_fix["save_slot_va"] == "0x015667e0"
 
-    # 2. Verify Method 19 (External USB-C SSD Recording) files, manifest, builders & UXC roundtrip
+    # 2. Verify Method 19 (External USB-C SSD Recording) files, UASP builder, UPIN ABI, manifest & 83-string UXC
     usb_dir = ROOT / "native" / "usb-ssd-recording"
     layout = json.loads((usb_dir / "reference-layout.json").read_text("utf-8"))
     assert layout["verification"]["on_camera_verified"] is True
     assert layout["stage1c_ap_menu"]["zero_custom_osd_or_popup"] is True
-    assert layout["stage1c_ap_menu"]["uxc_strings"]["count"] == 35
-    assert layout["stage1c_ap_menu"]["uxc_strings"]["usb_ssd_count"] == 27
-    assert layout["stage1c_ap_menu"]["uxc_strings"]["waveform_level_count"] == 8
+    uxc_meta = layout["stage1c_ap_menu"]["uxc_strings"]
+    assert uxc_meta["count"] == 83
+    assert uxc_meta["usb_ssd_count"] == 27
+    assert uxc_meta["waveform_level_count"] == 8
+    assert uxc_meta["hsb_count"] == 4
+    assert uxc_meta["cdng_count"] == 44
+    assert uxc_meta["unused_sids"] == [
+        "0x0204e8cc", "0x0204e8cd", "0x0204e8ce", "0x0204e8cf",
+        "0x0204e8f1", "0x0204e8f2",
+    ]
     assert layout["stage1c_ap_menu"]["setup_usb_group"]["preserved_stock_usb_power_supply"]["stock_opts_va"] == "0x03ff9070"
+
+    uas_meta = layout["uas_kmod"]
+    assert uas_meta["builder"] == "native/usb-ssd-recording/build_uas_kmod.py"
+    assert uas_meta["runtime_path"] == "/usr/kmod/uas.ko"
+    assert uas_meta["max_sectors_kb"] == 1024
+    assert uas_meta["abi_checks"] == 54
+    assert uas_meta["binary_bundled"] is False
+
+    cmn_meta = layout["stage1b_media_proxy"]["libInfraMediaCommon"]
+    assert cmn_meta["zero_memcpy_plt"] is True
+    assert cmn_meta["max_io_bytes"] == "0x01000000"
+    upin = cmn_meta["upin_abi"]
+    assert upin["base_va"] == "0x00080200"
+    assert upin["magic_value"] == "0x4e495055"
+    assert upin["qd_cap"] == 28
+    assert upin["subwave_min"] == 4
+    assert upin["sliding_window_qd"] == "24..28"
+    cmn_src = (usb_dir / "media_common_hook.c").read_text("utf-8")
+    assert "USB_PIN_SUBWAVE_MIN" in cmn_src and "USB_PIN_QD_CAP" in cmn_src
 
     required_files = [
         layout["protocol"]["header"],
+        uas_meta["builder"],
         layout["stage1a_daemon"]["source"],
         layout["stage1a_daemon"]["builder"],
         layout["stage1b_media_proxy"]["builder"],
-        layout["stage1b_media_proxy"]["libInfraMediaCommon"]["source"],
+        cmn_meta["source"],
         layout["stage1b_media_proxy"]["libInfraMediaDetect"]["source"],
         *layout["stage1c_ap_menu"]["sources"],
         layout["stage1c_ap_menu"]["builder"],
@@ -638,12 +716,13 @@ def test_k60_copy1_zero_sp_delta_fix_and_method19_usb_ssd(tmp_path: Path):
     for rel in required_files:
         assert (ROOT / rel).exists(), f"Missing Method 19 file: {rel}"
 
-    for builder in ("build_usb_ssd_daemon.py", "build_usb_ssd_media.py", "build_usb_ssd_ap_uxc.py"):
+    for builder in ("build_uas_kmod.py", "build_usb_ssd_daemon.py", "build_usb_ssd_media.py", "build_usb_ssd_ap_uxc.py"):
         py_compile.compile(str(usb_dir / builder), doraise=True)
 
-    # Round-trip test of Method 19 shared UXC extension (27 strings 0x0204E8A5..0x0204E8BF after 0x0204E8A4)
+    # Round-trip test of shared 83-string UXC extension (Methods 19 + 20 + 22 + 23; sparse holes strictly absent)
     og_uxc_mod = _load_module("build_og_uxc_m19", OG_DIR / "build_og_uxc.py")
     usb_ap_mod = _load_module("build_usb_ssd_ap_uxc", usb_dir / "build_usb_ssd_ap_uxc.py")
+    assert len(usb_ap_mod.USB_UXC_STRINGS) == 83
     base_common = _make_synthetic_common_uxc(count=10, first_rid=0x0204E886)
     _, after_og = og_uxc_mod.extend_shared_uxc(base_common, "string_simplifiedchinese.uxc")
     after_usb_sc = usb_ap_mod.extend_usb_uxc_bank(after_og, "string_simplifiedchinese.uxc")
@@ -656,6 +735,14 @@ def test_k60_copy1_zero_sp_delta_fix_and_method19_usb_ssd(tmp_path: Path):
     assert parsed_sc[0x0204E8BB] == "${v1}"
     assert parsed_sc[0x0204E8BD] == "10 Gbps"
     assert parsed_sc[0x0204E8BF] == "480 Mbps"
+    assert parsed_sc[0x0204E8C8] == "高速连拍"
+    assert parsed_sc[0x0204E8D0] == "RAW视频"
+    assert parsed_sc[0x0204E8EF] == "无压缩 (DNG)"
+    assert parsed_sc[0x0204E8F3] == "RDC6压缩 (SRAW)"
+    assert parsed_sc[0x0204E8F9] == "7K 3:2 OG"
+    assert 0x0204E8FD in parsed_sc
+    for absent_sid in (0x0204E8CC, 0x0204E8CD, 0x0204E8CE, 0x0204E8CF, 0x0204E8F1, 0x0204E8F2):
+        assert absent_sid not in parsed_sc
 
     _, after_og_en = og_uxc_mod.extend_shared_uxc(base_common, "string_english.uxc")
     after_usb_en = usb_ap_mod.extend_usb_uxc_bank(after_og_en, "string_english.uxc")
@@ -664,6 +751,26 @@ def test_k60_copy1_zero_sp_delta_fix_and_method19_usb_ssd(tmp_path: Path):
     assert parsed_en[0x0204E8B3] == "USB SSD Target Slot"
     assert parsed_en[0x0204E8AC] == "USB SSD Name"
     assert parsed_en[0x0204E8B9] == "USB Link Speed"
+    assert parsed_en[0x0204E8C8] == "High-Speed Burst"
+    assert parsed_en[0x0204E8D0] == "RAW Video"
+    assert parsed_en[0x0204E8EF] == "Uncompressed (DNG)"
+    assert parsed_en[0x0204E8F3] == "RDC6 (SRAW)"
+    assert parsed_en[0x0204E8F7] == "7K FF 16:9"
+    assert 0x0204E8FD in parsed_en
+    for absent_sid in (0x0204E8CC, 0x0204E8CD, 0x0204E8CE, 0x0204E8CF, 0x0204E8F1, 0x0204E8F2):
+        assert absent_sid not in parsed_en
+
+    for fname, exp_hsb, exp_raw in (
+        ("string_traditionalchinese.uxc", "高速連拍", "RAW影片"),
+        ("string_japanese.uxc", "高速連写", "RAW動画"),
+    ):
+        _, after_og_loc = og_uxc_mod.extend_shared_uxc(base_common, fname)
+        after_all_loc = usb_ap_mod.extend_usb_uxc_bank(after_og_loc, fname)
+        parsed_loc = usb_ap_mod.parse_uxc(after_all_loc)
+        assert parsed_loc[0x0204E8C8] == exp_hsb
+        assert parsed_loc[0x0204E8D0] == exp_raw
+        for absent_sid in (0x0204E8CC, 0x0204E8CD, 0x0204E8CE, 0x0204E8CF, 0x0204E8F1, 0x0204E8F2):
+            assert absent_sid not in parsed_loc
 
     in_uxc = tmp_path / "uxc_in"
     out_uxc = tmp_path / "uxc_out"
@@ -754,6 +861,104 @@ def test_autoreview_cl_fix_method20_waveform_v2_and_sharpness7():
         assert (img_dir / expected).exists(), f"Missing sharpness chart: {expected}"
     for retired in ("sharpness-noise-esf.png", "sharpness-footnote.png"):
         assert not (img_dir / retired).exists(), f"Stale sharpness chart still present: {retired}"
+
+
+def test_methods_21_22_23_playback_lut_hsb_and_raw_video():
+    # 1. Method 21: Album Movie Playback 3D-LUT Monitoring
+    pblut_dir = ROOT / "native" / "album-playback-3d-lut"
+    pblut = json.loads((pblut_dir / "reference-layout.json").read_text("utf-8"))
+    assert pblut["feature"] == "album-movie-playback-3d-lut"
+    assert pblut["verification"]["on_camera_verified"] is True
+    assert set(pblut["ap"]["active_bb_stub_hooks"].keys()) == {
+        "0x035bf0d4", "0x035bf0e4", "0x035bf358"
+    }
+    assert pblut["ap"]["cold_boot_dmm62a_hook"]["va"] == "0x031c4044"
+    assert pblut["cp"]["colorbar_0167_bypass"]["va"] == "0x001a3812"
+    assert pblut["cp"]["mlut_ei_gain_clip"]["clip_value"] == "0x7fff"
+    assert "7FFF" in (OG_DIR / "vfx_mlut.c").read_text("utf-8")
+    for rel in (
+        pblut["ap"]["source"],
+        pblut["ap"]["shared_helper_header"],
+        pblut["cp"]["source"],
+        "native/album-playback-3d-lut/README.md",
+        "methods/21-album-playback-3d-lut/README.md",
+        "methods/21-album-playback-3d-lut/README.en.md",
+    ):
+        assert (ROOT / rel).exists(), f"Missing Method 21 file: {rel}"
+
+    # 2. Method 22: High-Speed Continuous Burst (20 fps FF / 30 fps APS-C)
+    hsb_dir = ROOT / "native" / "high-speed-burst"
+    hsb = json.loads((hsb_dir / "reference-layout.json").read_text("utf-8"))
+    assert hsb["feature"] == "high-speed-continuous-burst-20-30fps"
+    assert hsb["verification"]["on_camera_verified"] is True
+    assert hsb["targets"]["full_frame_12bit"]["fps"] == 20.0
+    assert hsb["targets"]["apsc_12bit"]["fps"] == 30.0
+    assert len(hsb["cp"]["hooks"]) == 20
+    assert hsb["cp"]["burst_shutter_hw_exposure_sync"]["hw_exposure_timestamp_va"] == "0x0143ac88"
+    assert hsb["ap"]["drive_mode_menu"]["mid"] == "0x0123"
+    assert hsb["ap"]["uxc_strings"]["count"] == 4
+    for rel in (
+        hsb["protocol"]["header"],
+        *hsb["cp"]["sources"],
+        hsb["ap"]["bridge_source"],
+        hsb["ap"]["menu_source"],
+        "native/high-speed-burst/README.md",
+        "methods/22-high-speed-burst-20-30fps/README.md",
+        "methods/22-high-speed-burst-20-30fps/README.en.md",
+    ):
+        assert (ROOT / rel).exists(), f"Missing Method 22 file: {rel}"
+
+    # 3. Method 23: Internal RAW Video (12-bit CinemaDNG & Native RDC6 .SRAW v3)
+    cdng_dir = ROOT / "native" / "cinemadng-raw-video"
+    cdng = json.loads((cdng_dir / "reference-layout.json").read_text("utf-8"))
+    assert cdng["feature"] == "internal-raw-video-cinemadng-and-sraw-v3"
+    assert cdng["verification"]["on_camera_verified"] is True
+    assert cdng["upstream_attribution"]["project"] == "xcsilent/a7iv-video-extensions"
+    assert cdng["upstream_attribution"]["license"] == "Apache-2.0"
+    out_layout = cdng["output_layout"]
+    assert out_layout["root_folder"] == "X:/SONY_RAW/CDNGxxxx/"
+    assert out_layout["dng_software_tag"] == "ILCE-7M4 CDNG"
+    assert out_layout["transcoder_software_tag"] == "ILCE-7M4 SRAW-to-CDNG"
+    assert set(out_layout["compression_modes"].keys()) == {"0", "2"}
+    assert "1" not in out_layout["compression_modes"]
+    assert cdng["ap"]["uxc_strings"]["count"] == 44
+    assert cdng["ap"]["uxc_strings"]["sparse_unused_sids"] == ["0x0204e8f1", "0x0204e8f2"]
+    for rel in (
+        cdng["protocol"]["header"],
+        *cdng["cp"]["sources"],
+        *cdng["ap"]["sources"],
+        cdng["host_tools"]["sraw_to_cdng"],
+        "native/cinemadng-raw-video/README.md",
+        "methods/23-internal-raw-video-cinemadng-sraw/README.md",
+        "methods/23-internal-raw-video-cinemadng-sraw/README.en.md",
+    ):
+        assert (ROOT / rel).exists(), f"Missing Method 23 file: {rel}"
+
+    assert "stnp" in (cdng_dir / "cdng_pack_neon.c").read_text("utf-8")
+    assert "ILCE-7M4 CDNG" in (cdng_dir / "cdng_format.c").read_text("utf-8")
+    assert "SONY_RAW" in (cdng_dir / "cdng_ap_bridge.c").read_text("utf-8")
+
+    sraw_py = ROOT / cdng["host_tools"]["sraw_to_cdng"]
+    assert "ILCE-7M4 SRAW-to-CDNG" in sraw_py.read_text("utf-8")
+    py_compile.compile(str(sraw_py), doraise=True)
+    if importlib.util.find_spec("numpy") is not None:
+        sraw_mod = _load_module("sraw_to_cdng", sraw_py)
+        assert sraw_mod.SRAW_FILE_MAGIC == b"A7M4SRAW"
+        assert sraw_mod.SRAW_FRAME_MAGIC == 0x334D5246
+        assert sraw_mod.SRAW_INDX_MAGIC == b"A7M4INDX"
+        parsed_cli = sraw_mod._build_arg_parser().parse_args(["--bits", "12", "--info", "clip.sraw"])
+        assert parsed_cli.bits == 12 and parsed_cli.info is True and parsed_cli.input == "clip.sraw"
+
+    for doc_rel in (
+        "README.md",
+        "README.en.md",
+        "REFERENCES.md",
+        "THIRD_PARTY_NOTICES.md",
+        "methods/23-internal-raw-video-cinemadng-sraw/README.md",
+        "methods/23-internal-raw-video-cinemadng-sraw/README.en.md",
+    ):
+        assert "xcsilent/a7iv-video-extensions" in (ROOT / doc_rel).read_text("utf-8"), doc_rel
+
 
 
 

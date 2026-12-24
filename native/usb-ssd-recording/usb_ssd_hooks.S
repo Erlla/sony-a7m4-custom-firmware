@@ -25,6 +25,10 @@ usb_menu_commit_bypass:
     add  x16, x16, :lo12:usb_menu_045e_leaf_va
     cmp  x20, x16
     b.eq 1f
+    adrp x16, hsb_menu_0123_leaf_va
+    add  x16, x16, :lo12:hsb_menu_0123_leaf_va
+    cmp  x20, x16
+    b.eq 1f
     b    main_dcal_menu_commit_bypass
 1:
     b    usb_menu_commit_skip_ret

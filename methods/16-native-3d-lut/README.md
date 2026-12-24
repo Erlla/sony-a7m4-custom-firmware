@@ -64,7 +64,7 @@ PPLUT1..4 强制 S-Gamut3.Cine; k60_mlut_dma_done 容错迟到 SMP 中断"]
 
 1. 动态范围优化（`0x1F1`）
 2. 创意外观（`0x1F2`）
-3. **自定义创意外观（`0x635`）** —— 紧随原厂创意外观之后；**开启「图片配置文件」或「Log 拍摄」后自动置灰禁用**，点击时通过 `0x01C0EC78`（`port_custcl_disabled_caution`）复用原厂创意外观 `vt[0](0x0690)`，准确弹出「该操作或设定无法如下进行。/ 图片配置文件 开」或 Log 拍摄禁用原因弹窗。
+3. **自定义创意外观（`0x635`）** —— 紧随原厂创意外观之后；**开启「图片配置文件」或「Log 拍摄」后自动置灰禁用**，点击时通过 `0x01C0EC78`（`port_custcl_disabled_caution`）复用原厂创意外观 `vt[0]`（参数 `0x0690`），准确弹出「该操作或设定无法如下进行。/ 图片配置文件 开」或 Log 拍摄禁用原因弹窗。
 4. 图片配置文件（`0x1F4`，含解锁的 `PPLUT1–4`）
 5. **Log 拍摄设置（`0x09B`）** —— 原生 `Log 拍摄` / `色域` / `嵌入 LUT 文件`
 6. **选择 LUT（`0x1F5`）** —— 已同步开启视频 **Fn 快捷菜单（`0x3F03351`）** 与 **自定义按键（`0x3F44F9E`）** 绑定
@@ -126,3 +126,11 @@ Sony `appFw.so` 原生解析器（`model_user_lut_files`）对两种存储卡使
 - **已知边界**：
   - 原生 3D-LUT 仅在 **视频 / S&Q 挡位** 生效（静态拍照与拍照挡直接按录像键 Direct Rec 保持原厂色彩路径，不干预照片）；
   - 仅适用于已核对的 ILCE-7M4 `6.02` 衍生统一主线布局（源码与构建器见 [`native/open-gate/README.md`](../../native/open-gate/README.md) 与 [`reference-layout.json`](../../native/open-gate/reference-layout.json)）。
+
+---
+
+## 根目录 `LUT/` 扫描、4K FF 监看分离与相册回放联动
+
+- **双路径 `.cube` 扫描**：除原厂 SD `PRIVATE/SONY/PRO/LUT/` 与 CFexpress `SONY/PRO/LUT/` 外，统一主线（`ap_media_dual_paths.c`）支持从存储卡根目录 **`LUT/`** 直接扫描导入 `.cube`（两种卡型统一根目录，已实机验收）。
+- **`4K FF`（`0x5002`）Log 拍摄监看分离**：在 `XAVC S / HS 4K FF` 开启 Log 拍摄 + `显示 LUT` 时，主录制流（`IMYCO0 / SRC1`）保持纯净 S-Log3，LCD / EVF / HDMI 监看流（`IMYCO1`）独立路由至已套用 3D-LUT 的 `SRC2`（720p 代理时分流 `SRC3`）（已实机验收）。
+- **相册视频回放 17³ 3D-LUT**：支持在相册回放 S-Log3 影片时实时应用嵌入 LUT、外置 `.cube` 或当前选择 LUT，详见[方法 21：相册视频回放实时 17³ 3D-LUT](../21-album-playback-3d-lut/README.md)。

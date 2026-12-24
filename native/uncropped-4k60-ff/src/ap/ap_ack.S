@@ -9,15 +9,6 @@ r331_record_api:
     ret
 .size r331_record_api, .-r331_record_api
 
-.global r331_resolve_api
-.hidden r331_resolve_api
-.type r331_resolve_api, %function
-r331_resolve_api:
-    adrp x8, resolve_api_slot
-    ldr x0, [x8, :lo12:resolve_api_slot]
-    ret
-.size r331_resolve_api, .-r331_resolve_api
-
 .global r334_restore_state
 .hidden r334_restore_state
 .type r334_restore_state, %function

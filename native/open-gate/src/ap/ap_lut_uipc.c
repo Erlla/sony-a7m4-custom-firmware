@@ -12,6 +12,7 @@
  *      - Leaves Photo mode (shoot_mode < 3), Direct Rec from Photo, and normal Movie (Log OFF, PP < 12) untouched.
  */
 #include <stdint.h>
+#include "ap_common_util.h"
 
 typedef uint32_t u32;
 typedef uint64_t u64;
@@ -33,6 +34,8 @@ extern void native_caution_guard_enter(void *guard);
 extern void native_dial_inhibit_caution(void *guard);
 extern void native_caution_guard_leave(void *guard);
 extern void native_shoot_open_screen(void *ctrl, const u32 *open_scr, const u32 *ret_scr);
+extern void ap_pblut_sync(u32 force_refresh);
+extern void ap_pblut_force_off(void);
 
 extern volatile u32 lut_n6_context_sequence; /* 0x08F77400 */
 extern volatile u32 lut_n6_context_words[3]; /* 0x08F77404..0x08F7740C */
@@ -48,7 +51,6 @@ extern volatile u32 g_still_movie_switch; /* 0x8002328: 0=Still dial, 1=Movie/S&
 extern volatile u32 g_log_shooting;       /* 0x7FEC770: 0=OFF, 1=Flexible ISO */
 extern volatile u32 g_setting_gamut;      /* 0x7FEC798: 0=SG3.Cine, 1=SG3, 2=sub */
 extern volatile u32 g_setting_gamut2;     /* 0x7FEC7A0: sub gamut when primary==2 */
-extern volatile u32 g_apply_lut;          /* 0x7FEC7D8: Apply LUT (PRMID 1441) */
 extern volatile u32 g_display_lut;        /* 0x7FF1908: Display LUT (PRMID 2068: 0=ON, 1=OFF) */
 extern volatile u32 g_iso;                /* 0x7FEE2D8: setting_iso_sensitivity_t (0..41) */
 extern volatile u32 g_picture_prof;       /* 0x7FEEAC8: 0=OFF, 1..11=PP, 12..15=PPLUT1..4 */
@@ -58,6 +60,7 @@ extern volatile u32 g_iso_max;            /* 0x802EE40: Auto ISO max (0..41) */
 extern volatile u32 g_exist_user_lut[];   /* 0x806A250: u32[16] */
 extern volatile u32 g_user_lut_gamut[];   /* 0x806C3E8: u32[16] (1=SG3.Cine, 0=SG3) */
 extern volatile u32 g_pplut_link[];       /* 0x806CF78: 4 slots, stride 0x38 (14 u32) */
+extern volatile u32 g_system_mode;        /* 0x8003360: 0xB=PB Single, 0xC=PB Movie */
 
 /* Owned 4 x u32 zero-initialized state in unified RW PT_LOAD[27] .bss: [2]=sent_on */
 volatile u32 g_lut_isp_state[4];
@@ -110,6 +113,8 @@ void ap_lut_apply(const u32 *a1, u32 *a2)
     (void)a1;
     u32 mode = resolve_live_apply_mode();
     send_lut_words(2u, &mode, 1u, a2);
+    if (g_system_mode == 0xBu || g_system_mode == 0xCu)
+        ap_pblut_sync(1u);
 }
 
 /* sub_35E7A78: SetUserLut(a1, a2) -> resolves DMM 0x62A CP phys + off, sends {lo, hi, sz} to CP op=3 */
@@ -475,7 +480,7 @@ static void send_boot_user_dmm(u32 handle)
     send_lut_words(3u, (const u32 *)tmp, 3u, 0);
 }
 
-static void ensure_dmm62a(void)
+void ap_util_ensure_dmm62a(void)
 {
     if (!dword_8A8B0FC || !dword_8A8B114)
         (void)ap_dmm62a_open();
@@ -484,7 +489,7 @@ static void ensure_dmm62a(void)
 static void restore_registered_user_lut(u32 sel)
 {
     u32 h = 0, sz = 0;
-    ensure_dmm62a();
+    ap_util_ensure_dmm62a();
     u32 ok = ap_send_lut_dmm(sel, 1u, &h, &sz);
     send_boot_user_dmm(ok && sz >= 48000u + 124u ? h : 0u);
 }
@@ -580,6 +585,7 @@ void ap_bulk4063_post_lut(const u32 *input, u32 *status)
 {
     ap_bulk4063_detail(input, status);
     if (input) {
+        ap_pblut_force_off();
         send_boot_lut();
         ap_lut_sync_custcl_domain();
     }

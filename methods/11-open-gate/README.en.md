@@ -124,3 +124,10 @@ All four OpenGate modes were tested on an ILCE-7M4 (`1/500 s` shutter) filming a
 - On-camera verified (`6.03–6.09`): unified hardware DDX bad-pixel correction, expanded 3.5K OG 60/50p bitrates, Photo-mode custom format pre-selection, Fn/C1-C2 & My Menu switching, dedicated Proxy-on OpenGate caution (`0x0204E89B`), APS-C/S35 bidirectional exclusion, retired-slot reclamation, `6.05/6.06` zero-band/zero-flash OG→Photo & post-sleep recovery, and `6.08` 5.7K OG + S-Log3 / 3D-LUT smooth capture via `Pool 0xaa`.
 - On-camera verified (`6.10–6.12`): soft-float CP build & 8-byte SP alignment, `OG_SWITCH_FAULT` recovery, `og_record_save` spinlock, `/log/lut` persistence, and `6.12` `ap_infra_exec_wait (0x035ED6E0)` sync serialization + CP `loc_mtx` / `PP=OFF` MLUT guard verified under rapid-switching stress testing (17 dial switches in 4 s, 4 OpenGate switches, 13 recordings, 161/161 `cp_format` pairs, 0 `ULOGIO` errors, `A=0` across all key UIPC queues).
 - On-camera verified (`6.13–6.19`): PAL `MR3 (4K OG 25p) ↔ AUTO (Stock 4K 25p)` zero-color-glitch switching via CP HD park, Photo Direct Rec 4K/5.7K OG stop recovery, cold-boot 4K OG 3:2 aspect refresh, independent XAVC S 4K FPS memory, and clean `6.19` cold battery-pull / STR-wake startup.
+
+---
+
+## Unified Menu Naming & System Compatibility Guards
+
+- **Streamlined menu labels across all 68 UXC banks**: Displays **`XAVC S 4K OG`**, **`XAVC S 5.7K OG`**, **`XAVC HS 3.5K OG`**, **`XAVC S 3.5K OG`**, **`XAVC S 3.5K->HD`**, **`XAVC HS 3.5K->HD`**, **`XAVC S 4K FF`**, and **`XAVC HS 4K FF`**.
+- **Menu-exit 3:2 refresh & Still HEIF `RemotePresenter` guard**: Preserves `VDF 0x014b` 3:2 aspect layout refresh across `4K FF → 4K OG` Menu-to-LiveView exits, and hooks `remote_presenter::is_menu_supported` (`0x024506b8`) to filter all 12 custom-reclaimed dormant `pub_id`s so Still HEIF format switching never triggers PTP `RemotePresenter` enum assertions while keeping camera MenuDB UI 100% intact (on-camera verified).

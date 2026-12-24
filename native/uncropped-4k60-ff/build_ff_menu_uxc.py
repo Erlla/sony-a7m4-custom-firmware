@@ -1,8 +1,8 @@
 """Add Uncropped Full-Frame 4K 60/50P menu labels to all 34 string_*_f.uxc banks.
 
 Writes both entries cleanly onto locally supplied official 6.02 string_*_f.uxc files:
-  - slot 0xE00 (stored 0x1E1C6E00 / runtime 0x021C6E00): "XAVC S 4K 60/50P FF"
-  - slot 0xE01 (stored 0x1E1C6E01 / runtime 0x021C6E01): "XAVC HS 4K 60/50P FF"
+  - slot 0xE00 (stored 0x1E1C6E00 / runtime 0x021C6E00): "XAVC S 4K FF"
+  - slot 0xE01 (stored 0x1E1C6E01 / runtime 0x021C6E01): "XAVC HS 4K FF"
 
 Supports both standard flags=8 (31 banks) and extended flags=15 (3 banks) uxc\\x07 layouts.
 Preserves all existing entries byte-identically. No Sony firmware binaries are bundled.
@@ -17,11 +17,11 @@ import struct
 
 S_INDEX = 0xE00
 S_SID = 0x1E1C6E00
-S_TITLE = "XAVC S 4K 60/50P FF"
+S_TITLE = "XAVC S 4K FF"
 
 HS_INDEX = 0xE01
 HS_SID = 0x1E1C6E01
-HS_TITLE = "XAVC HS 4K 60/50P FF"
+HS_TITLE = "XAVC HS 4K FF"
 
 
 def uxc7_layout(raw: bytes) -> tuple[int, int, int, int]:

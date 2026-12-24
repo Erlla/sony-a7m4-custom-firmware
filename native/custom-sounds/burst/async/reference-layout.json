@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "feature": "custom-shutter-burst-async-retrigger",
-  "target": "Sony ILCE-7M4 (A7 IV) unified main layout (6.03+)",
+  "target": "Sony ILCE-7M4 (A7 IV) unified layout (async in-lease DMA retrigger + CP hardware exposure-start pacing)",
   "root_cause": "On A7M4 hardware, native dma_stop(0) (0xa56c57) writes command 0xbf to 0xf48a1c30 and returns immediately while hardware asserts 0xf48a1c34 (cmd busy) and keeps 0xf48a1c1c (running) high until stop settles. Calling dma_start(0) (0xa55d73 -> 0xa56bb2) immediately fails with 0x1003, forcing fallback into native Stop + property teardown/setup (~110-150 ms silence, ~2:1 burst drops).",
   "ap": {
     "source": "native/custom-sounds/burst/async/ap_shutter_pad_450ms.c",
@@ -50,8 +50,16 @@
       {"name": ".gates", "range": "0x00ba55e0..0x00ba5640", "permission": "RX (.rodata padding AP=7 XN=0)"},
       {"name": ".resgate", "range": "0x00ba58c0..0x00ba58e4", "permission": "RX (.rodata padding AP=7 XN=0; stops strictly before aspect_prereview_resident @ 0x00ba58e4..0x00ba5900)"},
       {"name": ".shutter_ext", "range": "0x01045b00..0x01046000", "permission": "RWX (boot-mapped 0x01045000, disjoint from cp_ext .text 0x010457a0..0x01045b00)"},
-      {"name": ".bss", "range": "0x01564a84..0x01565000", "permission": "RW (1316 B used, +16 B async rewind state)"}
+      {"name": ".bss", "range": "0x01564a84..0x01565000", "permission": "RW (1336 B used <= 1404 B: async rewind + HW-exposure sync state)"}
     ],
+    "hw_exposure_burst_sync": {
+      "exp_ts_addr": "0x0143ac88",
+      "exp_writer_fn": "0x00414340 (RawCallbackCamCoreStart_Exposure)",
+      "exp_absorb_ticks": 2,
+      "sysnd_poll_fn": "poll_exp_sync_tick (5 ms Sysnd scheduler tick 0x5dce6c)",
+      "purpose": "Pace steady-state continuous electronic shutter (kind=17) rewinds directly from CP hardware exposure-start timestamp W(0x0143ac88) and suppress late/jittery AP BBCON UIPC duplicate triggers, while preserving single-shot, focus beep, preparing(), and non-exposure preview fallback",
+      "on_camera_verified": true
+    },
     "sound_page_crc": {
       "va": "0x00ba51ec",
       "range": "0x0011e000..0x00120000",
@@ -80,6 +88,11 @@
         "layer2_5ms_sysnd_tick": "sound_handoff_tick steps step_in_lease_rewind_hw(..., 0) at 5 ms (eliminates 20 ms audio-poll grid quantization)",
         "ap_boot_str_speedup": ["0x08fb0c00 port_csnd_reclaim_eligible", "0x08fb0710 port_csnd_resource_tick", "0x08fb4e28 port_csnd_private_start (CP_QUERY cap 75 ticks)", "0x08fb25ac recover_query retire wait 250->25 ticks"],
         "aspect_prereview_resident_preserved": "0x00ba58e4..0x00ba5900 (28 B, hot->0x11beac / cold->0x424018) verified intact in Unicorn"
+      },
+      "hw_exposure_burst_sync": {
+        "exp_ts_addr": "0x0143ac88",
+        "steady_state_cadence": "50.00 ms +/- 0.4 ms hardware exposure pacing eliminates AP UIPC scheduling jitter and dropped shots in continuous electronic bursts",
+        "dual_path_and_cold_boot_guards": "Dual-path SD + CFexpress Type A WAV scan (native/open-gate/src/ap/ap_media_dual_paths.c) + deferred csnd_ensure_cold_init + MID 0x60a==2 & 0x1086 unrestricted menu guards"
       }
     },
     "on_camera_verified": true

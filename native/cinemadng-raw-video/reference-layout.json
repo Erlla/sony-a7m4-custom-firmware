@@ -1,0 +1,127 @@
+{
+  "schema": 1,
+  "feature": "internal-raw-video-cinemadng-and-sraw-v3",
+  "target": "Sony ILCE-7M4 (A7 IV) 6.02-derived unified layout",
+  "upstream_attribution": {
+    "project": "xcsilent/a7iv-video-extensions",
+    "url": "https://github.com/xcsilent/a7iv-video-extensions",
+    "license": "Apache-2.0",
+    "scope": ".SRAW v3 container format compatibility (A7M4SRAW 4096 B header, FRM3 64 B records, A7M4INDX EOF index, RDC6 tile decode tables) and PC sraw_to_cdng.py transcoder derivation"
+  },
+  "output_layout": {
+    "root_folder": "X:/SONY_RAW/CDNGxxxx/",
+    "dng_software_tag": "ILCE-7M4 CDNG",
+    "transcoder_software_tag": "ILCE-7M4 SRAW-to-CDNG",
+    "compression_modes": {
+      "0": {
+        "name": "Uncompressed (DNG)",
+        "format": "12-bit MSB-first packed CinemaDNG 1.4 sequence (4096 B aligned header, BlackLevel=128, WhiteLevel=4095)",
+        "supported_resolutions": ["2.3K 16:9 (2334x1314)", "3.5K OG 3:2 (3504x2336)"]
+      },
+      "2": {
+        "name": "RDC6 (SRAW)",
+        "format": "Native Sony HW RDC6 compressed .SRAW v3 container (1 B/px, FAT32 3.8 GiB self-contained roll splitting)",
+        "supported_resolutions": [
+          "2.3K 16:9 (2334x1314)",
+          "3.5K OG 3:2 (3504x2336)",
+          "S35 4.6K 16:9 (4672x2628)",
+          "5.8K 1.2x (5760x3240, PAL 50p only)",
+          "7K FF 16:9 (7008x3942, 24/25/30p)",
+          "7K 3:2 OG (7008x4672, 24/25p)"
+        ]
+      }
+    },
+    "sidecars": {
+      "audio": "48 kHz 16-bit stereo BWF .WAV (ADT 0x827F0741 flow[5] tap; MI Shoe 24-bit input downconverted to 16-bit LE; 4 MiB SPSC ring)",
+      "gyro": "2000 Hz Gyroflow v1.3 .gcsv + inline FRM3/tail gyro (CP Mlog 10-slot ring @ 0x01a6167c, VSYNC-locked, 512 KiB SPSC ring)"
+    }
+  },
+  "protocol": {
+    "header": "native/cinemadng-raw-video/cdng_proto.h",
+    "cp_ring_va": "0x01566580",
+    "cp_ring_bytes": 576,
+    "cp_ring_slots": 8,
+    "cp_diag_va": "0x015667c0",
+    "cp_diag_bytes": 32,
+    "ipc_cmd": "0x4000",
+    "ipc_magic": "0x474e4443",
+    "ipc_tag24": "0x004443fe",
+    "pcidma_dev": "/dev/pcidma",
+    "pcidma_ioctl": "0x40185001",
+    "ap_dmm_units": {"primary_96m": "0x81123", "fallback_20m": "0x0192"},
+    "config_path": "/setting/cdng_cfg.bin",
+    "config_bytes": 32,
+    "state_path": "/tmp_wbshd/cdng_state.bin",
+    "state_bytes": 512
+  },
+  "cp": {
+    "sources": [
+      "native/cinemadng-raw-video/cdng_cp.c",
+      "native/cinemadng-raw-video/cdng_cp_hooks.S"
+    ],
+    "builder": "native/open-gate/build_og_cp_avcam.py",
+    "permanent_rx_gates": "0x00f31fb0..0x00f32000",
+    "tdl2_sram_ceiling": {"max_canvas_w": 4352, "max_active_w": 4096},
+    "hooks": {
+      "0x00431cfc": {"bridge": "cdng_bridge_raw_sel", "purpose": "Image+0x15f8 raw_enc_sel loader"},
+      "0x00a1ffe0": {"bridge": "cdng_bridge_dmm_alloc", "purpose": "Per-frame RAW DMM pool promotion (0x04c4 / 0x043e) & sb=2"},
+      "0x0043b54c": {"bridge": "cdng_bridge_frame_done", "purpose": "Post-L1 Step 2 StartL2 frame publish + 608 B ring & Mlog cache clean"},
+      "0x0043af50": {"bridge": "cdng_bridge_enc_type", "purpose": "Unconditional Movie ENC_TYPE 15 -> 16 (B2R=ON clean preview) + TDL2 guard"},
+      "0x00a1e628": {"bridge": "cdng_gate_stby_fr", "purpose": "ComputeRequestedShutCycle FORCER #2 50p/60p unlock (CDNG_FLAG_HIGH_FR)"},
+      "0x003042e8": {"bridge": "cdng_cmd4000_main_bridge", "purpose": "CMD 0x4000 CDNG main dispatcher (chained after HSB)"},
+      "0x0030c414": {"bridge": "cdng_cmd4000_pre_bridge", "purpose": "CMD 0x4000 CDNG pre-check dispatcher"}
+    }
+  },
+  "ap": {
+    "sources": [
+      "native/cinemadng-raw-video/cdng_ap_bridge.c",
+      "native/cinemadng-raw-video/cdng_format.h",
+      "native/cinemadng-raw-video/cdng_format.c",
+      "native/cinemadng-raw-video/cdng_pack_neon.c",
+      "native/cinemadng-raw-video/cdng_audio.h",
+      "native/cinemadng-raw-video/cdng_audio.c",
+      "native/cinemadng-raw-video/cdng_gyro.h",
+      "native/cinemadng-raw-video/cdng_gyro.c",
+      "native/cinemadng-raw-video/cdng_prfile_io.h",
+      "native/cinemadng-raw-video/cdng_menu_hooks.c",
+      "native/cinemadng-raw-video/cdng_menu_hooks.S",
+      "native/cinemadng-raw-video/cdng_daemon.c"
+    ],
+    "menu_builder": "native/usb-ssd-recording/build_usb_ssd_ap_uxc.py",
+    "menudb_4_rows": {
+      "group_id": "0x00",
+      "group_va": "0x050fbfb8",
+      "rows": {
+        "12": {"mid": 154, "mid_hex": "0x09a", "leaf_va": "0x05929cb8", "label": "RAW Video", "options": "Off / On"},
+        "13": {"mid": 32, "mid_hex": "0x020", "leaf_va": "0x059145b8", "label": "RAW Video Resolution", "options": "6 resolutions via og_cdng_res_rows (0x01c0699c NOP)"},
+        "14": {"mid": 30, "mid_hex": "0x01e", "leaf_va": "0x0590a898", "label": "RAW Video Frame Rate", "options": "24p / 25p / 30p / 50p / 60p (NTSC/PAL + per-res gate)"},
+        "15": {"mid": 72, "mid_hex": "0x048", "leaf_va": "0x05911228", "label": "RAW Compression", "options": "Uncompressed (DNG) [0x127] / RDC6 (SRAW) [0x129]"}
+      }
+    },
+    "uxc_strings": {
+      "range": "0x0204e8d0..0x0204e8fd",
+      "sparse_unused_sids": ["0x0204e8f1", "0x0204e8f2"],
+      "count": 44,
+      "banks": 34
+    },
+    "storage_pipelines": {
+      "route_b_exfat_aio": "Zero-copy direct /dev/sda O_DIRECT Linux AIO (QD=12..16) for exFAT .SRAW v3 (auto-fallback to PrFILE2 on FAT32/non-standard geometry)",
+      "upin_pinned_wring_dng": "libInfraMediaCommon.so .text.upin_abi @ 0x00080200 (UPIN) zero-copy cross-file async DNG (QD=24..28 sliding-window)",
+      "prfile2_internal": "Sony libInfraFsys.so single-writer backend for Slot 1 CFexpress Type A / Slot 2 SD / FAT32 USB SSD"
+    },
+    "performance_pipeline": [
+      "Non-temporal stnp q,q 12-bit NEON packer (0 strh scalarization, 0 LSE, 65,536-value bit-exact)",
+      "Dynamic 64-super-row work-stealing tiles + per-tile 4x DC CIVAC + CPU 0..2 pinning",
+      "Zero-skip DNG padding, 64 B fast idle poll, 15 ms gyro rate-limit, phase-predictive sleep, and immediate pack-commit futex wake",
+      "UPIN smooth sub-wave refill (USB_PIN_SUBWAVE_MIN=4, QD=24..28) + audio CPU 0..1 pinning"
+    ]
+  },
+  "host_tools": {
+    "sraw_to_cdng": "native/cinemadng-raw-video/sraw_to_cdng.py"
+  },
+  "verification": {
+    "on_camera_verified": true,
+    "offline_emulation": "2x-ASLR standalone/mainline Unicorn verification, 19-case Route B exFAT 10-point fsck suite, 9/9 AArch64 0-LSE scan, 65,536-value bit-exact NEON stnp q,q parity, and sraw_to_cdng.py unit tests PASS.",
+    "verification_notes": "12-bit CinemaDNG (2.3K & 3.5K OG 24-60p), native RDC6 .SRAW v3 (all 6 resolutions up to 7K 3:2 OG), Route B exFAT AIO, UPIN 0x80200 async DNG, 2000 Hz Gyroflow .gcsv, 48 kHz 16-bit stereo BWF .WAV, and the 4-row native menu are verified on-camera; the SONY_RAW/ root layout, versionless Software tag, and latest NEON stnp/work-stealing/sliding-window performance pipeline are offline Unicorn/static verified."
+  }
+}

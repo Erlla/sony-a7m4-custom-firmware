@@ -50,7 +50,7 @@ typedef struct {
     og_switch_phase phase;
     og_switch_result result, failure;
     uint64_t request_id, context_id;
-    int recovering, cancelled, save_pending;
+    int recovering, save_pending;
 } og_movie_switch;
 
 static inline int og_mode_is_legacy_og(og_mode m) { return m == OG_4K_32 || m == OG_57K_32; }

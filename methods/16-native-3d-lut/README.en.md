@@ -64,7 +64,7 @@ Unified main relocates `Page 0` (`Shooting → Image Quality/Rec`, `30 → 29` r
 
 1. D-Range Optimizer (`0x1F1`)
 2. Creative Look (`0x1F2`)
-3. **Custom Creative Look (`0x635`)** — placed directly after Creative Look; **automatically grayed out when Picture Profile or Log Shooting is ON**, routing clicks through `0x01C0EC78` (`port_custcl_disabled_caution`) to stock Creative Look `vt[0](0x0690)` for Sony's exact inhibit-reason popup.
+3. **Custom Creative Look (`0x635`)** — placed directly after Creative Look; **automatically grayed out when Picture Profile or Log Shooting is ON**, routing clicks through `0x01C0EC78` (`port_custcl_disabled_caution`) to stock Creative Look `vt[0]` (arg `0x0690`) for Sony's exact inhibit-reason popup.
 4. Picture Profile (`0x1F4`, with `PPLUT1–4` enabled)
 5. **Log Shooting Setting (`0x09B`)** — `Log Shooting`, `Color Gamut`, `Embed LUT File`
 6. **Select LUT (`0x1F5`)** — enabled in Movie **Fn Menu Settings (`0x3F03351`)** and **Custom Key Settings (`0x3F44F9E`)**
@@ -126,3 +126,11 @@ Sony's native `appFw.so` parser (`model_user_lut_files`) scans **different root 
 - **Boundaries**:
   - Native 3D-LUT operates in **Movie / S&Q dial modes** only (Still mode and Direct Rec from Photo remain untouched).
   - Bound to the verified ILCE-7M4 `6.02`-derived unified layout (sources and builders in [`native/open-gate/README.md`](../../native/open-gate/README.md) and [`reference-layout.json`](../../native/open-gate/reference-layout.json)).
+
+---
+
+## Root `LUT/` Scanning, 4K FF Monitor Split & Album Playback
+
+- **Dual-path `.cube` import**: Alongside Sony's SD `PRIVATE/SONY/PRO/LUT/` and CFexpress `SONY/PRO/LUT/` directories, unified mainline (`ap_media_dual_paths.c`) scans a unified root **`LUT/`** folder on both card types (on-camera verified).
+- **`4K FF` (`0x5002`) Log monitor split**: In `XAVC S / HS 4K FF` with Log Shooting + `Display LUT` On, Main Rec (`IMYCO0 / SRC1`) records clean S-Log3 while LCD/EVF/HDMI monitoring (`IMYCO1`) routes through LUT-applied `SRC2` (or `SRC3` when 720p proxy occupies `SRC2`) (on-camera verified).
+- **Album Movie Playback 17³ 3D-LUT**: Real-time 3D-LUT viewing for recorded S-Log3 clips in Album; see [Method 21: Album Movie Playback 17³ 3D-LUT](../21-album-playback-3d-lut/README.en.md).

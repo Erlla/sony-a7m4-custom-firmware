@@ -52,8 +52,12 @@
 #define DCAL_F_BYPASS          (1u << 5) /* Temporary raw bypass (measure / A-B compare) */
 
 /* In-camera visual LCD calibration UI metadata stored in dcal_file_t.reserved[0..2] */
-#define DCAL_UI_MAGIC          0x5549u   /* 'UI' in reserved[0][31:16] */
-#define DCAL_DIRTY_GAIN        (1u << 0)
+#define DCAL_UI_MAGIC             0x5549u   /* 'UI' in reserved[0][31:16] */
+#define DCAL_UI_FLAG_BASE_PROFILE (1u << 0) /* reserved[2][0]: UI deltas composed on top of SD profile base */
+#define DCAL_UI_FLAG_PROFILE_MOD  (1u << 1) /* reserved[2][1]: modified away from imported SD profile */
+#define DCAL_UI_FLAG_PROFILE_OFF  (1u << 2) /* reserved[2][2]: SD profile explicitly toggled OFF by user */
+#define DCAL_UI_FLAG_ABS_DISPLAY  (1u << 3) /* reserved[2][3]: reserved sliders store absolute displayed val[0..7] */
+#define DCAL_DIRTY_GAIN           (1u << 0)
 #define DCAL_DIRTY_MTX2        (1u << 1)
 #define DCAL_DIRTY_GAMMA       (1u << 2)
 #define DCAL_DIRTY_FLAGS       (1u << 3)

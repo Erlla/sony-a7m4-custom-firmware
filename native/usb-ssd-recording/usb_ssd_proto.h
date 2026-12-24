@@ -59,6 +59,9 @@ typedef struct {
     uint32_t crc32;
 } usb_ssd_cfg_t;
 
+/* Non-ABI-breaking state flags in usb_ssd_state_t.flags (+0x017, previously pad0) */
+#define USB_SSD_FLAG_HW_DISCONNECTED  (1u << 0) /* physical USB pull / /dev/sda gone; skip blocking fsync */
+
 typedef struct {
     /* Header & atomic publish sequence */
     uint32_t magic;             /* +0x000: USB_SSD_STATE_MAGIC */
@@ -74,7 +77,7 @@ typedef struct {
     uint8_t  media_online;      /* +0x014: 1 when InfraMediaDetect/Common should expose /dev/sda */
     uint8_t  cc_lane;           /* +0x015: 0=none, 1=CC1, 2=CC2 */
     uint8_t  usb_speed_warn;    /* +0x016: 1 if speed_mbps < 5000 (USB 2.0 fallback warning) */
-    uint8_t  pad0;              /* +0x017 */
+    uint8_t  flags;             /* +0x017: USB_SSD_FLAG_* bitmask (was pad0, 100% ABI-compatible) */
 
     uint32_t media_gen;         /* +0x018: bumped on every attach/detach/slot-switch edge */
     uint32_t speed_mbps;        /* +0x01c: 0, 480, 5000, 10000 */

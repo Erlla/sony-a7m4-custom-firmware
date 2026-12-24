@@ -92,3 +92,10 @@ python native/display-color-calibration/dcal_calibrate.py inspect output/dcal.bi
   - Calibrates the rear LCD preview/playback display only; captured photos/videos and EVF output are completely unaffected.
   - Because VPH P1 operates post-blend, extreme calibration settings tint both the image and white OSD overlays uniformly.
   - Bound to the verified ILCE-7M4 `6.02`-derived unified main layout and matching `libObj.so` baseline.
+
+---
+
+## SD Profile Toggle & Pure-Integer Inverse-Decompose Tuning
+
+- **Top-bar `■ Profile` control**: The workbench top bar provides 5 slots (`< Cal | ■ On/Off | Preset ▼ | ■ Profile | Hold to Compare`)—green indicates an exact match to the loaded SD calibration profile, while red indicates toggled off / manually adjusted / absent—supporting one-tap toggling or immediate re-probing of `PRIVATE/DCAL/dcal.bin` via dynamic PrFILE2 drive resolution (on-camera verified).
+- **Pure-integer inverse decomposition & `−50..+50` range**: `ap_dcal_ui.c` decomposes arbitrary imported colorimeter profiles (RGB gain + 3×3 `MTX2` + 49-pt Gamma) back onto the 8 sliders using zero-FP integer math for loss-free delta fine-tuning across **`−50..+50`** (on-camera verified).

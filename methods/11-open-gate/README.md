@@ -165,3 +165,10 @@ width > 4096 (5.7K) 安全拦截防死锁"]
   - `5.7K 3:2` 暂不支持机内相册回放（机内会安全拦截）；
   - 4 个 OpenGate 3:2 模式均不支持同时开启代理录制（与 `PRM 0x5A7` 双向互斥）；
   - 仅针对已核对的 ILCE-7M4 `6.02` 衍生主线布局，不可直接套用于未知固件版本。
+
+---
+
+## 统一菜单命名与系统兼容保护
+
+- **全 68 份 UXC 精简菜单命名**：在全部共享及 `_f` 语言包中统一命名为 **`XAVC S 4K OG`**、**`XAVC S 5.7K OG`**、**`XAVC HS 3.5K OG`**、**`XAVC S 3.5K OG`**、**`XAVC S 3.5K->HD`**、**`XAVC HS 3.5K->HD`**、**`XAVC S 4K FF`** 与 **`XAVC HS 4K FF`**。
+- **退菜单 3:2 实时取景刷新与静态 HEIF `RemotePresenter` 保护**：在 `4K FF → 4K OG` 退出菜单返回实时取景时完整保留 `VDF 0x014b` 3:2 布局刷新；主线 `appFw.so` 于 `0x024506b8`（`remote_presenter::is_menu_supported`）过滤全部 12 个自定义复用休眠 `pub_id`（`og_remote_presenter_is_menu_supported_hook`），确保静态照片自由切换 HEIF 零断言崩溃且机身菜单 100% 正常（已实机验收）。

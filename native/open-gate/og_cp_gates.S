@@ -848,40 +848,12 @@ og_hot_r356_on_reply_done:
     bx      r3
 1:  bx      lr
 
-    /* Main 6.12: R356 tcalc_isp pre-hook (replaces 0x113aee bl 0x113214):
-     * Preserve frame-consistent SRC2 (1920x1080 or 1280x720) with exact 3:2 base & crop_y
-     * when this frame's 0xa1fae0 had slot 2 active (orig_nout >= 3). Zero race on hot-sync! */
-    .global og_cp_r356_tcalc_proxy
-    .thumb_func
-og_cp_r356_tcalc_proxy:
-    push    {r4, r5, r6, lr}
-    mov     r4, r0
-    ldr.w   r5, [r0, #0x13c]    /* orig_nout (2=OFF, 3=SRC2 active on this frame) */
-    ldr.w   r6, [r0, #0x118]    /* orig_h2 (1080 or 720, untouched by 0x113ea4) */
-    bl      cp_fn_113214
-    cmp     r5, #3
-    blo     9f
-    cmp.w   r6, #1080
-    beq     1f
-    cmp.w   r6, #720
-    bne     9f
-    mov.w   r1, #1280
-    movw    r2, #854
-    movs    r3, #67
-    b       2f
-1:  mov.w   r1, #1920
-    mov.w   r2, #1280
-    movs    r3, #100
-2:  strd    r1, r2, [r4, #0x2c]     /* SRC2 3:2 base W, H */
-    strd    r3, r1, [r4, #0x110]    /* SRC2 crop_y, crop_w */
-    str.w   r6, [r4, #0x118]        /* SRC2 crop_h */
-    movs    r3, #3
-    str.w   r3, [r4, #0x13c]        /* num_out = 3 */
-9:  pop     {r4, r5, r6, pc}
-
     /* 0x10e85c: preserve native_target(image) and R350 crop. Check channel 1
      * against this image, not a possibly newer LIVE table. A stale descriptor
-     * re-arms SyncTask; only SyncTask may consume a pending SET. */
+     * re-arms SyncTask; only SyncTask may consume a pending SET.
+     * v6.41: When OG_PROXY_MODE==0 and Log Shooting + Display LUT split is active
+     * (g[0x60] low byte == 0 && high 24 bits != 0), ch1 (LCD/EVF) intentionally uses
+     * slot 2 @ 1920x1080 (LUT-applied SRC2) while still confirming OG_PROXY_FRAME=1. */
     .global og_proxy_frame
     .thumb_func
 og_proxy_frame:
@@ -892,15 +864,25 @@ og_proxy_frame:
     ldr     r1, =0x01451714     /* 0x13ca92: channel 1 disabled => submit returns early */
     ldr     r1, [r1]
     cbz     r1, 9f
-    ldr.w   r3, [r5, #0x324]
+    ldr.w   r3, [r5, #0x324]    /* img.chan_to_slot[1] */
     ldr     r5, =0x00117194
-    ldr     r1, [r5]
+    ldr     r1, [r5]            /* r1 = OG_PROXY_MODE (0, 1, 2) */
+    mov     r2, r1              /* r2 = .Lproxy_wh index */
     cbnz    r1, 1f
+    ldr     r2, =0x010fe630     /* CP_DESIRED_STATE_G + 0x60 */
+    ldr     r2, [r2]
+    tst     r2, #0xff
+    bne     0f
+    lsrs    r2, r2, #8
+    beq     0f
+    movs    r2, #1              /* log_split && pm==0 -> expect slot 2 @ 1920x1080 */
+    b       1f
+0:  movs    r2, #0              /* normal pm==0 -> expect slot 1 @ 3840x2160 */
     adds    r3, #1
 1:  cmp     r3, #2
     bne     8f
-    adr     r2, .Lproxy_wh
-    ldr     r2, [r2, r1, lsl #2]
+    adr     r3, .Lproxy_wh
+    ldr     r2, [r3, r2, lsl #2]
     ldr     r3, [r4, #0x3c]
     cmp     r2, r3
     bne     8f
@@ -1240,43 +1222,26 @@ OG_GATE3_ENT og_gate_proxy_tcalc,    3
 .L3cold_proxy_tcalc:
     b.w     cp_fn_a21354
 
-/* Main 6.12: Compact Thumb-2 4KFF SRC2 4-slot updater in .og_cp_gates3_code (80 B):
- * Shared by og_cp_r356_4slot_proxy (0x110b8c) and og_hot_proxy_tcalc (0x44b7c0). */
+/* v6.40: Compact Thumb-2 absolute jump stubs in .og_cp_gates3_code (16 B total),
+ * patched by build_og_cp_avcam.py to k60_4kff_apply_4slot & k60_4kff_tcalc_patch in .cp_ext_stream.
+ * Shared by og_cp_r356_4slot_proxy (0x110b8c), og_hot_proxy_tcalc (0x44b7c0), and 0x113aee. */
     .section .og_cp_gates3_code, "ax", %progbits
-    .p2align 1
+    .p2align 2
     .global og_cp_apply_4slot_proxy
+    .global og_cp_apply_4slot_proxy_target
     .thumb_func
 og_cp_apply_4slot_proxy:
-    cmp     r1, #1
-    beq     1f
-    cmp     r1, #2
-    bne     2f
-    movw    r2, #0x0500         /* 1280 */
-    movt    r2, #0x02d0         /*  720 */
-    b       3f
-1:  movw    r2, #0x0780         /* 1920 */
-    movt    r2, #0x0438         /* 1080 */
-3:  movs    r3, #0
-    strd    r2, r2, [r0, #0x38] /* slot2.wh1, slot2.wh2 */
-    ldr     r2, [r0, #0x2c]     /* slot1.fmt (2 = 10-bit 4:2:2) */
-    strd    r3, r2, [r0, #0x40] /* slot2.u10=0, slot2.fmt=slot1.fmt */
-    str     r3, [r0, #0x48]     /* slot2.u18=0 */
-    strb.w  r3, [r0, #0x7c]     /* pool flag=0 -> DMM 0x295 */
-    dmb     ish
-    movs    r2, #1
-    movs    r3, #3
-    str     r2, [r0, #0x34]     /* slot2.refcnt = 1 */
-    str     r3, [r0, #0x1c]     /* slot1.refcnt = 3 */
-    movs    r2, #2
-    str     r2, [r0, #0x70]     /* chan_to_slot[1] = slot 2 (SRC2) */
-    bx      lr
-2:  movs    r2, #1
-    movs    r3, #4
-    str     r2, [r0, #0x70]     /* chan_to_slot[1] = slot 1 (SRC1) */
-    str     r3, [r0, #0x1c]     /* slot1.refcnt = 4 */
-    dmb     ish
-    movs    r2, #0
-    str     r2, [r0, #0x34]     /* slot2.refcnt = 0 */
-    strd    r2, r2, [r0, #0x38] /* slot2.wh1 = 0, slot2.wh2 = 0 */
-    strb.w  r2, [r0, #0x7c]     /* pool flag = 0 -> DMM 0x295 */
-    bx      lr
+    ldr.w   pc, og_cp_apply_4slot_proxy_target
+    .p2align 2
+og_cp_apply_4slot_proxy_target:
+    .word   0
+
+    .p2align 2
+    .global og_cp_r356_tcalc_proxy
+    .global og_cp_r356_tcalc_proxy_target
+    .thumb_func
+og_cp_r356_tcalc_proxy:
+    ldr.w   pc, og_cp_r356_tcalc_proxy_target
+    .p2align 2
+og_cp_r356_tcalc_proxy_target:
+    .word   0

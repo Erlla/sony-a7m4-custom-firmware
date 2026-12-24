@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "feature": "exposure-waveform-v2-and-histogram-level-overlay",
-  "target": "Sony ILCE-7M4 (A7 IV) 6.02-derived unified layout (aligned to main 6.39)",
+  "target": "Sony ILCE-7M4 (A7 IV) 6.02-derived unified layout",
   "upstream_attribution": {
     "project": "Hearts-Ace/sony-a7r5-custom-firmware",
     "url": "https://github.com/Hearts-Ace/sony-a7r5-custom-firmware",

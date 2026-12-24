@@ -39,8 +39,4 @@ typedef enum {
     OG_NOT_SAVED
 } og_status;
 
-void og_power_on(void);
-og_status og_select(og_mode mode);
-og_mode og_selected(void);
-
 #endif

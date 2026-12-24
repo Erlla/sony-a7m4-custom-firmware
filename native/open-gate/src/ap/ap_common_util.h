@@ -1,0 +1,149 @@
+/* Shared freestanding AArch64 AP helpers (0 .data, 0 relocs, -mgeneral-regs-only, 0 LSE).
+ * When compiled into unified mainline appFw.so (-DAP_MAINLINE_SHARED_UTIL), single out-of-line
+ * definitions live in ap_dcal_bridge.c / ap_lut_uipc.c so -Oz -fno-inline-functions does not
+ * emit duplicate copies per translation unit in PT_LOAD[26].
+ * Standalone unit/menu builds (e.g. verify_hsb_menu_unicorn.py compiling hsb_ap.c alone) get
+ * identical self-contained static inline fallbacks with 0 .data, 0 relocs, and 0 LSE. */
+#ifndef AP_COMMON_UTIL_H
+#define AP_COMMON_UTIL_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+void ap_util_ensure_dmm62a(void);
+
+#ifdef AP_MAINLINE_SHARED_UTIL
+
+void     ap_util_wr16_le(uint8_t *p, uint16_t v);
+void     ap_util_wr32_le(uint8_t *p, uint32_t v);
+uint32_t ap_util_rd32_le(const uint8_t *p);
+uint32_t ap_util_crc32(const uint8_t *data, size_t len);
+char     ap_util_slot_drive(unsigned slot);
+void     ap_util_build_sd_path(char out[48], char drive, const char *rel);
+long     ap_util_unlink(const char *path);
+int      ap_util_read_exact_file(const char *path, void *buf, size_t len);
+int      ap_util_write_atomic_file(const char *tmp_path, const char *dst_path, const char *sync_dir,
+                                   const void *buf, size_t len, long mode, int do_fsync);
+
+#else
+
+extern int32_t fsys_get_drive_letter_plt(const char *dev_path);
+
+static inline long ap_util_sys4(long nr, long a0, long a1, long a2, long a3) {
+    register long x8 __asm__("x8") = nr;
+    register long x0 __asm__("x0") = a0;
+    register long x1 __asm__("x1") = a1;
+    register long x2 __asm__("x2") = a2;
+    register long x3 __asm__("x3") = a3;
+    __asm__ volatile("svc #0"
+                     : "+r"(x0)
+                     : "r"(x8), "r"(x1), "r"(x2), "r"(x3)
+                     : "memory");
+    return x0;
+}
+
+static inline void ap_util_wr16_le(uint8_t *p, uint16_t v) {
+    p[0] = (uint8_t)(v & 0xFFu);
+    p[1] = (uint8_t)((v >> 8) & 0xFFu);
+}
+
+static inline void ap_util_wr32_le(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)(v & 0xFFu);
+    p[1] = (uint8_t)((v >> 8) & 0xFFu);
+    p[2] = (uint8_t)((v >> 16) & 0xFFu);
+    p[3] = (uint8_t)((v >> 24) & 0xFFu);
+}
+
+static inline uint32_t ap_util_rd32_le(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static inline uint32_t ap_util_crc32(const uint8_t *data, size_t len) {
+    uint32_t crc = 0xFFFFFFFFu;
+    for (size_t i = 0u; i < len; i++) {
+        crc ^= (uint32_t)data[i];
+        for (unsigned b = 0u; b < 8u; b++)
+            crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+    }
+    return ~crc;
+}
+
+static inline char ap_util_slot_drive(unsigned slot) {
+    int32_t ch = fsys_get_drive_letter_plt(slot == 0u ? "/nondev/rm3" : "/nondev/rm2");
+    if (ch >= 'a' && ch <= 'z')
+        ch -= ('a' - 'A');
+    return (ch >= 'A' && ch <= 'Z') ? (char)ch : '\0';
+}
+
+static inline void ap_util_build_sd_path(char out[48], char drive, const char *rel) {
+    out[0] = drive;
+    out[1] = ':';
+    out[2] = '/';
+    size_t i = 0u;
+    while (rel[i] != '\0' && i < 44u) {
+        out[3u + i] = rel[i];
+        i++;
+    }
+    out[3u + i] = '\0';
+}
+
+static inline long ap_util_unlink(const char *path) {
+    return ap_util_sys4(35L, -100L, (long)path, 0L, 0L); /* __NR_unlinkat */
+}
+
+static inline int ap_util_read_exact_file(const char *path, void *buf, size_t len) {
+    long fd = ap_util_sys4(56L, -100L, (long)path, 0L | 02000000L, 0L); /* O_RDONLY|O_CLOEXEC */
+    if (fd < 0L)
+        return 0;
+    size_t got = 0u;
+    uint8_t *dst = (uint8_t *)buf;
+    while (got < len) {
+        long r = ap_util_sys4(63L, fd, (long)(dst + got), (long)(len - got), 0L); /* __NR_read */
+        if (r <= 0L)
+            break;
+        got += (size_t)r;
+    }
+    uint8_t extra = 0u;
+    long more = (got == len) ? ap_util_sys4(63L, fd, (long)&extra, 1L, 0L) : -1L;
+    long cl = ap_util_sys4(57L, fd, 0L, 0L, 0L); /* __NR_close */
+    return (got == len && more == 0L && cl == 0L) ? 1 : 0;
+}
+
+static inline int ap_util_write_atomic_file(const char *tmp_path, const char *dst_path,
+                                            const char *sync_dir, const void *buf, size_t len,
+                                            long mode, int do_fsync) {
+    long flags = 1L | 0100L | 01000L | 02000000L; /* O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC */
+    long fd = ap_util_sys4(56L, -100L, (long)tmp_path, flags, mode);
+    if (fd < 0L)
+        return 0;
+    size_t sent = 0u;
+    const uint8_t *src = (const uint8_t *)buf;
+    while (sent < len) {
+        long w = ap_util_sys4(64L, fd, (long)(src + sent), (long)(len - sent), 0L); /* __NR_write */
+        if (w <= 0L) {
+            (void)ap_util_sys4(57L, fd, 0L, 0L, 0L);
+            (void)ap_util_unlink(tmp_path);
+            return 0;
+        }
+        sent += (size_t)w;
+    }
+    long sy = do_fsync ? ap_util_sys4(82L, fd, 0L, 0L, 0L) : 0L; /* __NR_fsync */
+    long cl = ap_util_sys4(57L, fd, 0L, 0L, 0L);
+    if (sy != 0L || cl != 0L || ap_util_sys4(38L, -100L, (long)tmp_path, -100L, (long)dst_path) < 0L) {
+        (void)ap_util_unlink(tmp_path);
+        return 0;
+    }
+    if (sync_dir) {
+        long dfd = ap_util_sys4(56L, -100L, (long)sync_dir, 0L | 02000000L, 0L);
+        if (dfd >= 0L) {
+            (void)ap_util_sys4(82L, dfd, 0L, 0L, 0L);
+            (void)ap_util_sys4(57L, dfd, 0L, 0L, 0L);
+        }
+    }
+    return 1;
+}
+
+#endif /* AP_MAINLINE_SHARED_UTIL */
+
+#endif /* AP_COMMON_UTIL_H */

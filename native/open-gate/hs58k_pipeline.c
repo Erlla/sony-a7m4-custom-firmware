@@ -218,29 +218,45 @@ u32 k60_full_output_selector(const u8 *source) {
     return selector;
 }
 
-u32 k60_stream_select(void *c, u32 a1, u32 a2, u32 f5, u32 f6, u32 variant,
-                      u32 policy, u32 a7, u32 auxiliary, u32 option, void *out) {
-    typedef u32 (*dispatch)(void *, u32, u32, u32, u32, u32, u32, u32, u32, u32, void *);
+/*
+ * Invoked via Thumb-2 trampoline k60_stream_select (src/hs58k_pipeline_hooks.S):
+ *   frame[0..5] = {r0(c), r1(a1), r2(a2), r3(f5), r12, lr}
+ *   frame[6..12] = {f6, variant, policy, a7, auxiliary, option, out}
+ * Returns 1 if handled (result stored in frame[0]), or 0 to unconditionally
+ * tail-call stock 0x0042feb5 with original SP, r7, lr=0x00a1e493, r0..r3, and
+ * stack args intact (required by R356 Gate 8 provenance check at 0x00112a8e).
+ */
+int k60_stream_select_try(u32 *frame) {
+    void *c = (void *)(uintptr_t)frame[0];
+    u32 f5 = frame[3];
+    u32 f6 = frame[6];
+    u32 variant = frame[7];
+    void *out = (void *)(uintptr_t)frame[12];
     struct hs58k_state *s = state();
     u32 epoch = 0;
 
     if ((uintptr_t)c != 0x11de450u || (uintptr_t)out != 0x11d09e8u)
-        return ((dispatch)0x42feb5u)(c, a1, a2, f5, f6, variant, policy, a7, auxiliary, option, out);
+        return 0;
     u32 token = qualified(c, out, f5, f6, variant);
     if (!s && token) s = initialize();
-    if (s && !claim(&s->preflight_lock)) return 0x8000880au;
     if (token && s) {
+        if (!claim(&s->preflight_lock)) {
+            frame[0] = 0x8000880au;
+            return 1;
+        }
         if (s->k58_error) {
             fail(s, 0x88580000u | s->k58_error);
             preflight_unlock(s);
-            return 0x8000880au;
+            frame[0] = 0x8000880au;
+            return 1;
         }
         if (!any_slot_ready(s)) {
             u32 krc = k58_catalog_refresh(&s->k58_catalog);
             if (krc) {
                 fail(s, 0x88580100u | krc);
                 preflight_unlock(s);
-                return 0x8000880au;
+                frame[0] = 0x8000880au;
+                return 1;
             }
         }
         u32 rc = ((u32 (*)(u32, u32, u32, u32, u32, u32, u32, void *))0xa1c917u)(
@@ -263,18 +279,24 @@ u32 k60_stream_select(void *c, u32 a1, u32 a2, u32 f5, u32 f6, u32 variant,
             }
         }
         preflight_unlock(s);
-        return rc;
+        frame[0] = rc;
+        return 1;
     }
 
-    if (s && !any_slot_ready(s)) s->active_token = s->format_plan = s->format_token = 0;
-    u32 result = ((dispatch)0x42feb5u)(c, a1, a2, f5, f6, variant, policy, a7, auxiliary, option, out);
-    if (s && (!k60_stream_mode(word(out)) || word((const u8 *)out + 0x44u) != (u32)(uintptr_t)k60_stream_prepare) &&
-        (mode_epoch(s) & 1u)) {
-        epoch = (mode_epoch(s) & ~1u) + 2u;
-        __atomic_store_n(&s->diag.mode_epoch, epoch, __ATOMIC_RELEASE);
+    if (s && ((mode_epoch(s) & 1u) || s->active_token || s->format_plan || s->format_token)) {
+        if (!claim(&s->preflight_lock)) {
+            frame[0] = 0x8000880au;
+            return 1;
+        }
+        if (mode_epoch(s) & 1u) {
+            epoch = (mode_epoch(s) & ~1u) + 2u;
+            __atomic_store_n(&s->diag.mode_epoch, epoch, __ATOMIC_RELEASE);
+        }
+        if (!any_slot_ready(s))
+            s->active_token = s->format_plan = s->format_token = 0;
+        preflight_unlock(s);
     }
-    if (s) preflight_unlock(s);
-    return result;
+    return 0;
 }
 
 /* ---------------------------------------------------------------------------

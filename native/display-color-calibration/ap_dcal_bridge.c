@@ -20,16 +20,19 @@
 #include "og_config.h"
 #include "og_fw_sync.h"
 #include "dcal_common.h"
+#include "ap_common_util.h"
 #include <stddef.h>
 #include <stdint.h>
 
 extern uintptr_t previous_cp_movie_format(uintptr_t destination, const void *input, uintptr_t input_bytes,
                                           uintptr_t command, void *output, uintptr_t output_bytes);
+extern int32_t fsys_get_drive_letter_plt(const char *dev_path);
 extern int32_t fsys_open_plt(const char *path, void **out_handle, uint32_t mode);
 extern int32_t fsys_read_plt(void *handle, void *buf, uint32_t len);
 extern int32_t fsys_close_plt(void *handle);
 extern int32_t fsys_remove_plt(const char *path);
-extern int32_t fsys_rename_plt(const char *old_path, const char *new_path);
+extern int32_t fsys_rename_plt(const char *old_path, const char *new_name_only);
+extern void    ap_dcal_ui_on_sd_probe_done(void);
 
 typedef struct {
     uint32_t op;
@@ -71,15 +74,23 @@ static uint32_t dcal_seq;
 static uint32_t dcal_boot_loaded;
 static uint32_t dcal_sd_tick;
 static uint32_t dcal_cp_ready;
+static uint32_t dcal_suspended;
 static uint32_t dcal_reapply_pending;
 static uint32_t dcal_reapply_delay;
 static uint32_t dcal_ap_loaded_ok;
 static uint32_t dcal_sd_import_count;
 static uint32_t dcal_sd_reset_count;
 static uint32_t dcal_cp_push_count;
+static uint32_t dcal_last_rename_failed;
 static dcal_req_file_t dcal_req_buf;
 static dcal_rsp_file_t dcal_rsp_buf;
 static dcal_file_t     dcal_file_buf;
+static dcal_file_t     dcal_probe_buf;
+static dcal_file_t     dcal_sd_profile_buf;
+static uint32_t        dcal_sd_profile_valid;
+static uint32_t        dcal_sd_import_gen;
+static uint32_t        dcal_sd_probe_seq;
+static uint32_t        dcal_sd_probe_req;
 
 /* Lock-free UI -> Worker mailbox (serialized on ap_dcal_stage0_poll thread, zero UI blocking) */
 #define DCAL_MB_NONE  0u
@@ -92,35 +103,28 @@ static uint32_t    dcal_ui_mb_cmd;
 static uint32_t    dcal_ui_mb_dirty;
 static dcal_file_t dcal_ui_mb_file;
 static uint32_t    dcal_ui_mb_seq;
-static uint32_t    dcal_ui_mb_done_seq;
-static int32_t     dcal_ui_mb_last_rc;
 
-static inline long dcal_unlink(const char *path) {
-    register long x0 __asm__("x0") = OG_AT_FDCWD;
-    register long x1 __asm__("x1") = (long)path;
-    register long x2 __asm__("x2") = 0;
-    register long x8 __asm__("x8") = 35; /* __NR_unlinkat */
-    __asm__ volatile ("svc #0" : "+r"(x0) : "r"(x1), "r"(x2), "r"(x8) : "memory");
-    return x0;
+long ap_util_unlink(const char *path) {
+    return og_svc(35L, OG_AT_FDCWD, (long)path, 0L, 0L, 0L, 0L); /* __NR_unlinkat */
 }
 
-static inline void dcal_wr16(uint8_t *p, uint16_t v) {
+void ap_util_wr16_le(uint8_t *p, uint16_t v) {
     p[0] = (uint8_t)(v & 0xFFu);
     p[1] = (uint8_t)((v >> 8) & 0xFFu);
 }
 
-static inline void dcal_wr32(uint8_t *p, uint32_t v) {
+void ap_util_wr32_le(uint8_t *p, uint32_t v) {
     p[0] = (uint8_t)(v & 0xFFu);
     p[1] = (uint8_t)((v >> 8) & 0xFFu);
     p[2] = (uint8_t)((v >> 16) & 0xFFu);
     p[3] = (uint8_t)((v >> 24) & 0xFFu);
 }
 
-static inline uint32_t dcal_rd32(const uint8_t *p) {
+uint32_t ap_util_rd32_le(const uint8_t *p) {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
-static uint32_t dcal_crc32(const uint8_t *data, size_t len) {
+uint32_t ap_util_crc32(const uint8_t *data, size_t len) {
     uint32_t crc = 0xFFFFFFFFu;
     for (size_t i = 0; i < len; i++) {
         crc ^= (uint32_t)data[i];
@@ -134,7 +138,7 @@ static int dcal_validate_file(const dcal_file_t *f) {
     if (f->magic != DCAL_FILE_MAGIC || f->version != DCAL_FILE_VERSION || f->size != DCAL_FILE_SIZE)
         return 0;
     const uint8_t *raw = (const uint8_t *)f;
-    return (dcal_crc32(raw + 16u, DCAL_FILE_SIZE - 16u) == f->crc32) ? 1 : 0;
+    return (ap_util_crc32(raw + 16u, DCAL_FILE_SIZE - 16u) == f->crc32) ? 1 : 0;
 }
 
 static int dcal_cp_rpc(uint8_t op, uint32_t arg, uint32_t *out_val) {
@@ -147,21 +151,21 @@ static int dcal_cp_rpc(uint8_t op, uint32_t arg, uint32_t *out_val) {
     /* Match stock appFw.so 0x35f8bb8..0x35f8bd4 & og_fw_sync.c wire header:
      *   req[0]=5 (AP->CP request), req[1]=0, req[2..3]=0x4000, req[4..7]=0x8000xxxx.
      *   CP replies with rep[0]=1 (0x40000001), rep[4..7]=req[4..7], rep[8..11]=val. */
-    dcal_wr16(req + 0, 5u);
-    dcal_wr16(req + 2, (uint16_t)OG_CP_IPC_CMD);
-    dcal_wr32(req + 4, 0x80000000u | (seq & 0x7FFFFFFFu));
+    ap_util_wr16_le(req + 0, 5u);
+    ap_util_wr16_le(req + 2, (uint16_t)OG_CP_IPC_CMD);
+    ap_util_wr32_le(req + 4, 0x80000000u | (seq & 0x7FFFFFFFu));
     req[8] = 0xFEu;
     req[9] = 0x44u;  /* 'D' */
     req[10] = 0x43u; /* 'C' */
     req[11] = op;
-    dcal_wr32(req + 12, arg);
-    dcal_wr32(req + 16, DCAL_CP_MAGIC);
+    ap_util_wr32_le(req + 12, arg);
+    ap_util_wr32_le(req + 16, DCAL_CP_MAGIC);
 
     (void)previous_cp_movie_format(OG_CP_IPC_DEST, req, sizeof(req), OG_CP_IPC_CMD, rep, sizeof(rep));
-    if (dcal_rd32(rep) != 0x40000001u || dcal_rd32(rep + 4) != dcal_rd32(req + 4))
+    if (ap_util_rd32_le(rep) != 0x40000001u || ap_util_rd32_le(rep + 4) != ap_util_rd32_le(req + 4))
         return -1;
     if (out_val)
-        *out_val = dcal_rd32(rep + 8);
+        *out_val = ap_util_rd32_le(rep + 8);
     return 0;
 }
 
@@ -210,42 +214,75 @@ static int dcal_push_file_to_cp(const dcal_file_t *f) {
     return dcal_push_lcd_delta_to_cp(f->master_enable, &f->lcd, DCAL_DIRTY_ALL);
 }
 
-static int dcal_read_exact_linux(const char *path, void *buf, size_t len) {
-    uint8_t extra = 0u;
+int ap_util_read_exact_file(const char *path, void *buf, size_t len) {
     long fd = og_openat(path, OG_O_RDONLY | OG_O_CLOEXEC, 0);
     if (fd < 0)
         return 0;
-    long n = og_read(fd, buf, len);
-    long more = og_read(fd, &extra, 1u);
+    size_t got = 0u;
+    uint8_t *dst = (uint8_t *)buf;
+    while (got < len) {
+        long r = og_read(fd, dst + got, (unsigned long)(len - got));
+        if (r <= 0)
+            break;
+        got += (size_t)r;
+    }
+    uint8_t extra = 0u;
+    long more = (got == len) ? og_read(fd, &extra, 1u) : -1;
     long cl = og_close(fd);
-    return (n == (long)len && more == 0 && cl == 0) ? 1 : 0;
+    return (got == len && more == 0 && cl == 0) ? 1 : 0;
+}
+
+int ap_util_write_atomic_file(const char *tmp_path, const char *dst_path, const char *sync_dir,
+                              const void *buf, size_t len, long mode, int do_fsync) {
+    long fd = og_openat(tmp_path, OG_O_WRONLY | OG_O_CREAT | OG_O_TRUNC | OG_O_CLOEXEC, mode);
+    if (fd < 0)
+        return 0;
+    size_t sent = 0u;
+    const uint8_t *src = (const uint8_t *)buf;
+    while (sent < len) {
+        long w = og_write(fd, src + sent, (unsigned long)(len - sent));
+        if (w <= 0) {
+            (void)og_close(fd);
+            (void)ap_util_unlink(tmp_path);
+            return 0;
+        }
+        sent += (size_t)w;
+    }
+    long sy = do_fsync ? og_fsync(fd) : 0L;
+    long cl = og_close(fd);
+    if (sy != 0L || cl != 0L || og_rename(tmp_path, dst_path) < 0L) {
+        (void)ap_util_unlink(tmp_path);
+        return 0;
+    }
+    if (sync_dir) {
+        long dfd = og_openat(sync_dir, OG_O_RDONLY | OG_O_CLOEXEC, 0);
+        if (dfd >= 0) {
+            (void)og_fsync(dfd);
+            (void)og_close(dfd);
+        }
+    }
+    return 1;
 }
 
 static int dcal_atomic_save_setting(const dcal_file_t *f) {
-    long fd = og_openat(dcal_setting_tmp, OG_O_WRONLY | OG_O_CREAT | OG_O_TRUNC | OG_O_CLOEXEC, 0600);
-    if (fd < 0)
-        return -1;
-    long n = og_write(fd, f, sizeof(*f));
-    long sy = og_fsync(fd);
-    long cl = og_close(fd);
-    if (n != (long)sizeof(*f) || sy != 0 || cl != 0 || og_rename(dcal_setting_tmp, dcal_setting_path) != 0)
-        return -1;
-    long dfd = og_openat(dcal_setting_dir, OG_O_RDONLY | OG_O_CLOEXEC, 0);
-    if (dfd >= 0) {
-        (void)og_fsync(dfd);
-        (void)og_close(dfd);
-    }
-    return 0;
+    return ap_util_write_atomic_file(dcal_setting_tmp, dcal_setting_path, dcal_setting_dir,
+                                     f, sizeof(*f), 0600, 1) ? 0 : -1;
 }
 
+static void dcal_mb_lock(void);
+static void dcal_mb_unlock(void);
+
 static int dcal_load_and_push_setting(void) {
-    if (!dcal_read_exact_linux(dcal_setting_path, &dcal_file_buf, sizeof(dcal_file_buf)))
+    if (!ap_util_read_exact_file(dcal_setting_path, &dcal_probe_buf, sizeof(dcal_probe_buf)))
         return 0;
-    if (!dcal_validate_file(&dcal_file_buf))
+    if (!dcal_validate_file(&dcal_probe_buf))
         return -1;
-    if (dcal_push_file_to_cp(&dcal_file_buf) != 0)
+    if (dcal_push_file_to_cp(&dcal_probe_buf) != 0)
         return -2;
+    dcal_mb_lock();
+    dcal_file_buf = dcal_probe_buf;
     dcal_ap_loaded_ok = 1u;
+    dcal_mb_unlock();
     return 1;
 }
 
@@ -268,54 +305,164 @@ static int dcal_exists_fsys(const char *path) {
     return 1;
 }
 
-static void dcal_poll_sd_import(void) {
-    static const char reset_paths[4][36] = {
-        "A:/PRIVATE/DCAL/dcal_reset.txt",
-        "B:/PRIVATE/DCAL/dcal_reset.txt",
-        "A:/DCAL/dcal_reset.txt",
-        "B:/DCAL/dcal_reset.txt",
+static int dcal_bytes_equal(const void *a, const void *b, size_t n) {
+    const uint8_t *pa = (const uint8_t *)a;
+    const uint8_t *pb = (const uint8_t *)b;
+    for (size_t i = 0u; i < n; i++) {
+        if (pa[i] != pb[i]) return 0;
+    }
+    return 1;
+}
+
+char ap_util_slot_drive(unsigned slot) {
+    static const char dev_rm3[] = "/nondev/rm3";
+    static const char dev_rm2[] = "/nondev/rm2";
+    int32_t ch = fsys_get_drive_letter_plt(slot == 0u ? dev_rm3 : dev_rm2);
+    if (ch >= 'a' && ch <= 'z')
+        ch -= ('a' - 'A');
+    return (ch >= 'A' && ch <= 'Z') ? (char)ch : '\0';
+}
+
+void ap_util_build_sd_path(char out[48], char drive, const char *rel) {
+    out[0] = drive;
+    out[1] = ':';
+    out[2] = '/';
+    size_t i = 0u;
+    while (rel[i] != '\0' && i < 44u) {
+        out[3u + i] = rel[i];
+        i++;
+    }
+    out[3u + i] = '\0';
+}
+
+static void dcal_poll_sd_import(int force_notify) {
+    static const char reset_rels[2][28] = {
+        "PRIVATE/DCAL/dcal_reset.txt",
+        "DCAL/dcal_reset.txt",
     };
-    static const char import_paths[4][36] = {
-        "A:/PRIVATE/DCAL/dcal.bin",
-        "B:/PRIVATE/DCAL/dcal.bin",
-        "A:/DCAL/dcal.bin",
-        "B:/DCAL/dcal.bin",
+    static const char import_rels[2][24] = {
+        "PRIVATE/DCAL/dcal.bin",
+        "DCAL/dcal.bin",
     };
-    static const char applied_paths[4][40] = {
-        "A:/PRIVATE/DCAL/dcal.bin.applied",
-        "B:/PRIVATE/DCAL/dcal.bin.applied",
-        "A:/DCAL/dcal.bin.applied",
-        "B:/DCAL/dcal.bin.applied",
+    static const char applied_rels[2][32] = {
+        "PRIVATE/DCAL/dcal.bin.applied",
+        "DCAL/dcal.bin.applied",
     };
+    static const char applied_name_only[] = "dcal.bin.applied";
+
+    /* Resolve live PrFILE2 drive letters dynamically (A -> B -> C -> D ... across re-inserts/USB/STR). */
+    char drives[2];
+    drives[0] = ap_util_slot_drive(0u); /* Slot 1: /nondev/rm3 */
+    drives[1] = ap_util_slot_drive(1u); /* Slot 2: /nondev/rm2 */
+    if (drives[1] == drives[0])
+        drives[1] = '\0';
+
+    char path[48];
+    char applied_path[48];
 
     /* Emergency / user SD reset takes priority */
-    for (unsigned i = 0u; i < 4u; i++) {
-        if (dcal_exists_fsys(reset_paths[i])) {
-            uint32_t val = 0u;
-            (void)dcal_unlink(dcal_setting_path);
-            (void)dcal_cp_rpc(DCAL_OP_RESET_PROFILE, 3u, &val);
-            (void)fsys_remove_plt(reset_paths[i]);
-            dcal_ap_loaded_ok = 0u;
-            dcal_sd_reset_count++;
-            return;
+    for (unsigned d = 0u; d < 2u; d++) {
+        for (unsigned s = 0u; s < 2u; s++) {
+            if (!drives[s]) continue;
+            ap_util_build_sd_path(path, drives[s], reset_rels[d]);
+            if (dcal_exists_fsys(path)) {
+                uint32_t val = 0u;
+                (void)ap_util_unlink(dcal_setting_path);
+                (void)dcal_cp_rpc(DCAL_OP_RESET_PROFILE, 3u, &val);
+                (void)fsys_remove_plt(path);
+                dcal_last_rename_failed = 0u;
+                dcal_mb_lock();
+                int changed = (dcal_sd_profile_valid != 0u) ? 1 : 0;
+                dcal_ap_loaded_ok = 0u;
+                dcal_sd_profile_valid = 0u;
+                dcal_sd_probe_seq++;
+                dcal_mb_unlock();
+                dcal_sd_reset_count++;
+                if (force_notify || changed)
+                    ap_dcal_ui_on_sd_probe_done();
+                return;
+            }
         }
     }
 
-    /* Auto-import valid dcal.bin from SD slot 1 (A:) or slot 2 (B:) */
-    for (unsigned i = 0u; i < 4u; i++) {
-        if (dcal_read_exact_fsys(import_paths[i], &dcal_file_buf, sizeof(dcal_file_buf))) {
-            if (dcal_validate_file(&dcal_file_buf)) {
-                if (dcal_atomic_save_setting(&dcal_file_buf) == 0 &&
-                    dcal_push_file_to_cp(&dcal_file_buf) == 0) {
-                    (void)fsys_remove_plt(applied_paths[i]);
-                    (void)fsys_rename_plt(import_paths[i], applied_paths[i]);
-                    dcal_ap_loaded_ok = 1u;
-                    dcal_sd_import_count++;
+    /* Auto-import valid fresh dcal.bin from live Slot 1 (/nondev/rm3) or Slot 2 (/nondev/rm2) */
+    for (unsigned d = 0u; d < 2u; d++) {
+        for (unsigned s = 0u; s < 2u; s++) {
+            if (!drives[s]) continue;
+            ap_util_build_sd_path(path, drives[s], import_rels[d]);
+            if (dcal_read_exact_fsys(path, &dcal_probe_buf, sizeof(dcal_probe_buf)) &&
+                dcal_validate_file(&dcal_probe_buf)) {
+                /* Read-only / write-protected SD card guard: if an identical dcal.bin was already
+                 * imported and Fsys_Rename failed (e.g. lock switch), do not thrash Flash/CP every 3 s. */
+                if (dcal_last_rename_failed != 0u && dcal_sd_profile_valid != 0u &&
+                    dcal_bytes_equal(&dcal_sd_profile_buf, &dcal_probe_buf, sizeof(dcal_probe_buf))) {
+                    dcal_mb_lock();
+                    dcal_sd_probe_seq++;
+                    dcal_mb_unlock();
+                    if (force_notify)
+                        ap_dcal_ui_on_sd_probe_done();
+                    return;
                 }
+                if (dcal_atomic_save_setting(&dcal_probe_buf) == 0 &&
+                    dcal_push_file_to_cp(&dcal_probe_buf) == 0) {
+                    ap_util_build_sd_path(applied_path, drives[s], applied_rels[d]);
+                    (void)fsys_remove_plt(applied_path);
+                    /* libInfraFsys.so Fsys_Rename(0x379dc) ABI: arg 2 is basename ONLY (no drive/dir)! */
+                    int32_t ren_rc = fsys_rename_plt(path, applied_name_only);
+                    dcal_last_rename_failed = (ren_rc != 0) ? 1u : 0u;
+                    dcal_mb_lock();
+                    dcal_file_buf = dcal_probe_buf;
+                    dcal_ap_loaded_ok = 1u;
+                    dcal_sd_profile_buf = dcal_probe_buf;
+                    dcal_sd_profile_valid = 1u;
+                    dcal_sd_import_gen++;
+                    dcal_sd_probe_seq++;
+                    dcal_mb_unlock();
+                    dcal_sd_import_count++;
+                    ap_dcal_ui_on_sd_probe_done();
+                } else {
+                    dcal_mb_lock();
+                    dcal_sd_probe_seq++;
+                    dcal_mb_unlock();
+                    if (force_notify)
+                        ap_dcal_ui_on_sd_probe_done();
+                }
+                return;
             }
-            return;
         }
     }
+
+    /* Detect already-imported dcal.bin.applied on SD card so UI shows profile status & can restore */
+    for (unsigned d = 0u; d < 2u; d++) {
+        for (unsigned s = 0u; s < 2u; s++) {
+            if (!drives[s]) continue;
+            ap_util_build_sd_path(applied_path, drives[s], applied_rels[d]);
+            if (dcal_read_exact_fsys(applied_path, &dcal_probe_buf, sizeof(dcal_probe_buf)) &&
+                dcal_validate_file(&dcal_probe_buf)) {
+                dcal_last_rename_failed = 0u;
+                dcal_mb_lock();
+                int changed = (dcal_sd_profile_valid == 0u ||
+                               !dcal_bytes_equal(&dcal_sd_profile_buf, &dcal_probe_buf, sizeof(dcal_probe_buf))) ? 1 : 0;
+                dcal_sd_profile_buf = dcal_probe_buf;
+                dcal_sd_profile_valid = 1u;
+                dcal_sd_probe_seq++;
+                dcal_mb_unlock();
+                if (force_notify || changed)
+                    ap_dcal_ui_on_sd_probe_done();
+                return;
+            }
+        }
+    }
+
+    /* No valid calibration profile exists on SD card */
+    dcal_last_rename_failed = 0u;
+    dcal_mb_lock();
+    int changed = (dcal_sd_profile_valid != 0u) ? 1 : 0;
+    dcal_sd_profile_valid = 0u;
+    dcal_sd_probe_seq++;
+    dcal_mb_unlock();
+    if (force_notify || changed)
+        ap_dcal_ui_on_sd_probe_done();
 }
 
 static int dcal_handle_ap_meta(uint32_t op, uint32_t arg, uint32_t *out_val) {
@@ -327,23 +474,26 @@ static int dcal_handle_ap_meta(uint32_t op, uint32_t arg, uint32_t *out_val) {
         return 0;
     }
     case DCAL_AP_SAVE_TMP_SETTING: {
-        if (!dcal_read_exact_linux(dcal_save_tmp_path, &dcal_file_buf, sizeof(dcal_file_buf))) {
+        if (!ap_util_read_exact_file(dcal_save_tmp_path, &dcal_probe_buf, sizeof(dcal_probe_buf))) {
             *out_val = DCAL_STATUS_ERR;
             return 0;
         }
-        (void)dcal_unlink(dcal_save_tmp_path);
-        if (!dcal_validate_file(&dcal_file_buf) ||
-            dcal_atomic_save_setting(&dcal_file_buf) != 0 ||
-            dcal_push_file_to_cp(&dcal_file_buf) != 0) {
+        (void)ap_util_unlink(dcal_save_tmp_path);
+        if (!dcal_validate_file(&dcal_probe_buf) ||
+            dcal_atomic_save_setting(&dcal_probe_buf) != 0 ||
+            dcal_push_file_to_cp(&dcal_probe_buf) != 0) {
             *out_val = DCAL_STATUS_ERR;
             return 0;
         }
+        dcal_mb_lock();
+        dcal_file_buf = dcal_probe_buf;
         dcal_ap_loaded_ok = 1u;
+        dcal_mb_unlock();
         *out_val = DCAL_STATUS_OK;
         return 0;
     }
     case DCAL_AP_DELETE_SETTING:
-        (void)dcal_unlink(dcal_setting_path);
+        (void)ap_util_unlink(dcal_setting_path);
         (void)dcal_cp_rpc(DCAL_OP_RESET_PROFILE, 3u, &cp_val);
         dcal_ap_loaded_ok = 0u;
         *out_val = DCAL_STATUS_OK;
@@ -394,6 +544,28 @@ int ap_dcal_bridge_get_loaded(dcal_file_t *out) {
     return loaded;
 }
 
+/* Called by ap_dcal_ui.c to check whether a valid SD calibration profile exists & fetch it. */
+uint32_t ap_dcal_bridge_sd_probe_seq(void) {
+    return __atomic_load_n(&dcal_sd_probe_seq, __ATOMIC_ACQUIRE);
+}
+
+int ap_dcal_bridge_get_sd_profile(dcal_file_t *out, uint32_t *out_probe_seq, uint32_t *out_import_gen) {
+    dcal_mb_lock();
+    int valid = (dcal_sd_profile_valid != 0u) ? 1 : 0;
+    if (valid && out)
+        *out = dcal_sd_profile_buf;
+    if (out_probe_seq)
+        *out_probe_seq = dcal_sd_probe_seq;
+    if (out_import_gen)
+        *out_import_gen = dcal_sd_import_gen;
+    dcal_mb_unlock();
+    return valid;
+}
+
+void ap_dcal_bridge_request_sd_probe(void) {
+    __atomic_store_n(&dcal_sd_probe_req, 1u, __ATOMIC_RELEASE);
+}
+
 /* Called by ap_dcal_ui.c on slider/chip interaction (non-blocking, coalesced at 50 Hz on worker thread). */
 uint32_t ap_dcal_bridge_post_live(const dcal_file_t *f, uint32_t dirty_mask) {
     if (!f) return 0u;
@@ -431,13 +603,12 @@ uint32_t ap_dcal_bridge_post_reset(void) {
 }
 
 static void dcal_drain_ui_mailbox(void) {
-    uint32_t cmd = 0u, dirty = 0u, seq = 0u;
+    uint32_t cmd = 0u, dirty = 0u;
     dcal_file_t f;
     dcal_mb_lock();
     cmd = dcal_ui_mb_cmd;
     if (cmd != DCAL_MB_NONE) {
         dirty = dcal_ui_mb_dirty;
-        seq = dcal_ui_mb_seq;
         f = dcal_ui_mb_file;
         dcal_ui_mb_cmd = DCAL_MB_NONE;
         dcal_ui_mb_dirty = 0u;
@@ -446,11 +617,10 @@ static void dcal_drain_ui_mailbox(void) {
     if (cmd == DCAL_MB_NONE)
         return;
 
-    int rc = -1;
     if (cmd == DCAL_MB_RESET) {
         uint32_t val = 0u;
-        (void)dcal_unlink(dcal_setting_path);
-        rc = (dcal_cp_rpc(DCAL_OP_RESET_PROFILE, 0u, &val) == 0 && val == DCAL_STATUS_OK) ? 0 : -1;
+        (void)ap_util_unlink(dcal_setting_path);
+        (void)dcal_cp_rpc(DCAL_OP_RESET_PROFILE, 0u, &val);
         dcal_mb_lock();
         dcal_ap_loaded_ok = 0u;
         dcal_mb_unlock();
@@ -458,7 +628,7 @@ static void dcal_drain_ui_mailbox(void) {
         f.magic = DCAL_FILE_MAGIC;
         f.version = DCAL_FILE_VERSION;
         f.size = DCAL_FILE_SIZE;
-        f.crc32 = dcal_crc32((const uint8_t *)&f + 16u, DCAL_FILE_SIZE - 16u);
+        f.crc32 = ap_util_crc32((const uint8_t *)&f + 16u, DCAL_FILE_SIZE - 16u);
         if (cmd == DCAL_MB_SAVE) {
             if (dcal_atomic_save_setting(&f) == 0 &&
                 dcal_push_lcd_delta_to_cp(f.master_enable, &f.lcd, DCAL_DIRTY_ALL) == 0) {
@@ -466,7 +636,6 @@ static void dcal_drain_ui_mailbox(void) {
                 dcal_file_buf = f;
                 dcal_ap_loaded_ok = 1u;
                 dcal_mb_unlock();
-                rc = 0;
             }
         } else {
             if (dcal_push_lcd_delta_to_cp(f.master_enable, &f.lcd, dirty) == 0) {
@@ -474,31 +643,37 @@ static void dcal_drain_ui_mailbox(void) {
                 dcal_file_buf = f;
                 dcal_ap_loaded_ok = 1u;
                 dcal_mb_unlock();
-                rc = 0;
             }
         }
     }
-    __atomic_store_n(&dcal_ui_mb_last_rc, (int32_t)rc, __ATOMIC_RELEASE);
-    __atomic_store_n(&dcal_ui_mb_done_seq, seq, __ATOMIC_RELEASE);
 }
 
 void ap_dcal_stage0_enable(void) {
     __atomic_store_n(&dcal_enabled, 1u, __ATOMIC_RELEASE);
 }
 
-/* Main 6.19: Event-driven CP readiness & STR-wake reapply (replaces blind 0.5 s CMD 0x4000 polling).
+/* Main 6.19 / 6.47: Event-driven CP readiness & true STR suspend/resume reapply.
  * Never issues blocking ap_infra_exec_wait (0x035ed6e0) during cold-boot early init, STR suspend,
- * or STR resume before Sony's own CMD 0x4000 receives 0xf000 from an awake CP! */
+ * or STR resume before Sony's sequence_boot/power_on or CP sync reply confirms an awake CP! */
 void ap_dcal_on_power_on(void) {
+    __atomic_store_n(&dcal_suspended, 1u, __ATOMIC_RELEASE);
     __atomic_store_n(&dcal_cp_ready, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&dcal_reapply_delay, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&dcal_reapply_pending, 1u, __ATOMIC_RELEASE);
 }
 
 void ap_dcal_on_cp_ready(void) {
+    __atomic_store_n(&dcal_suspended, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&dcal_cp_ready, 1u, __ATOMIC_RELEASE);
     __atomic_store_n(&dcal_reapply_pending, 1u, __ATOMIC_RELEASE);
     __atomic_store_n(&dcal_reapply_delay, 10u, __ATOMIC_RELEASE); /* 200 ms settle at 50 Hz */
+}
+
+void ap_dcal_on_cp_alive(void) {
+    if (!__atomic_load_n(&dcal_cp_ready, __ATOMIC_ACQUIRE) &&
+        !__atomic_load_n(&dcal_suspended, __ATOMIC_ACQUIRE)) {
+        ap_dcal_on_cp_ready();
+    }
 }
 
 void ap_dcal_stage0_poll(void) {
@@ -519,6 +694,8 @@ void ap_dcal_stage0_poll(void) {
             if (r != -2) {
                 dcal_boot_loaded = 1u;
                 __atomic_store_n(&dcal_reapply_pending, 0u, __ATOMIC_RELEASE);
+                dcal_sd_tick = 0u;
+                dcal_poll_sd_import(0);
             } else {
                 __atomic_store_n(&dcal_reapply_delay, 25u, __ATOMIC_RELEASE);
             }
@@ -537,25 +714,32 @@ void ap_dcal_stage0_poll(void) {
         }
     }
 
-    /* 1b. Drain live/save/reset commands posted by the Playback LCD Calibration UI */
-    dcal_drain_ui_mailbox();
+    /* 1b. Drain live/save/reset commands posted by the Playback LCD Calibration UI (never during STR suspend) */
+    uint32_t suspended = __atomic_load_n(&dcal_suspended, __ATOMIC_ACQUIRE);
+    if (!suspended)
+        dcal_drain_ui_mailbox();
 
-    /* 2. Periodic SD card auto-import / reset check (~every 3 s at 50 Hz, only once CP is ready) */
-    if (cp_ready) {
-        if (++dcal_sd_tick >= 150u) {
+    /* 2. Immediate UI-requested SD probe OR periodic SD auto-import (~every 3 s at 50 Hz),
+     *    strictly gated on cp_ready && !suspended && delay == 0 (Main 6.19 STR safety). */
+    if (cp_ready && !suspended && __atomic_load_n(&dcal_reapply_delay, __ATOMIC_ACQUIRE) == 0u) {
+        uint32_t probe_req = __atomic_exchange_n(&dcal_sd_probe_req, 0u, __ATOMIC_ACQ_REL);
+        if (probe_req) {
             dcal_sd_tick = 0u;
-            dcal_poll_sd_import();
+            dcal_poll_sd_import(1);
+        } else if (++dcal_sd_tick >= 150u) {
+            dcal_sd_tick = 0u;
+            dcal_poll_sd_import(0);
         }
     } else {
         dcal_sd_tick = 0u;
     }
 
     /* 3. Fast tmpfs SSH bridge poll (/tmp_wbshd/dcal.req -> /tmp_wbshd/dcal.rsp) */
-    long fd = og_openat(dcal_req_path, OG_O_RDONLY | OG_O_CLOEXEC, 0);
+    long fd = suspended ? -1L : og_openat(dcal_req_path, OG_O_RDONLY | OG_O_CLOEXEC, 0);
     if (fd >= 0) {
         long n = og_read(fd, &dcal_req_buf, sizeof(dcal_req_buf));
         (void)og_close(fd);
-        (void)dcal_unlink(dcal_req_path);
+        (void)ap_util_unlink(dcal_req_path);
 
         if (n >= 16L && dcal_req_buf.magic == DCAL_REQ_MAGIC &&
             dcal_req_buf.count >= 1u && dcal_req_buf.count <= DCAL_MAX_OPS &&
@@ -577,13 +761,9 @@ void ap_dcal_stage0_poll(void) {
                 if (rc == 0) ok_cnt++;
             }
             dcal_rsp_buf.ok_count = ok_cnt;
-            unsigned long out_bytes = 16ul + (unsigned long)cnt * 8ul;
-            long wfd = og_openat(dcal_tmp_path, OG_O_WRONLY | OG_O_CREAT | OG_O_TRUNC | OG_O_CLOEXEC, 0644);
-            if (wfd >= 0) {
-                (void)og_write(wfd, &dcal_rsp_buf, out_bytes);
-                (void)og_close(wfd);
-                (void)og_rename(dcal_tmp_path, dcal_rsp_path);
-            }
+            size_t out_bytes = 16u + (size_t)cnt * 8u;
+            (void)ap_util_write_atomic_file(dcal_tmp_path, dcal_rsp_path, 0,
+                                            &dcal_rsp_buf, out_bytes, 0644, 0);
         }
     }
 

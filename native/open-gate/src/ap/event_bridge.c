@@ -19,6 +19,14 @@ extern void port_mpr_all_written_callback(const void *);
 extern void port_mpr_exit_callback(const void *);
 extern void port_mpr_started_callback(const void *);
 extern void ap_dcal_stage0_enable(void);
+extern void ap_hsb_enable(void);
+extern void ap_cdng_enable(void);
+extern void ap_pblut_on_power_on(void);
+extern void og_cp_power_suspend(void);
+extern void og_cp_power_ready(void);
+extern void previous_seq_power_off_enter(void *);
+extern uint64_t previous_seq_boot_done(uint32_t, const char *);
+extern void previous_seq_power_on_done(void *, void *);
 
 void (*port_previous_mpr_callbacks[5])(const void *);
 static uint32_t boot_state, init_seen;
@@ -28,8 +36,11 @@ static void start_once(void)
     uint32_t expected = 0;
     if (__atomic_compare_exchange_n(&boot_state, &expected, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
         int result = og_event_runtime_start(OG_EVENT_BUILD_ID);
-        if (result == 0)
+        if (result == 0) {
             ap_dcal_stage0_enable();
+            ap_hsb_enable();
+            ap_cdng_enable();
+        }
         __atomic_store_n(&boot_state, result ? 0u : 2u, __ATOMIC_RELEASE);
     }
 }
@@ -39,7 +50,42 @@ void port_ensure_event_runtime(void) { start_once(); }
 void port_power_on(void)
 {
     start_once();
+    ap_pblut_on_power_on();
     og_movie_adapter_on_power_on();
+}
+
+/* Main 6.47: True STR Suspend / Boot / Resume / Power-Off-Cancel lifecycle hooks (0 conflict with Stage 1C).
+ *   - sequence_power_off::run @ 0x34b84dc (1.18 s before CP OFF): clear cp_ready=0 & quiesce CDNG DMA.
+ *   - sequence_boot::run sole exit @ 0x317ac44 (runs on BOTH cold boot & STR resume across Photo/Movie/Playback):
+ *     ensure 50 Hz tick runtime started (even on PLAY-button Playback boot) & mark CP ready.
+ *   - sequence_power_on::run @ 0x34ba614 & sequence_power_off_cancel::run epilogue @ 0x34ba54c: mark CP ready. */
+void port_seq_power_off_enter(void *a0)
+{
+    og_cp_power_suspend();
+    previous_seq_power_off_enter(a0);
+}
+
+uint64_t port_seq_boot_done(uint32_t a0, const char *a1)
+{
+    uint64_t ret = previous_seq_boot_done(a0, a1);
+    start_once();
+    og_cp_power_ready();
+    return ret;
+}
+
+void port_seq_power_on_done(void *a0, void *a1)
+{
+    previous_seq_power_on_done(a0, a1);
+    if (a1 && *(const uint32_t *)a1 == 0u) {
+        start_once();
+        og_cp_power_ready();
+    }
+}
+
+uint64_t port_seq_power_off_cancel_done(uint64_t ret)
+{
+    og_cp_power_ready();
+    return ret;
 }
 
 int port_mpr_init(const void *input)

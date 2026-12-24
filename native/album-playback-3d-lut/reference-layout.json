@@ -1,0 +1,85 @@
+{
+  "schema": 1,
+  "feature": "album-movie-playback-3d-lut",
+  "target": "Sony ILCE-7M4 (A7 IV) 6.02-derived unified layout",
+  "ap": {
+    "source": "native/album-playback-3d-lut/ap_playback_lut.c",
+    "shared_helper_header": "native/open-gate/src/ap/ap_common_util.h",
+    "active_bb_stub_hooks": {
+      "0x035bf0d4": {"symbol": "ap_bb_set_lut", "purpose": "InfraBB VIDEO_SET_LUT playback gate & sync"},
+      "0x035bf0e4": {"symbol": "ap_bb_set_lookname", "purpose": "InfraBB VIDEO_SET_LOOKNAME + capture external SD .cube DMM handle"},
+      "0x035bf358": {"symbol": "ap_bb_seq1c5_sync", "purpose": "Playback clip/mode transition sync (seq 0x1c5)"}
+    },
+    "cold_boot_dmm62a_hook": {
+      "va": "0x031c4044",
+      "entry": "port_pblut_send_lut_dmm",
+      "wraps": "0x0313a310",
+      "purpose": "Ensures DMM 0x62A handles are open on cold-boot direct-to-Album playback"
+    },
+    "lifecycle_integration": {
+      "pb_start_prearm": {"source": "native/open-gate/src/ap/playback_guard.c", "entry": "ap_pblut_on_pb_start"},
+      "live_toggle_and_shoot_exit": {"source": "native/open-gate/src/ap/ap_lut_uipc.c", "entries": ["ap_pblut_sync", "ap_pblut_force_off"]},
+      "str_resume_reset": {"source": "native/open-gate/src/ap/event_bridge.c", "entry": "ap_pblut_on_power_on"}
+    },
+    "native_bindings": {
+      "ap_send_lut_dmm": "0x03503930",
+      "ap_bb_ipc_send": "0x035b8ab4",
+      "ap_bb_ipc_err": "0x035b6e80",
+      "native_send_lut_dmm_buf": "0x0313a310"
+    },
+    "model_globals": {
+      "dword_8A8B0FC": "0x08a8b0fc",
+      "dword_8A8B114": "0x08a8b114",
+      "g_system_mode": "0x08003360",
+      "g_display_lut": "0x07ff1908",
+      "g_select_lut": "0x07feeaf8",
+      "g_setting_gamut": "0x07fec798",
+      "g_setting_gamut2": "0x07fec7a0",
+      "g_exist_user_lut": "0x0806a250",
+      "g_user_lut_name": "0x0806a7c8",
+      "g_user_lut_gamut": "0x0806c3e8",
+      "g_pb_content_info": "0x07fce108"
+    },
+    "infrabb_protocol": {
+      "qid": "0x92840747",
+      "type": "0x200d",
+      "flags": "0x8001",
+      "cmds": {
+        "0x0166": "VIDEO_SET_INPUT_GAMUT (0=S-Gamut3, 1=S-Gamut3.Cine)",
+        "0x0167": "VIDEO_SET_BASE_SETTING ({0, 0})",
+        "0x0165": "VIDEO_SET_LOOKNAME (preset: 2=709(800%), 3=s709; user: is_user=1, size=0xbb80)",
+        "0x0162": "VIDEO_SET_LUT ({0, panel_evf, main_out, sub_out})"
+      }
+    },
+    "user_lut_dmm_cache": true,
+    "content_gating": {
+      "playback_modes": ["0x0b (Single/Pause)", "0x0c (Movie Play)"],
+      "movie_content_types": [1, 2],
+      "slog3_gamma_enums": {"0x54": "S-Log3", "0x55": "S-Log3.Cine"},
+      "sgamut3_primary_enums": {"0x34": "S-Gamut3", "0x35": "S-Gamut3.Cine"},
+      "still_photo_and_nonlog_bypassed": true
+    }
+  },
+  "cp": {
+    "source": "native/open-gate/vfx_mlut.c",
+    "builder": "native/open-gate/build_og_cp_avcam.py",
+    "vef_bss_state_range": "0x01566800..0x0156682f",
+    "vef_dma_callback": "0x0064a3f7",
+    "colorbar_0167_bypass": {
+      "va": "0x001a3812",
+      "orig_hex": "04d1",
+      "new_hex": "04e0",
+      "purpose": "Skip stale-0x10 SendVEF_SetEffectColorbar(wait=1) hang during CMD 0x0167"
+    },
+    "mlut_ei_gain_clip": {
+      "register_offset": "0x31c",
+      "clip_value": "0x7fff",
+      "unity_ei_bypass_offset": "0x300",
+      "purpose": "Keep 15-bit EI-gain upper clip at 0x7FFF and bypass +0x300 for unity EI (ei == base_iso)"
+    }
+  },
+  "verification": {
+    "offline_emulation": "2x-ASLR CP+AP E2E Unicorn verification covering built-in presets, registered User LUTs 1..16 with DMM 0x62A caching, external SD .cube sidecars, S-Log3 Select LUT fallback, Still/Non-Log isolation, Colorbar 0x0167 bypass, EI-gain +0x31C=0x7FFF clip, and STR wake.",
+    "on_camera_verified": true
+  }
+}

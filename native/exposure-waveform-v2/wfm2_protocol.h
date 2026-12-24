@@ -24,7 +24,6 @@
 #define WFM2_FLAG_VALID          0x01u /* Fresh valid OPD metering frame */
 #define WFM2_FLAG_CLIP_HI        0x02u /* Any column clipped (ire >= 100 or raw_dom >= 4090) */
 #define WFM2_FLAG_CRUSH_LO       0x04u /* Any column crushed <= 2% IRE */
-#define WFM2_FLAG_HMAP_CLIP      0x08u /* Reserved (0) */
 #define WFM2_FLAG_ASPECT_CROPPED 0x10u /* Software ROI crop active on smap */
 
 /* Active crop / display aspect ratio IDs for A7M4 (native 0..3 + custom 4..9 @ 0x0011d000) */

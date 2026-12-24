@@ -974,6 +974,11 @@ port_infra_sync_exit:
     adrp x16,stock_unique_lock_dtor_183b730
     add x16,x16,:lo12:stock_unique_lock_dtor_183b730
     blr x16
+    mov w8,#1
+    movk w8,#0x9003,lsl #16
+    cmp w23,w8
+    b.ne 1f
+    bl og_cp_sync_reply_observed
 1:
     ldp x29,x30,[sp],#32
     ret
@@ -1037,3 +1042,57 @@ port_dial_exec_custcl:
 2:
     b    dial_exec_assert_cont
     .size port_dial_exec_custcl,.-port_dial_exec_custcl
+
+/* Main 6.52: Resume unified LCD + EVF movie_rec_time formatter @ 0x0241ccac
+ * (single 4-byte B hook overwrote `mov w0, #-1` [0x12800000] -> resumes at 0x0241ccb0). */
+    .global stock_movie_rec_time_resume
+    .type stock_movie_rec_time_resume,%function
+stock_movie_rec_time_resume:
+    mov  w0,#-1
+    b    stock_movie_rec_time_cont
+    .size stock_movie_rec_time_resume,.-stock_movie_rec_time_resume
+
+/* Main 6.63: Hide all 12 custom-repurposed dormant MenuDB leaves from Sony's stock PTP
+ * RemotePresenter (`remote_presenter::is_menu_supported` @ 0x024506b8, preimage `fd7bbea9`).
+ *
+ * Root cause (live v6.62 Still Format -> HEIF black-screen SIGABRT & cold-bootloop risk):
+ *   Stage 1C activated dormant Still-HEIF Alt leaves MID 32 (pub 0x20, RAW视频分辨率) and
+ *   MID 30 (pub 0x1e, RAW视频帧率) with col19=1. Switching Still Format -> HEIF in any
+ *   non-RAW-only mode triggers RemotePresenter (even with no PC/USB remote!) to append
+ *   MID 32 onto MID 14 in PTP 0xD203 (0x0248317c) and MID 30 onto MID 12 in PTP 0xD252
+ *   (0x02483988), overflowing set_data_enum<u8, 4u> (0x02482648: cmp w0, #3) -> assert at
+ *   remote_presenter.h:656 -> SIGABRT, plus corrupting enable flags via is_menu_disabled().
+ *
+ * Safety proof (appFw.so):
+ *   - All 580 callers of 0x024506b8 are strictly RemotePresenter (79) +
+ *     ptp::is_device_prop_supported (501); 0 in-camera MenuDB UI callers, 0 .rela.dyn refs.
+ *   - All 12 filtered pub_ids had col19 == 0 in stock A7M4 6.02 (0 stock PTP properties lost).
+ *   - Pure ARMv8.0-A ALU/branch (92 B RX, 0 LSE, 0 FP/SIMD, 100% ASLR-safe PC-relative). */
+    .global og_remote_presenter_is_menu_supported_hook
+    .type og_remote_presenter_is_menu_supported_hook,%function
+og_remote_presenter_is_menu_supported_hook:
+    cmp  w0,#0x01e              /* CDNG MID 30    (RAW视频帧率)    — fixes PTP 0xD252 HEIF assert */
+    b.eq 1f
+    cmp  w0,#0x020              /* CDNG MID 32    (RAW视频分辨率)  — fixes PTP 0xD203 HEIF assert */
+    b.eq 1f
+    cmp  w0,#0x048              /* CDNG MID 72    (RAW压缩比) */
+    b.eq 1f
+    cmp  w0,#0x09a              /* CDNG MID 154   (RAW视频)        — stops bogus PTP exposure */
+    b.eq 1f
+    cmp  w0,#0x122              /* HSB  MID 0x123 (高速连拍)       — stops bogus PTP 0xD12F */
+    b.eq 1f
+    cmp  w0,#0x41a              /* DCAL MID 0x42c (LCD Calibration) */
+    b.eq 1f
+    cmp  w0,#0x430              /* WFM2 MID 0x443 (波形图显示) */
+    b.eq 1f
+    cmp  w0,#0x433              /* HIST MID 0x446 (直方图水平线) */
+    b.eq 1f
+    sub  w8,w0,#0x448           /* USB  MID 0x45b..0x45e (pub 0x448..0x44b) */
+    cmp  w8,#3
+    b.ls 1f
+    stp  x29,x30,[sp,#-0x20]!
+    b    stock_rp_is_menu_supported_cont
+1:
+    mov  w0,#0
+    ret
+    .size og_remote_presenter_is_menu_supported_hook,.-og_remote_presenter_is_menu_supported_hook

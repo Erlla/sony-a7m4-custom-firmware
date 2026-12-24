@@ -9,6 +9,7 @@
 extern void *dlsym(void *, const char *);
 extern int previous_mpr_pb_start(const void *param);
 extern int native_sidb_select(uint32_t media_id, uint32_t unique_id, void *rec, int flag);
+extern void ap_pblut_on_pb_start(void);
 
 typedef int (*fsys_open_fn)(const char *path, uint64_t *out_handle, uint32_t flags);
 typedef int32_t (*fsys_read_fn)(uint64_t handle, void *buf, uint32_t size);
@@ -183,14 +184,19 @@ static int probe_mp4_dimensions(const char *path, uint32_t *out_w, uint32_t *out
 
 int port_mpr_pb_start(const void *param)
 {
-    if (!param || !pb_resolve_apis())
+    if (!param || !pb_resolve_apis()) {
+        ap_pblut_on_pb_start();
         return previous_mpr_pb_start(param);
+    }
 
     const uint8_t *p = (const uint8_t *)param;
     const void *set_ptr = *(const void *const *)(p + 0x10);
     uint32_t unique_id = 0;
     if (set_ptr) {
-        if (!g_sidb_set_at) return previous_mpr_pb_start(param);
+        if (!g_sidb_set_at) {
+            ap_pblut_on_pb_start();
+            return previous_mpr_pb_start(param);
+        }
         uint32_t idx = *(const uint32_t *)(p + 0x18);
         unique_id = g_sidb_set_at(set_ptr, idx);
     } else {
@@ -210,5 +216,6 @@ int port_mpr_pb_start(const void *param)
                 return OG_PB_ERR_UNSUPPORTED;
         }
     }
+    ap_pblut_on_pb_start();
     return previous_mpr_pb_start(param);
 }

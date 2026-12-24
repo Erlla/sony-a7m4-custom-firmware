@@ -98,6 +98,10 @@ extern uint32_t previous_csnd_private_start(uint64_t base, void *c, uint32_t op,
 extern void csnd_event_startup_sym(void);
 extern uint8_t csnd_event_run_sym[128];
 extern uint8_t csnd_resource_run_sym[2000];
+extern void *csnd_native_manager_get_sym(void);
+extern void csnd_maintenance_after_exec_sym(void *mgr, void *job);
+__attribute__((visibility("hidden")))
+extern uint8_t csnd_ap_state_sym[64];
 extern int32_t fsys_open_plt(const char *path, void **out_handle, uint32_t mode);
 extern int32_t fsys_close_plt(void *handle);
 extern uint64_t previous_mr_batch_send(const void *, void *);
@@ -121,6 +125,14 @@ extern int og_r358_commit_ff(uint32_t alias);
 extern void port_ensure_event_runtime(void);
 extern void ap_dcal_on_power_on(void);
 extern void ap_dcal_on_cp_ready(void);
+extern void ap_dcal_on_cp_alive(void);
+extern void ap_hsb_on_power_on(void);
+extern void ap_hsb_on_cp_ready(void);
+extern void ap_hsb_on_cp_alive(void);
+extern void ap_cdng_on_power_on(void);
+extern void ap_cdng_on_cp_ready(void);
+extern void ap_cdng_on_cp_alive(void);
+extern uint32_t ap_cdng_option_disabled_reason(uint32_t alias);
 
 enum {
     ALIAS_XAVC_HS_4K = 136u,
@@ -248,7 +260,6 @@ static uint32_t ad_mr_batch_retired;
 static int32_t ad_cur_mr_slot;
 static uint32_t ad_mr_recall_pending;
 static uint32_t ad_deferred_ff_only;
-static uint32_t ad_mr_desired_og;
 static uint32_t ad_mr_desired_ff;
 static uint32_t ad_mr_ff_kicked;
 static uint32_t ad_mr_ff_wait_ticks;
@@ -260,14 +271,15 @@ static uint32_t ad_mr_pre_applied_valid;
 static int32_t ad_mr_pre_applied_slot;
 static uint32_t ad_mr_pre_applied_mode;
 static og_mr_table ad_mr_table;
-static uint32_t ad_proxy_og_caution_active; /* 0=none, 1=Proxy ON on OG(5641..5644), 2=NTSC on 5.8K(5650..5651) */
+static uint32_t ad_proxy_og_caution_active; /* 0=none, 1=Proxy ON on OG, 2=NTSC on 5.8K, 3..5=CDNG option disabled reasons 1..3 */
 static uint32_t ad_stale_fw_clear;
 static uint32_t ad_cp_maybe_nonzero;
-static const uint32_t og_proxy_caution_strings[4] = {
-    OG_CAUTION_PROXY_ON_SID, OG_CAUTION_EMPTY_SID, OG_CAUTION_EMPTY_SID, OG_CAUTION_EMPTY_SID
-};
-static const uint32_t og_58k_ntsc_caution_strings[4] = {
-    OG_CAUTION_58K_NTSC_SID, OG_CAUTION_EMPTY_SID, OG_CAUTION_EMPTY_SID, OG_CAUTION_EMPTY_SID
+static const uint32_t og_opt_caution_strings[5][4] = {
+    { OG_CAUTION_PROXY_ON_SID,       OG_CAUTION_EMPTY_SID, OG_CAUTION_EMPTY_SID, OG_CAUTION_EMPTY_SID }, /* 1: Proxy ON on OG 5641..5644 */
+    { OG_CAUTION_58K_NTSC_SID,       OG_CAUTION_EMPTY_SID, OG_CAUTION_EMPTY_SID, OG_CAUTION_EMPTY_SID }, /* 2: NTSC on 5.8K 5650..5651 */
+    { OG_CAUTION_CDNG_NEED_RDC6_SID, OG_CAUTION_EMPTY_SID, OG_CAUTION_EMPTY_SID, OG_CAUTION_EMPTY_SID }, /* 3: CDNG reason 1 (RDC6 required) */
+    { OG_CAUTION_CDNG_58K_PAL50_SID, OG_CAUTION_EMPTY_SID, OG_CAUTION_EMPTY_SID, OG_CAUTION_EMPTY_SID }, /* 4: CDNG reason 2 (5.8K PAL 50p only) */
+    { OG_CAUTION_CDNG_FPS_UNSUP_SID, OG_CAUTION_EMPTY_SID, OG_CAUTION_EMPTY_SID, OG_CAUTION_EMPTY_SID }, /* 5: CDNG reason 3 (FPS unsupported for res) */
 };
 
 static int read_raw_observation(og_movie_observation *out, og_mode mode_hint);
@@ -952,7 +964,6 @@ static void arm_deferred_ff_recall(uint32_t alias, uint32_t persist_slot0)
     uint8_t want_ff = (alias == ALIAS_FF_HS4K) ? OG_MR_FF_HS4K : OG_MR_FF_S4K;
     if (persist_slot0)
         (void)mr_table_set_entry(0, (uint8_t)OG_OFF, want_ff);
-    __atomic_store_n(&ad_mr_desired_og, (uint32_t)OG_OFF, __ATOMIC_RELEASE);
     __atomic_store_n(&ad_mr_desired_ff, want_ff, __ATOMIC_RELEASE);
     __atomic_store_n(&ad_mr_ff_kicked, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&ad_mr_ff_wait_ticks, AD_MR_FF_WAIT_TICKS, __ATOMIC_RELEASE);
@@ -1236,6 +1247,30 @@ static void csnd_try_eager_cold_boot_start(void)
     }
 }
 
+/* v6.55 Cold-Boot-Safe CSND RC-1/RC-2 fix: Guarantee CSND_COLD_LOAD (6) & picker_ready=1
+ * strictly AFTER EV CamReady (~9.5 s, via 50 Hz og_movie_adapter_tick countdown) AND only after
+ * StorageSequenceManager::init (0x03241cfc) has populated all 43 worker threads ([mgr+0x1b40]..[mgr+0x1c90]).
+ * Never called synchronously during sequence_boot::run / og_cp_power_ready (0..8.5 s cold boot)! */
+static uint32_t ad_csnd_cold_init_ticks;
+static uint32_t ad_csnd_cold_init_retries;
+
+static int csnd_ensure_cold_init(void)
+{
+    if (__atomic_load_n((const volatile uint32_t *)(csnd_ap_state_sym + 0x1cu), __ATOMIC_ACQUIRE) != 0u)
+        return 1; /* picker_ready already 1 */
+    void *mgr = csnd_native_manager_get_sym();
+    if (!mgr)
+        return 0;
+    const uint8_t *m = (const uint8_t *)mgr;
+    if (*(const volatile uint64_t *)(m + 0x1b40u) == 0u ||
+        *(const volatile uint64_t *)(m + 0x1c90u) == 0u)
+        return 0; /* StorageSequenceManager::init (0x03241cfc) worker threads not ready yet */
+    uintptr_t dummy_vt[3] = { 0u, 0u, 0u };
+    uintptr_t *dummy_job = dummy_vt;
+    csnd_maintenance_after_exec_sym(mgr, &dummy_job);
+    return (__atomic_load_n((const volatile uint32_t *)(csnd_ap_state_sym + 0x1cu), __ATOMIC_ACQUIRE) != 0u) ? 1 : 0;
+}
+
 /* Hook at 0x08fb0710 (bl 0x08fb0aa0 csnd_resource_tick inside csnd_event_pump, single-threaded on
  * CSNDSysnd): on STR wake, clamp any pre-STR pending CP_QUERY deadline BEFORE fault_capture/shadow
  * and force an immediate R_IDLE -> R_QUERY probe instead of waiting up to 250 ticks (~520 ms). */
@@ -1429,7 +1464,6 @@ void port_og_mr_cp_pre(uint8_t *ctx)
     __atomic_store_n(&ad_cur_mr_slot, (int32_t)slot_idx, __ATOMIC_RELEASE);
     __atomic_store_n(&ad_saved_mode, (uint32_t)desired_og, __ATOMIC_RELEASE);
     __atomic_store_n(&ad_saved_loaded, 1u, __ATOMIC_RELEASE);
-    __atomic_store_n(&ad_mr_desired_og, (uint32_t)desired_og, __ATOMIC_RELEASE);
     __atomic_store_n(&ad_mr_desired_ff, desired_ff, __ATOMIC_RELEASE);
     __atomic_store_n(&ad_mr_ff_kicked, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&ad_mr_ff_wait_ticks, desired_ff ? AD_MR_FF_WAIT_TICKS : 0u, __ATOMIC_RELEASE);
@@ -1519,7 +1553,6 @@ void port_35k_set_setting_load(const og_load_req *in, uint32_t *out)
         __atomic_store_n(&ad_cur_mr_slot, (int32_t)slot_idx, __ATOMIC_RELEASE);
         __atomic_store_n(&ad_saved_mode, desired_og, __ATOMIC_RELEASE);
         __atomic_store_n(&ad_saved_loaded, 1u, __ATOMIC_RELEASE);
-        __atomic_store_n(&ad_mr_desired_og, desired_og, __ATOMIC_RELEASE);
         __atomic_store_n(&ad_mr_desired_ff, desired_ff, __ATOMIC_RELEASE);
         __atomic_store_n(&ad_mr_ff_kicked, 0u, __ATOMIC_RELEASE);
         __atomic_store_n(&ad_mr_ff_wait_ticks, desired_ff ? AD_MR_FF_WAIT_TICKS : 0u, __ATOMIC_RELEASE);
@@ -1586,6 +1619,13 @@ void port_option_disabled_caution(void *ctx, uint32_t alias)
         } else if (alias == OG_NATIVE_ALIAS_58K_4K || alias == OG_NATIVE_ALIAS_58K_HD) {
             if (is_ntsc_system())
                 custom_kind = 2u;
+        } else if ((alias >= 0x0071u && alias <= 0x0075u) ||
+                   (alias >= 0x007au && alias <= 0x007du) ||
+                   alias == OG_NATIVE_ALIAS_CDNG_7K_FF ||
+                   alias == OG_NATIVE_ALIAS_CDNG_7K_OG) {
+            uint32_t r = ap_cdng_option_disabled_reason(alias);
+            if (r >= 1u && r <= 3u)
+                custom_kind = 2u + r;
         }
     }
     if (custom_kind) {
@@ -1610,8 +1650,8 @@ void port_inhibit_caution_get_data(void *mgr, void *arg1, void *out_buf)
     if (!kind || !mgr || !out_buf)
         return;
     uint16_t cur = *(const uint16_t *)((const uint8_t *)mgr + 0x18u);
-    if (cur == (uint16_t)OG_INHIBIT_CAUTION_FALLBACK) {
-        *(const uint32_t **)out_buf = (kind == 2u) ? og_58k_ntsc_caution_strings : og_proxy_caution_strings;
+    if (cur == (uint16_t)OG_INHIBIT_CAUTION_FALLBACK && kind <= 5u) {
+        *(const uint32_t **)out_buf = og_opt_caution_strings[kind - 1u];
     } else {
         __atomic_store_n(&ad_proxy_og_caution_active, 0u, __ATOMIC_RELEASE);
     }
@@ -2038,7 +2078,6 @@ int og_movie_adapter_commit_deferred(uint32_t alias)
     mark_deferred_off_state();
     __atomic_store_n(&ad_auto_faulted, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&ad_mr_desired_ff, OG_MR_FF_NONE, __ATOMIC_RELEASE);
-    __atomic_store_n(&ad_mr_desired_og, (uint32_t)mode, __ATOMIC_RELEASE);
     __atomic_store_n(&ad_mr_recall_pending, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&ad_mr_ff_kicked, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&ad_idle_settle_ticks, AD_AUTO_SETTLE_TICKS, __ATOMIC_RELEASE);
@@ -2068,7 +2107,6 @@ void og_movie_adapter_clear_for_stock_override(void)
     if (r358_ff_active() || og_r359_ff_wanted())
         (void)og_mr_sync_ff(0u, persist_intent);
     __atomic_store_n(&ad_mr_desired_ff, OG_MR_FF_NONE, __ATOMIC_RELEASE);
-    __atomic_store_n(&ad_mr_desired_og, (uint32_t)OG_OFF, __ATOMIC_RELEASE);
     __atomic_store_n(&ad_mr_recall_pending, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&ad_mr_ff_kicked, 0u, __ATOMIC_RELEASE);
     mark_deferred_off_state();
@@ -2382,7 +2420,8 @@ static void vdf_blank_arm_menu_switch(og_mode prev, og_mode target)
 
 static void vdf_blank_unblank(void)
 {
-    __atomic_store_n(&ad_vdf_blank_active, 0u, __ATOMIC_RELEASE);
+    if (!__atomic_exchange_n(&ad_vdf_blank_active, 0u, __ATOMIC_ACQ_REL))
+        return;
     __atomic_store_n(&ad_vdf_blank_menu_mode, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&ad_vdf_blank_settle_ticks, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&ad_vdf_blank_timeout_ticks, 0u, __ATOMIC_RELEASE);
@@ -2662,7 +2701,6 @@ static og_mode ensure_saved_mode(void)
         __atomic_store_n(&ad_saved_mode, (uint32_t)m, __ATOMIC_RELEASE);
         __atomic_store_n(&ad_saved_loaded, 1u, __ATOMIC_RELEASE);
         if (slot_idx > 0 && (e.og_mode != (uint8_t)OG_OFF || e.ff_mode != OG_MR_FF_NONE)) {
-            __atomic_store_n(&ad_mr_desired_og, e.og_mode, __ATOMIC_RELEASE);
             __atomic_store_n(&ad_mr_desired_ff, e.ff_mode, __ATOMIC_RELEASE);
             __atomic_store_n(&ad_mr_ff_wait_ticks, e.ff_mode ? AD_MR_FF_WAIT_TICKS : 0u, __ATOMIC_RELEASE);
             __atomic_store_n(&ad_mr_recall_pending, 1u, __ATOMIC_RELEASE);
@@ -3121,25 +3159,70 @@ done:
     __atomic_store_n(&ad_proxy_sync_busy, 0u, __ATOMIC_RELEASE);
 }
 
+static uint32_t ad_cp_power_sleeping;
+
+void og_cp_power_suspend(void)
+{
+    __atomic_store_n(&ad_cp_power_sleeping, 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(&ad_csnd_cold_init_ticks, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&ad_csnd_cold_init_retries, 0u, __ATOMIC_RELEASE);
+    ap_dcal_on_power_on();
+    ap_hsb_on_power_on();
+    ap_cdng_on_power_on();
+}
+
+void og_cp_power_ready(void)
+{
+    __atomic_store_n(&ad_cp_power_sleeping, 0u, __ATOMIC_RELEASE);
+    ap_dcal_on_cp_ready();
+    ap_hsb_on_cp_ready();
+    ap_cdng_on_cp_ready();
+    /* Defer CSND cold-boot check until ~3.0 s after CP ready (well past EV CamReady @ 8.5 s) */
+    if (__atomic_load_n((const volatile uint32_t *)(csnd_ap_state_sym + 0x1cu), __ATOMIC_ACQUIRE) == 0u) {
+        __atomic_store_n(&ad_csnd_cold_init_retries, 4u, __ATOMIC_RELEASE);
+        __atomic_store_n(&ad_csnd_cold_init_ticks, 150u, __ATOMIC_RELEASE);
+    }
+}
+
+void og_cp_sync_reply_observed(void)
+{
+    if (__atomic_load_n(&ad_cp_power_sleeping, __ATOMIC_ACQUIRE))
+        return;
+    ap_dcal_on_cp_alive();
+    ap_hsb_on_cp_alive();
+    ap_cdng_on_cp_alive();
+}
+
 void og_movie_adapter_on_power_on(void)
 {
-    ap_dcal_on_power_on();
+    /* Main 6.47: Shooting-screen creation hooks (0x1ddab68 / 0x1e56b2c) fire on EVERY Menu->LiveView
+     * exit and Photo/Movie switch while CP remains awake. Do NOT wipe dcal/hsb/cdng cp_ready here
+     * (which starved DCAL SD import & HSB in Photo Mode/Playback where Movie CMD 0x4000 never fires);
+     * true STR suspend/resume is handled by og_cp_power_suspend() / og_cp_power_ready() via
+     * sequence_power_off::run (0x34b84dc) and sequence_boot/power_on/power_off_cancel! */
     __atomic_store_n(&ad_csnd_need_cp_wake, 1u, __ATOMIC_RELEASE);
     __atomic_fetch_add(&ad_csnd_wake_seq, 1u, __ATOMIC_RELEASE);
     invalidate_proxy();
     __atomic_store_n(&ad_proxy_og_caution_active, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&ad_proxy_requested, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&ad_last_cp_size, 0u, __ATOMIC_RELEASE);
-    __atomic_store_n(&ad_preapply_lcd_refresh_stage, 0u, __ATOMIC_RELEASE);
-    __atomic_store_n(&ad_preapply_lcd_refresh_ticks, 0u, __ATOMIC_RELEASE);
-    __atomic_store_n(&ad_post_unblank_lcd_refresh_ticks, 0u, __ATOMIC_RELEASE);
-    __atomic_store_n(&ad_vdf_blank_need_refresh, 0u, __ATOMIC_RELEASE);
-    if (__atomic_exchange_n(&ad_vdf_blank_active, 0u, __ATOMIC_ACQ_REL)) {
-        __atomic_store_n(&ad_vdf_blank_menu_mode, 0u, __ATOMIC_RELEASE);
-        __atomic_store_n(&ad_vdf_sony_unmuted, 0u, __ATOMIC_RELEASE);
-        const uint8_t unmute_req[6] = { 0u, 0u, 0u, 0u, 1u, 0u };
-        uint32_t rep = 0u;
-        previous_vdf_set_yuv_mute(unmute_req, &rep);
+    int live_movie = og_live_movie_active();
+    if (!live_movie) {
+        __atomic_store_n(&ad_preapply_lcd_refresh_stage, 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&ad_preapply_lcd_refresh_ticks, 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&ad_post_unblank_lcd_refresh_ticks, 0u, __ATOMIC_RELEASE);
+        if (__atomic_load_n(&ad_vdf_blank_active, __ATOMIC_ACQUIRE)) {
+            __atomic_store_n(&ad_vdf_blank_need_refresh, 0u, __ATOMIC_RELEASE);
+            vdf_blank_unblank();
+        }
+    } else if (!__atomic_load_n(&ad_vdf_blank_active, __ATOMIC_ACQUIRE) &&
+               !__atomic_load_n(&ad_mpr_standby, __ATOMIC_ACQUIRE) &&
+               __atomic_load_n(&ad_phase, __ATOMIC_ACQUIRE) == AD_IDLE) {
+        /* Shooting-screen creation hooks (0x1ddab68 / 0x1e56b2c) invoke port_power_on() on every
+         * Menu -> Live View exit as well as STR wake. Preserve active VDF blank, pending layout
+         * refresh, and pre-apply/post-unblank timers during live Movie switches/settle; only clear
+         * stale post-unblank timer on true STR wake before MPR standby enters. */
+        __atomic_store_n(&ad_post_unblank_lcd_refresh_ticks, 0u, __ATOMIC_RELEASE);
     }
     __atomic_store_n(&ad_need_cp_verify, 1u, __ATOMIC_RELEASE);
     og_mode applied = (og_mode)__atomic_load_n(&ad_applied_mode, __ATOMIC_ACQUIRE);
@@ -3355,7 +3438,7 @@ void og_movie_adapter_on_cp_reply(uint8_t size, uint8_t sysfr, uint32_t reply_co
     __atomic_add_fetch(&ad_cp_tx_seq, 1u, __ATOMIC_ACQ_REL);
     if (reply_code == CP_REPLY_OK) {
         __atomic_store_n(&ad_last_cp_size, (uint32_t)size, __ATOMIC_RELEASE);
-        ap_dcal_on_cp_ready();
+        og_cp_power_ready();
         csnd_try_eager_cold_boot_start();
         if (__atomic_exchange_n(&ad_csnd_need_cp_wake, 0u, __ATOMIC_ACQ_REL)) {
             __atomic_fetch_add(&ad_csnd_wake_seq, 1u, __ATOMIC_RELEASE);
@@ -3637,12 +3720,34 @@ static void finish_switch_cycle(int native_err, const og_movie_observation *obs)
 }
 
 extern void ap_dcal_stage0_poll(void);
+extern void ap_hsb_poll(void);
+extern void ap_cdng_poll(void);
 
 void og_movie_adapter_tick(void)
 {
     if (__atomic_load_n(&ad_mr_loading, __ATOMIC_ACQUIRE))
         return;
     ap_dcal_stage0_poll();
+    ap_hsb_poll();
+    ap_cdng_poll();
+    {
+        uint32_t csnd_t = __atomic_load_n(&ad_csnd_cold_init_ticks, __ATOMIC_ACQUIRE);
+        if (csnd_t > 0u) {
+            if (csnd_t > 1u) {
+                __atomic_store_n(&ad_csnd_cold_init_ticks, csnd_t - 1u, __ATOMIC_RELEASE);
+            } else {
+                __atomic_store_n(&ad_csnd_cold_init_ticks, 0u, __ATOMIC_RELEASE);
+                if (!__atomic_load_n(&ad_cp_power_sleeping, __ATOMIC_ACQUIRE) &&
+                    !csnd_ensure_cold_init()) {
+                    uint32_t rem = __atomic_load_n(&ad_csnd_cold_init_retries, __ATOMIC_ACQUIRE);
+                    if (rem > 0u) {
+                        __atomic_store_n(&ad_csnd_cold_init_retries, rem - 1u, __ATOMIC_RELEASE);
+                        __atomic_store_n(&ad_csnd_cold_init_ticks, 50u, __ATOMIC_RELEASE);
+                    }
+                }
+            }
+        }
+    }
     vdf_blank_tick();
     ap_lut_sync_custcl_domain();
     uint32_t phase = __atomic_load_n(&ad_phase, __ATOMIC_ACQUIRE);

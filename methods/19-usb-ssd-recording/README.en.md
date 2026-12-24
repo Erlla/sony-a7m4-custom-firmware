@@ -109,3 +109,11 @@ Open **`MENU → Setup → USB`**. Four native inline rows are added directly be
 - **Limitations**:
   - Targets a single external SCSI block device (`/dev/sda`); multi-drive USB hubs are not supported.
   - Bound to the verified ILCE-7M4 `6.02`-derived unified main layout and matching `libInfraMediaCommon.so` / `libInfraMediaDetect.so` / `appFw.so` baselines.
+
+---
+
+## UASP 32-Stream Acceleration, Zero-Copy AIO & Hot-Unplug Protection
+
+- **UASP 32-stream kernel module (`uas.ko`) & queue tuning (on-camera verified)**: Standalone builder [`build_uas_kmod.py`](../../native/usb-ssd-recording/build_uas_kmod.py) produces `/usr/kmod/uas.ko` matching A7M4 `4.9.337-scel` (54/54 symbol ABI), automatically enabling 32-stream UASP queues (falling back to BOT `4096 KiB` tuning for non-UASP enclosures), configuring `max_sectors_kb = 1024`, `nr_requests = 128`, and `rq_affinity = 1`, and performing a 1-shot link retrain if initially negotiated at `480 Mbps`.
+- **Zero-copy Linux AIO & `UPIN 0x80200` async write ring**: `media_common_hook.c` uses 1 MiB UASP-aligned zero-copy Linux AIO (0 `mmap` / 0 `memcpy`, 16 MiB `max_io_bytes`, real `fsync` when `pg_mode == 0`) and exposes fixed-offset **`UPIN 0x80200`** pinned-wring cross-file async DNG hooks (sliding window `QD = 24..28`), powering [Method 23 (Internal RAW Video)](../23-internal-raw-video-cinemadng-sraw/README.en.md) alongside Route B direct exFAT AIO (core UASP / zero-copy AIO / `UPIN` paths are on-camera verified; the `QD = 24..28` smooth sub-wave refill is offline Unicorn-verified pending live re-check).
+- **Three-layer hot-unplug fast-fail (on-camera verified)**: Coordinated guards in `usb_ssd_daemon.c`, `media_detect_hook.c`, and `media_common_hook.c` immediately return `-ENODEV` on disconnect so in-flight writes and power-off never hang.

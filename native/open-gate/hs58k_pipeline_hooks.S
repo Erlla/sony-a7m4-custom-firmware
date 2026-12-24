@@ -65,6 +65,28 @@ bridge k58_ddx_clr_call_bridge,           k58_ddx_clr_bridge
 /* ---- .stream implementations (0x01566010..0x01567FC0) ---- */
 .section .text.k58_stream_asm,"ax",%progbits
 
+/* 0. Unconditional tail-call trampoline for 0x00A1E48E -> 0x0042FEB5 (v6.63 fix):
+ *    When k60_stream_select_try() returns 0 (non-5.8K: 4KFF, 3.5K OG, stock 4K/HD/Still),
+ *    pop {r0-r3, r12, lr} restores caller's exact SP, r7, lr=0x00a1e493, r0..r3, r12,
+ *    and untouched stack args before jumping straight to stock 0x0042feb5, guaranteeing
+ *    R356 Gate 8 provenance (0x00112a8e) passes even after 5.8K PAL 50p initialized
+ *    k60_stream_bound != NULL. */
+.balign 4
+.global k60_stream_select
+.type k60_stream_select,%function
+.thumb_func
+k60_stream_select:
+    push.w {r0-r3,r12,lr}
+    mov r0,sp
+    bl k60_stream_select_try
+    cbz r0,1f
+    pop.w {r0-r3,r12,pc}
+1:  pop.w {r0-r3,r12,lr}
+    ldr.w pc,2f
+    .balign 4
+2:  .word 0x0042feb5
+.size k60_stream_select,.-k60_stream_select
+
 /* 1. Format selection (0x30448A, 0x3044F8, 0x7D50FA, 0xA21E3A) */
 .global k60_full_format_begin
 .type k60_full_format_begin,%function
@@ -309,7 +331,7 @@ k60_pfr_read_group_row:
     cbnz r0,2f
     ldr r1,=0x01472adc
     ldr r1,[r1]
-    movw r2,#0x3f0c
+    movw r2,#0x3f84          /* v6.51 Fix A: stock 0x3f0c + 0x78 (Pool 0x0b +60B, Pool 0x0c +60B) */
     cmp r1,r2
     bne 2f
     ldr r3,=1f

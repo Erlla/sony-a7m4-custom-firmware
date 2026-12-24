@@ -18,7 +18,7 @@
  *     mode exit / submit error / token supersession / play-exit / 2s monotonic failsafe — preserving
  *     immediate manual 24p/25p/30p menu exit and MR2 30p gating!
  */
-#include "../../../无裁切60P_3504/20261126/r328_fault_closure/ack.h"
+#include "ack.h"
 struct status { W phase,applied,error,token,private_mode,native,source,argument; };
 struct req_view { W token,private_mode,native,source,argument; };
 struct restore_state {
@@ -64,7 +64,7 @@ _Static_assert(__builtin_offsetof(struct op_view, param_dirty) == 0x50u, "op.par
 _Static_assert(__builtin_offsetof(struct movie_view, retired) == 0x14u, "movie.retired offset");
 _Static_assert(__builtin_offsetof(struct movie_view, cleanup_pending) == 0x18u, "movie.cleanup_pending offset");
 
-extern uintptr_t r331_record_api(void),r331_resolve_api(void);
+extern uintptr_t r331_record_api(void);
 extern struct restore_state *r334_restore_state(void);
 extern struct status *r350_frontend_state(void);
 extern W *r350_rec_dirty(void);
@@ -85,7 +85,6 @@ extern void native_apsc_encode(W first, W second, uint8_t *out);
 extern const W *native_frame_rate_ptr(void);
 extern const W *native_hs_frame_rate_ptr(void);
 extern const W *native_proxy_rec_ptr(void);
-extern void native_mpr_proxy_send(const W *, W *);
 extern void native_update_rec_frame_lcd(uint8_t *);
 extern void native_update_rec_frame_evf(uint8_t *);
 extern W native_s_frame_get(void), native_hs_frame_get(void);
@@ -105,8 +104,6 @@ extern void previous_start(Q,W,Q,W),previous_stop(Q,W,Q,W),native_fatal_event(W)
 extern W native_get(void),native_prop_pending(W),native_movie_format_ready(const uint8_t *);
 extern void native_model_enter(void *),native_model_leave(void *);
 extern const W *native_f3_exit_flag(void),*native_shoot_mode(void),*native_movie_sub(void);
-
-static const W r355_zero_proxy_unused __attribute__((unused)) = 0u;
 
 extern const void *r357_hs_ff_desc_ptr(void);
 static const struct menu_u32_pair r357_hs_id_pair = { 0x1607u, 0x1607u };
@@ -457,9 +454,6 @@ const W *r355_proxy_read_ptr(void){
 W r356_proxy_read_val(void){
  return *native_proxy_rec_ptr();
 }
-void r355_mpr_proxy_send(const W *in,W *out){
- native_mpr_proxy_send(in,out);
-}
 void r355_update_rec_frame_lcd(uint8_t *presenter){
  native_update_rec_frame_lcd(presenter);
 }
@@ -561,7 +555,6 @@ static W should_defer_restore(void){
  if(!is_normal_movie_mode() || !is_ff_frame_rate())return 1;
  return !movie_restore_ready();
 }
-void r326_poll(void){r328_tick();}
 void r326_flush(uintptr_t frame){
  W guard = r359_switch_guard_active();
  if(!is_normal_movie_mode()){
@@ -573,11 +566,6 @@ void r326_flush(uintptr_t frame){
  if(should_defer_restore())es_flush_only(frame);
  else previous_flush(frame);
  r328_tick();
-}
-Q r326_state(void){return (Q)(uintptr_t)&state;}
-W r326_ready(void){
- r328_tick();struct status f;frontend_snapshot(&f);W native=native_get();
- enter();W ready=state.phase==2&&!state.terminal&&!f.phase&&f.applied&&f.token==state.token&&is_ff_file_format(native);leave();return ready;
 }
 void r328_start(Q manager,W id,Q data,W flags){
  r328_tick();enter();W refuse=state.terminal;

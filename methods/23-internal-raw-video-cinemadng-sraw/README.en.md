@@ -1,0 +1,118 @@
+# Method 23: Internal RAW Video Recording (12-bit CinemaDNG & RDC6 `.SRAW v3`, 2.3K–7K)
+
+[中文](README.md) · [Native Source & Architecture](../../native/cinemadng-raw-video/README.md) · [Layout Manifest](../../native/cinemadng-raw-video/reference-layout.json) · [PC SRAW Transcoder](../../native/cinemadng-raw-video/sraw_to_cdng.py) · [New features](../../README.en.md#2-modification-methods)
+
+> **Upstream Attribution (Apache-2.0)**: `.SRAW v3` container compatibility and parts of the RDC6 decoder / container specification in [`native/cinemadng-raw-video/sraw_to_cdng.py`](../../native/cinemadng-raw-video/sraw_to_cdng.py) are derived from [xcsilent/a7iv-video-extensions](https://github.com/xcsilent/a7iv-video-extensions) under the Apache License, Version 2.0 (see [THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md) and [REFERENCES.md](../../REFERENCES.md)). The in-camera CP RAW capture hooks, AP PCIe eDMA + NEON packing/async writer engine, Route B zero-copy exFAT AIO writer, `UPIN 0x80200` cross-file async DNG path, synced 48 kHz 16-bit BWF WAV tap, and 2000 Hz Gyroflow logger are independently authored for unified A7M4 mainline.
+
+Stock Sony ILCE-7M4 (A7 IV) firmware provides no internal RAW video capture. This method unlocks BIONZ XR's **CP L0/L1 linear Bayer RAW (`ENC_TYPE=16`) and native hardware `RDC6` (`ENC_TYPE=6`) channels**, pairing **PCIe Gen3 eDMA (`/dev/pcidma`) → 96 MiB AP DMM (`unit 0x81123`) → 3-core ARM64 NEON pipeline** with a native 4-row menu under **`Shooting → Image Quality/Rec`** to record **2.3K through 7K 3:2 Open Gate RAW video** internally alongside **synced 48 kHz 16-bit stereo BWF `.WAV` audio**, **2000 Hz Gyroflow v1.3 `.gcsv` gyro telemetry**, and per-frame EXIF / Lens / SMPTE TimeCode metadata.
+
+---
+
+## Architecture & Dual High-Speed Write Paths
+
+```mermaid
+flowchart TD
+    subgraph UI["Native 4-Row RAW Video Menu (Shooting -> Image Quality/Rec, Group 0)"]
+        M0["[12] MID 154 (0x09a): RAW Video (Off / On)"]
+        M1["[13] MID  32 (0x020): RAW Video Resolution (6 modes, dynamically gated)"]
+        M2["[14] MID  30 (0x01e): RAW Video Frame Rate (24/25/30/50/60p, NTSC/PAL + per-res)"]
+        M3["[15] MID  72 (0x048): RAW Compression (Uncompressed DNG / RDC6 SRAW)"]
+    end
+
+    subgraph CP["CP Side: L0/L1 Bayer RAW Tap & 8-Slot Descriptor Ring (CPAPP-B.BIN: cdng_cp.c)"]
+        HOOKS["Hook 1 (0x00431CFC): Selects ENC_TYPE=16 for Uncompressed (B2R=ON clean Live View)
+Hook 2 (0x00A1FFE0): Promotes to Movie-safe DMM pools (0x04C4 / 0x043E)
+Hook 3 (0x0043B54C StartL2): Publishes 64B descriptor to 0x01566580 (8 slots, torn-read guard)
+Cleans 2000 Hz CP Mlog gyro ring (0x01A6167C) + two-stage DMM overwrite fence"]
+    end
+
+    subgraph AP["AP Side: PCIe eDMA + 3-Core NEON Pack + Dual Writer (cdng_ap_bridge.c)"]
+        DMA["1. PCIe eDMA (/dev/pcidma ioctl 0x40185001)
+96 MiB AP DMM (unit 0x81123) 2-slot pipelined DMA || NEON Pack overlap
+64 B fast poll + phase-predictive sleep + immediate pack-commit futex wake"]
+        PACK["2. Two-Mode High-Throughput Engine (CPU 0..2 Pinned)
+Uncompressed DNG: non-temporal stnp q,q 12-bit NEON + 64-super-row work-stealing + 4 KiB DNG 1.4 hdr
+RDC6 SRAW: 3-core NEON copy -> FRM3 framing + inline gyro LMB + A7M4INDX tail index"]
+        SIDE["3. Synchronized Companion Streams (Single-Writer Safe)
+ADT flow[5] -> 48 kHz 16-bit stereo BWF .WAV (4 MiB ring, CPU 0..1)
+CP Mlog -> 2000 Hz Gyroflow v1.3 .gcsv (512 KiB ring, 15 ms rate-limit + VSYNC-locked)"]
+        WRITE["4. High-Speed Storage Output (X:/SONY_RAW/CDNGxxxx/)
+Path A (PrFILE2 + UPIN 0x80200): Pinned-wring zero-copy cross-file async DNG (sliding QD=24..28)
+Path B (Route B exFAT): Direct /dev/sda O_DIRECT Linux AIO (QD=12..16) for .SRAW"]
+        DMA --> PACK --> WRITE
+        SIDE --> WRITE
+    end
+
+    UI -->|"CMD 0x4000 'CDNG' + REC button intercept (300 ms debounce)"| CP
+    CP -->|"PCIe Gen3 eDMA"| DMA
+    WRITE --> PC["Direct DaVinci Resolve edit for .DNG
+or batch-transcode .SRAW to 12/16-bit CinemaDNG via sraw_to_cdng.py"]
+```
+
+---
+
+## Two-Mode RAW Compression & 6-Resolution Matrix
+
+| `RAW Compression` Mode | Format & Footprint | Supported Resolutions (Dynamically Gated in Menu) | Supported Frame Rates (NTSC/PAL) | Post Workflow |
+|---|---|---|---|---|
+| **`Uncompressed (DNG)`** (`compress_mode = 0`) | 12-bit MSB-first packed linear CinemaDNG 1.4 (`1.5 B/px` + 4 KiB header, `Software = "ILCE-7M4 CDNG"`) | **`2.3K 16:9`** (`2334×1314`, FF, ~`9.29 ms` readout)<br>**`3.5K OG 3:2`** (`3504×2336`, FF, ~`11.85 ms` readout) | `24p` / `25p` / `30p` / `50p` / `60p` | **Native DaVinci Resolve import** (zero transcode, with synced `.WAV` + `.gcsv`) |
+| **`RDC6 (SRAW)`** (`compress_mode = 2`) | Sony hardware RDC6 compressed `.SRAW v3` container (~`1 B/px`, compatible with `xcsilent/a7iv-video-extensions`) | **`2.3K 16:9`** (`2334×1314`)<br>**`3.5K OG 3:2`** (`3504×2336`)<br>**`S35 4.6K 16:9`** (`4672×2628`, ~`13.42 ms`)<br>**`5.8K 1.2x`** (`5760×3240`, ~`16.20 ms`)<br>**`7K FF 16:9`** (`7008×3942`, ~`26.80 ms`)<br>**`7K 3:2 OG`** (`7008×4672`, ~`26.80 ms`) | `2.3K / 3.5K OG / S35 4.6K`: `24/25/30/50/60p`<br>`5.8K 1.2x`: **PAL `50p` only**<br>`7K FF 16:9`: `24/25/30p`<br>`7K 3:2 OG`: `24/25p` | Transcode to 12-bit or 16-bit CinemaDNG with [`sraw_to_cdng.py`](../../native/cinemadng-raw-video/sraw_to_cdng.py) |
+
+---
+
+## Media Directory Layout
+
+RAW clips are written under **`SONY_RAW/`** at the card or USB SSD root, auto-incrementing clip folders (`CDNG0001`, `CDNG0002`, ...) with full compatibility across both FAT32 (8.3 names + automatic 4 GiB multi-part splitting) and exFAT:
+
+```text
+X:/SONY_RAW/
+├─ CDNG0001/                  # Uncompressed CinemaDNG clip
+│  ├─ F0000001.DNG            # 12-bit CinemaDNG 1.4 frame sequence (Software: "ILCE-7M4 CDNG")
+│  ├─ F0000002.DNG
+│  ├─ ...
+│  ├─ C0001.WAV               # Synced 48 kHz 16-bit stereo BWF WAV audio
+│  └─ C0001.gcsv              # 2000 Hz Gyroflow v1.3 IMU log (.GCV on FAT32)
+└─ CDNG0002/                  # RDC6 .SRAW v3 clip
+   ├─ C0002.SRAW              # .SRAW v3 roll (FAT32 auto-splits C0002_01.SRAW / .SRW)
+   ├─ C0002.WAV               # Synced 48 kHz 16-bit stereo BWF WAV audio
+   └─ C0002.gcsv              # 2000 Hz companion gyro sidecar (plus inline FRM3 gyro)
+```
+
+> **Usage & storage recommendations**:
+> - Enabling `RAW Video` automatically interlocks conflicting File Format, Movie Settings, S&Q, Proxy, and APS-C menus, restoring all stock menus immediately when turned Off.
+> - **2.3K 24/25/30p DNG** or **2.3K–3.5K RDC6 SRAW**: Fast CFexpress Type A or a 10 Gbps USB-C SSD ([Method 19](../19-usb-ssd-recording/README.en.md)) provides generous margin.
+> - **3.5K OG 50p DNG** or **4.6K / 5.8K / 7K RDC6 SRAW**: **CFexpress Type A** or an **exFAT 10 Gbps USB-C SSD** (with UASP 32-stream `uas.ko` + Route B zero-copy AIO / `UPIN 0x80200` async DNG) is strongly recommended.
+
+---
+
+## PC `.SRAW v3` → CinemaDNG Transcoder (`sraw_to_cdng.py`)
+
+The standalone multi-core Python + NumPy transcoder [`native/cinemadng-raw-video/sraw_to_cdng.py`](../../native/cinemadng-raw-video/sraw_to_cdng.py) (Apache-2.0, requires only `Python 3.10+` and `numpy`) handles automatic FAT32 multi-part roll stitching (`C0001.SRAW` + `C0001_01.SRAW`...), recursive `SONY_RAW/CDNG*` batch discovery, companion `.WAV` copying, and Gyroflow `.gcsv` export:
+
+```powershell
+# Inspect parsed metadata for a clip or an entire SONY_RAW folder (no transcoding)
+python native/cinemadng-raw-video/sraw_to_cdng.py X:\SONY_RAW\CDNG0002 --info
+
+# Transcode to 16-bit uncompressed CinemaDNG (default --bits 16, copies WAV & .gcsv)
+python native/cinemadng-raw-video/sraw_to_cdng.py X:\SONY_RAW\CDNG0002 -o D:\Exports\CDNG0002
+
+# Batch-transcode an entire SONY_RAW folder to compact 12-bit packed CinemaDNG
+python native/cinemadng-raw-video/sraw_to_cdng.py X:\SONY_RAW --bits 12 --workers 8 -o D:\Exports\RAW_Batch
+```
+
+- Key flags: `--bits {12,16}`, `--workers N`, `--gyro-source {auto,sidecar,inline}` (prefers valid `.gcsv`/`.GCV` sidecars and falls back to inline LMB gyro), `--active-offset X,Y` (even Bayer origin override), `--verify-hash` (`FRM3` FNV-1a64 payload check), `--no-wav`, and `--no-gyro`.
+- Emits TIFF `Software` tag `"ILCE-7M4 SRAW-to-CDNG"`, calibrated dual-illuminant A7M4 `ColorMatrix1/2`, `ForwardMatrix1/2`, `AsShotNeutral = [1, 1, 1]` (matching BIONZ XR L1 pre-WB RAW), and SMPTE ST 12-2 TimeCodes ready for DaVinci Resolve.
+
+---
+
+## Validation Scope & Boundaries
+
+- **On-camera verified (Sony ILCE-7M4)**:
+  - Uncompressed 12-bit CinemaDNG (`2.3K 16:9` / `3.5K OG 3:2`, `ENC_TYPE=16` B2R=ON clean Live View, DNG 1.4 color & per-frame EXIF/RTC/Lens metadata) and hardware `RDC6` `.SRAW v3` across all 6 resolutions (`2.3K` through `7K 3:2 OG`);
+  - USB-C SSD Route B zero-copy direct `/dev/sda` exFAT `O_DIRECT` AIO (`QD=12..16`), `UPIN 0x80200` cross-file async DNG (`3.5K OG 50p`), synced 48 kHz 16-bit stereo BWF `.WAV`, 2000 Hz Gyroflow `.gcsv`, `sraw_to_cdng.py` transcoding, and `RemotePresenter 0x024506b8` Still HEIF coexistence.
+- **Offline Unicorn & static verified (pending live re-verification)**:
+  - Streamlined 2-mode `RAW Compression` menu (`Uncompressed (DNG)` and `RDC6 (SRAW)`), `X:/SONY_RAW/CDNGxxxx/` root layout, versionless `"ILCE-7M4 CDNG"` / `"ILCE-7M4 SRAW-to-CDNG"` TIFF Software tags, and non-temporal `stnp q,q` NEON packing, 64-super-row work-stealing, zero-skip padding, 64 B fast poll / 15 ms gyro rate-limit, phase-predictive sleep, and `UPIN` `QD=24..28` sliding-window optimizations.
+- **Boundaries**:
+  - Active in standard Movie mode only (disabled in S&Q and Timelapse).
+  - High-resolution / high-frame-rate RAW bitrates far exceed XAVC MP4—test your CFexpress Type A card or 10 Gbps USB-C SSD sustained write speed before critical shoots.
+  - Bound to the verified ILCE-7M4 `6.02`-derived unified main layout.

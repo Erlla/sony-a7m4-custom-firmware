@@ -12,12 +12,11 @@ extern uint32_t previous_option_disabled(void *, uint32_t);
 extern uint32_t previous_cached_option_disabled(void *, uint32_t);
 extern int og_movie_or_still_menu_allowed(void);
 extern int og_manual_apsc_crop_active(void);
+extern uint32_t ap_cdng_option_disabled_reason(uint32_t alias);
 
 static void *maps[OG_REG_COUNT];
 static unsigned collected;
 static int installed;
-
-int og_movie_menu_installed(void) { return installed; }
 
 static int custom_option_disabled(uint32_t alias, uint32_t *out)
 {
@@ -48,6 +47,15 @@ static int custom_option_disabled(uint32_t alias, uint32_t *out)
                                   : og_native_menu_disabled_ff_hs4k());
             return 1;
         }
+    }
+    /* v6.58 Live RAW Video Resolution (MID 32: 0x7a..0x7d, 5652, 5653) & Frame Rate (MID 30: 0x71..0x75)
+     * gray-out: bypasses vtB cache[alias].byte[3] so switching MID 72 compression or MID 32 resolution
+     * immediately updates disabled state without exiting Menu! */
+    if ((alias >= 0x0071u && alias <= 0x0075u) ||
+        (alias >= 0x007au && alias <= 0x007du) ||
+        alias == 5652u || alias == 5653u) {
+        *out = ap_cdng_option_disabled_reason(alias) ? 1u : 0u;
+        return 1;
     }
     return 0;
 }

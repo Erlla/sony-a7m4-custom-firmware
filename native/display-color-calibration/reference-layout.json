@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "feature": "display-color-calibration-vph-p1-lcd",
-  "target": "Sony ILCE-7M4 (A7 IV) 6.02-derived unified layout (aligned to main 6.19)",
+  "target": "Sony ILCE-7M4 (A7 IV) 6.02-derived unified layout (LCD VPH P1 calibration, transparent B1 workbench with SD profile toggle/decompose UI, dynamic PrFILE2 storage & STR lifecycle)",
   "ui_design_reference": {
     "project": "nolan2628/ZVE10-Plugin",
     "url": "https://github.com/nolan2628/ZVE10-Plugin",
@@ -36,9 +36,11 @@
     ],
     "builder": "native/open-gate/build_og_cp_avcam.py",
     "cp_ext_bss_clear_end": "0x01566800",
+    "lcd_slot_count": 1,
+    "k60_copy1_guard": "0x015667E0u - DCAL_STATE_ADDR",
     "cmd4000_chain_hooks": {
-      "0x003042e8": {"entry": "dcal_cmd4000_main_bridge", "chains_to": "og_gate_cmd4000_main"},
-      "0x0030c414": {"entry": "dcal_cmd4000_pre_bridge", "chains_to": "og_gate_cmd4000_pre"}
+      "chain_entry": "dcal_cmd4000_main_tramp & dcal_cmd4000_pre_tramp entered from unified CMD 0x4000 chain",
+      "chains_to": ["og_gate_cmd4000_main_sym", "og_gate_cmd4000_pre_sym"]
     },
     "vph_p1_hooks": {
       "0x00ac25e2": {"entry": "dcal_vph_rgb_gain_bridge", "original_bytes": "05f0c4fa", "purpose": "Multiplicative RGB gain over factory NV baseline (BGR pack, L=0 LCD only)"},
@@ -56,8 +58,20 @@
     "event_driven_reapply": {
       "on_power_on": "ap_dcal_on_power_on",
       "on_cp_ready": "ap_dcal_on_cp_ready",
+      "on_cp_alive": "ap_dcal_on_cp_alive",
       "settle_ms": 200,
-      "zero_idle_cmd4000_polling": true
+      "zero_idle_cmd4000_polling": true,
+      "dynamic_prfile2_drive_resolution": "fsys_get_drive_letter_plt via ap_util_slot_drive (native/open-gate/src/ap/ap_common_util.h) + Fsys_Rename basename ABI"
+    },
+    "profile_ui": {
+      "cjk_glyph_count": 55,
+      "ui_flags": [
+        "DCAL_UI_FLAG_BASE_PROFILE",
+        "DCAL_UI_FLAG_PROFILE_MOD",
+        "DCAL_UI_FLAG_PROFILE_OFF",
+        "DCAL_UI_FLAG_ABS_DISPLAY"
+      ],
+      "capabilities": "Top-bar SD profile toggle (Profile ON/OFF), decompose/compose slider deltas over imported SD profile, immediate UI-triggered SD probe, Drag-to-Peek, 6 presets"
     },
     "setup_menu_mid_0x42c": {
       "leaf_va": "0x05933850",

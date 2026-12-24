@@ -1,0 +1,98 @@
+{
+  "schema": 1,
+  "feature": "high-speed-continuous-burst-20-30fps",
+  "target": "Sony ILCE-7M4 (A7 IV) 6.02-derived unified layout",
+  "protocol": {
+    "header": "native/high-speed-burst/hsb_common.h",
+    "ipc_cmd": "0x4000",
+    "ipc_tag24": "0x004253fe",
+    "magic": "0x31425348",
+    "config_path": "/setting/hsb.bin",
+    "config_bytes": 28,
+    "zero_nv_backup_writes": true,
+    "tmpfs_req_path": "/tmp_wbshd/hsb.req",
+    "tmpfs_rsp_path": "/tmp_wbshd/hsb.rsp",
+    "tmpfs_snapshot_path": "/tmp_wbshd/hsb_state.bin",
+    "sd_triggers": ["PRIVATE/HSB/hsb_on.txt", "PRIVATE/HSB/hsb_bol2g.txt", "PRIVATE/HSB/hsb_off.txt"]
+  },
+  "targets": {
+    "full_frame_12bit": {"sensor_mode": "0xa100", "pixels": "7008x4672", "readout_ms": 33.17, "default_interval_ms": 50, "min_interval_ms": 44, "fps": 20.0},
+    "apsc_12bit": {"sensor_mode": "0xa130", "pixels": "4608x3072", "readout_ms": 22.34, "default_interval_ms": 33, "min_interval_ms": 33, "fps": 30.0},
+    "opt_in_14bit_lossless": {"flag": "HSB_FLAG_LOSSLESS_14BIT (0x04)", "ff_mode": "0xa000 (82 ms / ~12.2 fps)", "apsc_mode": "0xa030 (59 ms / ~16.9 fps)"},
+    "supported_formats": [
+      "12-bit Lossy Compressed RAW (cRAW)",
+      "Lossless Compressed RAW S/M/L (uncollapsed per-slot uc_StillRawFormat @ ctx+0x53ed/0x53f5 & sync+0x00d3/0x00e3)",
+      "Pure JPEG",
+      "Opt-in RAW+JPEG/HEIF (HSB_FLAG_ALLOW_RAW_PLUS_JPG)"
+    ]
+  },
+  "cp": {
+    "sources": [
+      "native/high-speed-burst/hsb_cp.c",
+      "native/high-speed-burst/hsb_cp_hooks.S"
+    ],
+    "builder": "native/open-gate/build_og_cp_avcam.py",
+    "rw_state_range": "0x00117ec0..0x00117f00",
+    "telemetry_range": "0x00117eb8..0x00117ebc",
+    "bridges_bytes_in_cp_ext_text": 32,
+    "hooks": {
+      "0x003042e8": {"bridge": "hsb_cmd4000_main_bridge", "purpose": "CMD 0x4000 HSB1 main dispatcher"},
+      "0x0030c414": {"bridge": "hsb_cmd4000_pre_bridge", "purpose": "CMD 0x4000 HSB1 pre-check dispatcher"},
+      "0x00415ec0": {"bridge": "hsb_calc_interval_bridge", "purpose": "CalcIntervalTime Electronic Shutter override (50 ms FF / 33 ms APS-C)"},
+      "0x0041062a": {"bridge": "hsb_opt_dispatch_bridge", "tramp": "hsb_capinit_tramp", "purpose": "Stage_CaptureInit scoped Short-V arm/disarm"},
+      "0x00772cba": {"bridge": "hsb_opt_dispatch_bridge", "tramp": "hsb_exp_vlines_tramp", "purpose": "Short-V V_exp/SHR (v_floor=360 FF 12b / 312 APS-C 12b / 170 14b)"},
+      "0x00421092": {"bridge": "hsb_opt_dispatch_bridge", "tramp": "hsb_nce_margin_tramp", "purpose": "NextCapExclusion_Start AfterView margin (10.0 ms -> 3.5 ms)"},
+      "0x00420b50": {"bridge": "hsb_opt_dispatch_bridge", "tramp": "hsb_nce_vd_tramp", "purpose": "NextCapExclusion Timer 3 VD extend bypass"},
+      "0x004053f8": {"bridge": "hsb_opt_dispatch_bridge", "tramp": "hsb_de_flag_tramp", "purpose": "BufferLock DoubleEncode bypass"},
+      "0x004050ca": {"bridge": "hsb_opt_dispatch_bridge", "tramp": "hsb_de_flag_tramp", "purpose": "Stage_MainEnc DoubleEncode check"},
+      "0x003f2cd8": {"bridge": "hsb_opt_dispatch_bridge", "tramp": "hsb_bwlimit_tramp", "purpose": "SetBWLimit bypass -> native BWLimit-OFF @ 0x003f2d67"},
+      "0x003f3eaa": {"bridge": "hsb_opt_dispatch_bridge", "tramp": "hsb_prealloc_sleep_tramp", "purpose": "PreAlloc DMM miss OS_Sleep(50 -> 2 ms)"},
+      "0x003f374e": {"bridge": "hsb_opt_dispatch_bridge", "tramp": "hsb_lock400k_on_tramp", "purpose": "PreAlloc ReleaseLock_ON(0x400000) tracking"},
+      "0x00a0548c": {"bridge": "hsb_opt_dispatch_bridge", "tramp": "hsb_lock400k_on_tramp", "purpose": "BufferLock ReleaseLock_ON(0x400000) tracking"},
+      "0x003f19f6": {"bridge": "hsb_opt_dispatch_bridge", "tramp": "hsb_lock80_on_tramp", "purpose": "ReleaseLock_ON(0x80) missed-pulse tracking"},
+      "0x00a05c96": {"bridge": "hsb_opt_dispatch_bridge", "tramp": "hsb_lock400k_off_tramp", "purpose": "ReleaseLock_OFF(0x400000) 0x80 pulse recovery"},
+      "0x0041df5a": {"bridge": "hsb_opt_dispatch_bridge", "tramp": "hsb_select12_tramp", "purpose": "inAsync APS-C Select12bitCheck for Lossless S/M/L"},
+      "0x0041df9a": {"bridge": "hsb_opt_dispatch_bridge", "tramp": "hsb_select12_tramp", "purpose": "inAsync FF Select12bitCheck for Lossless S/M/L"},
+      "0x00445f18": {"bridge": "hsb_opt_dispatch_bridge", "tramp": "hsb_sync_mode_tramp", "purpose": "inSync SyncTask#1 12-bit parity"},
+      "0x00449776": {"bridge": "hsb_opt_dispatch_bridge", "tramp": "hsb_sync_mode_tramp", "purpose": "inSync SyncTask#2 12-bit parity"},
+      "0x00a0b356": {"bridge": "hsb_opt_dispatch_bridge", "tramp": "hsb_endread0_sleep_tramp", "purpose": "APS-C 30 fps Stage_EndRead0 OS_Sleep(1) skip"}
+    },
+    "sgc1_and_stutter_safeguards": {
+      "fix_a": "NCE AfterView margin trim (3.5 ms), Timer 3 VD bypass, SetBWLimit OFF, race-free DoubleEncode bypass",
+      "fix_b": "PreAlloc DMM miss OS_Sleep(50->2 ms) + atomic ReleaseLock(0x80) missed-pulse recovery on OFF(0x400000)",
+      "fix_c": "Short-V SGC1 floor: 360 pairs (4.90 ms) FF 12-bit, 312 pairs (4.23 ms) APS-C 12-bit, 170 pairs (4.92 ms) 14-bit"
+    },
+    "burst_shutter_hw_exposure_sync": {
+      "source": "native/custom-sounds/burst/async/cp_shutter_burst_handoff.c",
+      "hw_exposure_timestamp_va": "0x0143ac88",
+      "purpose": "Syncs continuous electronic shutter audio playback directly to CP hardware exposure-start timestamp"
+    }
+  },
+  "ap": {
+    "bridge_source": "native/high-speed-burst/hsb_ap.c",
+    "menu_source": "native/high-speed-burst/hsb_menu_hooks.c",
+    "menu_builder": "native/usb-ssd-recording/build_usb_ssd_ap_uxc.py",
+    "drive_mode_menu": {
+      "tab": "Shooting",
+      "group_id": "0x05",
+      "group_va": "0x050fce18",
+      "mid": "0x0123",
+      "public_id": "0x0122",
+      "leaf_va": "0x0592a4f8",
+      "option_array_va": "0x04019c70",
+      "options": {"0x03f1": "On (raw=1, HSB_MODE_HIGH_SPEED)", "0x03f2": "Off (raw=0, HSB_MODE_OFF)"},
+      "commit_bypass_va": "0x050bbec4",
+      "zero_group_array_or_rela_moves": true
+    },
+    "uxc_strings": {
+      "range": "0x0204e8c8..0x0204e8cb",
+      "count": 4,
+      "spare_range": "0x0204e8cc..0x0204e8cf",
+      "banks": 34
+    }
+  },
+  "verification": {
+    "offline_emulation": "CP Unicorn verification across all 20 hooks (Short-V Hook 8 div=2, SGC1 Fix A/B/C, uncollapsed Lossless S/M/L slot detection, APS-C 30 fps Stage_EndRead0) + 2x-ASLR AP MenuDB & persistent /setting/hsb.bin CRC32 verification.",
+    "on_camera_verified": true
+  }
+}

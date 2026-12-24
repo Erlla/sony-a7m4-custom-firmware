@@ -4,6 +4,11 @@
 Cross-compiles native/usb-ssd-recording/usb_ssd_daemon.c using Zig into a
 self-contained static aarch64-linux-musl binary targeting Cortex-A53 (ARMv8.0-A)
 for installation at /usr/ssh/usb_ssd_daemon (/ssh/usb_ssd_daemon on nflasha15).
+
+Includes UASP 32-stream /usr/kmod/uas.ko auto-load, BOT 4096 KiB fallback tuning,
+queue rq_affinity=1 / nr_requests=128 tuning, bounded 1x 480 Mbps USB 2.0
+auto-retrain, 3-layer hot-unplug signaling (USB_SSD_FLAG_HW_DISCONNECTED), and
+Warm Suspend/Resume quiesce.
 """
 from __future__ import annotations
 

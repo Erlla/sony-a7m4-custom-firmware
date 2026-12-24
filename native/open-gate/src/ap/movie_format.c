@@ -176,7 +176,7 @@ og_switch_result og_movie_request(og_movie_switch *state, const og_movie_config 
     }
     state->previous = state->active;
     state->target = *target;
-    state->recovering = state->cancelled = 0;
+    state->recovering = 0;
     state->failure = OG_SWITCH_OK;
     return submit(state);
 }
@@ -216,7 +216,6 @@ og_switch_result og_movie_safe_point(og_movie_switch *state, uint64_t request_id
          !proxy_ok_for(state->target.mode, observed->proxy) ||
          !readout_ok_for(state->target.mode, observed->readout, 0)))
         return OG_SWITCH_UNSUPPORTED;
-    if (state->cancelled && !state->recovering) return OG_SWITCH_CANCELLED;
     og_status result = state->ops.apply(state->ops.user, state->target.mode);
     if (result != OG_OK) {
         state->failure = OG_SWITCH_APPLY_FAILED;
@@ -241,7 +240,6 @@ og_switch_result og_movie_complete(og_movie_switch *state, uint64_t request_id, 
         state->phase = OG_SWITCH_FAULT;
         return state->result = OG_SWITCH_NOT_READY;
     }
-    if (state->cancelled && !state->recovering) return recover(state, OG_SWITCH_CANCELLED);
     if (native_result || state->phase != OG_SWITCH_APPLIED ||
         !ready_for(&state->native, &state->target, observed)) {
         og_switch_result failure = state->failure == OG_SWITCH_APPLY_FAILED ?

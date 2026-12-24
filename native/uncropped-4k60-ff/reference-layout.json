@@ -1,14 +1,14 @@
 {
   "schema": 2,
   "feature": "uncropped-full-frame-4k60-50p",
-  "target": "Sony ILCE-7M4 (A7 IV) 6.02-derived layout (R333-R359 + Unified Main 6.03-6.10: 140M/50M AVC, Native CP SRC2 Proxy, Slow-Shutter < 1/25s CP Guard & DMM Fix, DDX, Lineage Reclaim)",
+  "target": "Sony ILCE-7M4 (A7 IV) 6.02-derived unified layout (Uncropped Full-Frame 4K 60P/50P AVC & HEVC, 140M/50M AVC, Native CP SRC2 Proxy, Log Display LUT Split, Slow-Shutter Guard, DDX, Lineage Reclaim)",
   "menu_uxc": {
     "banks": 34,
     "pattern": "share/app/string_*_f.uxc",
     "builder": "native/uncropped-4k60-ff/build_ff_menu_uxc.py",
     "entries": [
-      {"alias": "0x1606", "slot": "0xe00", "stored_sid": "0x1e1c6e00", "runtime_rid": "0x021c6e00", "title": "XAVC S 4K 60/50P FF"},
-      {"alias": "0x1607", "slot": "0xe01", "stored_sid": "0x1e1c6e01", "runtime_rid": "0x021c6e01", "title": "XAVC HS 4K 60/50P FF"}
+      {"alias": "0x1606", "slot": "0xe00", "stored_sid": "0x1e1c6e00", "runtime_rid": "0x021c6e00", "title": "XAVC S 4K FF"},
+      {"alias": "0x1607", "slot": "0xe01", "stored_sid": "0x1e1c6e01", "runtime_rid": "0x021c6e01", "title": "XAVC HS 4K FF"}
     ]
   },
   "ap": {
@@ -31,7 +31,8 @@
       "r355_set_setting_load": "0x35a19f4",
       "r350_exit_still_play": "0x346bce0",
       "red_rec_frame_lcd": "0x218e5d8",
-      "red_rec_frame_evf": "0x219a1a8"
+      "red_rec_frame_evf": "0x219a1a8",
+      "r357_menu34_array_pinned_va": "0x9382de0"
     }
   },
   "infra": {
@@ -122,5 +123,9 @@
       "rc_alloc_pool_0x487": "0x1c69cc",
       "rc_comp_pool_0x487": "0x1c75fc"
     }
+  },
+  "cp_pipeline_integration": {
+    "log_split_src2": "k60_4kff_apply_4slot & k60_4kff_tcalc_patch in native/open-gate/vfx_mlut.c route IMYCO1 LCD/EVF to LUT-applied 1920x1080 SRC2 while recording pure S-Log3 on 3840x2160 SRC1",
+    "stream_select_gate8_tailcall": "k60_stream_select in native/open-gate/hs58k_pipeline_hooks.S unconditionally tail-calls stock 0x0042feb5 with original SP/r7/LR intact so R356 Gate 8 @ 0x00112a8e passes after 5.8K PAL 50p"
   }
 }

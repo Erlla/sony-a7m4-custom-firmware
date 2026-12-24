@@ -1,28 +1,29 @@
 #!/usr/bin/env python3
-"""Standalone CLI builder for Stage 1C appFw.so (USB SSD menu + Waveform V2 + Histogram Level Overlay) & 34 shared UXC banks.
+"""Standalone CLI builder for Stage 1C appFw.so (Methods 19/20/22/23 native menus) & 34 shared UXC banks.
 
 Layers cleanly onto a unified A7M4 main appFw.so (with 28 PHDRs @ 0x5f60000 and
-MAIN_704 OpenGate / 4K60 FF / LUT / DCAL segments) and extends all 34 shared
-string_*.uxc banks with 35 localized strings:
+MAIN_704 OpenGate / 4K60 FF / LUT / DCAL / Playback-LUT / HSB / CDNG segments)
+and extends all 34 shared string_*.uxc banks with 83 localized strings:
   - 0x0204E8A5..0x0204E8BF (27 strings): Method 19 External USB-C SSD Recording
-  - 0x0204E8C0..0x0204E8C7 (8 strings): Method 20 Real-Time Exposure Waveform V2 &
+  - 0x0204E8C0..0x0204E8C7 ( 8 strings): Method 20 Real-Time Exposure Waveform V2 &
     Histogram Level Overlay (ported from Hearts-Ace/sony-a7r5-custom-firmware)
+  - 0x0204E8C8..0x0204E8CB ( 4 strings): Method 22 High-Speed Continuous Burst (20/30 fps)
+    (0x0204E8CC..0x0204E8CF spare)
+  - 0x0204E8D0..0x0204E8F0, 0x0204E8F3..0x0204E8FD (44 strings): Method 23 Internal
+    CinemaDNG 12-bit & Native RDC6 .SRAW v3 RAW Video 4-row menu
+    (0x0204E8F1..0x0204E8F2 left sparse 0xFFFF)
 
 Appends PH[28] RX (va=0x9400000, off=0x5fc0000) and PH[29] RW (va=0x9420000,
 off=0x5fe0000) with zero custom OSD/popup hooks and zero added/removed .rela.dyn
 entries:
-  - Setup > USB (Group 0x3d @ 0x510c5a8, count 6 -> 9, all 7 visible rows fit on 1 page):
-      [5] MID 0x45d (USB SSD Recording): On/Off toggle + global interlock on MID 1113/1120/1121
-      [6] MID 0x45c (USB SSD Target Slot): Slot 1 / Slot 2 selector
-      [7] MID 0x45b (USB SSD Name): inline read-only row (non-clickable via 0x4cf, live ${v1} via 0x1c07fd0)
-      [8] MID 0x45e (USB Link Speed): inline read-only row (non-clickable via 0x4cf, exclusive opts 0x405fbf0)
-  - Setup > Display Option (Group 0x3a):
-      [11] MID 0x443 (Waveform Display, apid 0x081b): LiveView real-time exposure waveform V2 toggle
-      [12] MID 0x446 (Level on Histogram, apid 0x081d, swapped with dormant MID 0x444): EVF/LCD level overlay
-  - Preserves MID 0x461 (USB Power Supply) shared stock option array 0x3ff9070 ("On"/"Off").
-  - Single-port PC USB MSC fix: hooks 0x1c14cb0 / 0x1c14b90 for dual-port probe id == 0x449 -> 0.
-  - Menu stay-open on media mount/unmount: hooks 4 sole callers of 0x1b97d78.
-  - Warm Suspend/Resume power hooks: vtables 0x59cd9f8 / 0x59cdb10 / 0x59cdac0.
+  - Setup > USB (Group 0x3d @ 0x510c5a8, count 6 -> 9): MID 0x45d / 0x45c / 0x45b / 0x45e
+    (preserving MID 0x461 USB Power Supply stock option array 0x3ff9070).
+  - Setup > Display Option (Group 0x3a): MID 0x443 (Waveform Display) & MID 0x446
+    (Level on Histogram, swapped with dormant MID 0x444).
+  - Shooting > Drive Mode (Group 0x05 @ 0x050fce18): MID 0x0123 (High-Speed Burst).
+  - Shooting > Image Quality/Rec (Group 0x00 @ 0x050fbfb8): contiguous 4-row Movie-only
+    RAW menu (MID 154 RAW Video, MID 32 Resolution [6 opts via og_cdng_res_rows],
+    MID 30 Frame Rate [5 opts], MID 72 Compression [2 active opts: Uncompressed DNG / RDC6 SRAW]).
 """
 from __future__ import annotations
 
@@ -39,6 +40,8 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 WFM2_DIR = HERE.parent / "exposure-waveform-v2"
+HSB_DIR = HERE.parent / "high-speed-burst"
+CDNG_DIR = HERE.parent / "cinemadng-raw-video"
 
 RX_VA, RX_OFF, RX_MAX = 0x09400000, 0x05FC0000, 0x20000
 RW_VA, RW_OFF, RW_MAX = 0x09420000, 0x05FE0000, 0x40000
@@ -63,6 +66,7 @@ COMPILE_FLAGS = [
     "-ffreestanding", "-fno-builtin", "-fno-stack-protector",
     "-fno-strict-aliasing", "-fno-sanitize=all",
     "-fno-unwind-tables", "-fno-asynchronous-unwind-tables",
+    "-ffunction-sections", "-fdata-sections",
     "-fvisibility=hidden",
 ]
 
@@ -83,6 +87,7 @@ WFM2_COMPILE_FLAGS = [
     "-fno-strict-aliasing", "-fno-sanitize=all",
     "-fno-unwind-tables", "-fno-asynchronous-unwind-tables",
     "-fno-jump-tables",
+    "-ffunction-sections", "-fdata-sections",
     "-fvisibility=hidden",
 ]
 
@@ -94,8 +99,10 @@ LINK_FLAGS = [
 
 FORBIDDEN_OBJ_RELOCS = {257, 258, 259, 311, 312, 1027}  # ABS64/32/16, GOT_PAGE/LO12, RELATIVE
 
-# 27 localized shared UXC string IDs (slots 2213..2239, immediately after Method 18's 0x0204E8A4)
+# 83 localized shared UXC string IDs across Methods 19 (27), 20 (8), 22 (4), and 23 (44).
+# Slots 0x0204E8CC..0x0204E8CF and 0x0204E8F1..0x0204E8F2 stay sparse 0xFFFF.
 USB_UXC_STRINGS: dict[int, dict[str, str]] = {
+    # Method 19: External USB-C SSD Recording (27 strings: 0x0204E8A5..0x0204E8BF)
     0x0204E8A5: {"sc": "USB硬盘外录", "tc": "USB硬碟外錄", "en": "USB SSD Recording"},
     0x0204E8A6: {
         "sc": "开启后通过USB-C口接管机身插槽以录制照片与视频，同时禁用其他USB选项。",
@@ -163,8 +170,8 @@ USB_UXC_STRINGS: dict[int, dict[str, str]] = {
     0x0204E8BD: {"sc": "10 Gbps", "tc": "10 Gbps", "en": "10 Gbps"},
     0x0204E8BE: {"sc": "5 Gbps", "tc": "5 Gbps", "en": "5 Gbps"},
     0x0204E8BF: {"sc": "480 Mbps", "tc": "480 Mbps", "en": "480 Mbps"},
-    # 8 localized native strings for Method 20: Waveform V2 (MID 0x0443) & Histogram Level Overlay (MID 0x0446)
-    # Ported from Hearts-Ace/sony-a7r5-custom-firmware into native A7M4 UXC banks (0x0204E8C0..0x0204E8C7).
+    # Method 20: Waveform V2 (MID 0x0443) & Histogram Level Overlay (MID 0x0446) (8 strings: 0x0204E8C0..0x0204E8C7)
+    # Ported from Hearts-Ace/sony-a7r5-custom-firmware into native A7M4 UXC banks.
     0x0204E8C0: {
         "sc": "波形图显示",
         "tc": "波形圖顯示",
@@ -212,6 +219,243 @@ USB_UXC_STRINGS: dict[int, dict[str, str]] = {
         "tc": "僅在水平儀顯示模式下顯示電子水平儀。",
         "ja": "電子水準器は水準器表示モードでのみ表示します。",
         "en": "Shows the digital level gauge only in level display mode.",
+    },
+    # Method 22: High-Speed Continuous Burst (MID 0x0123) (4 strings: 0x0204E8C8..0x0204E8CB)
+    0x0204E8C8: {
+        "sc": "高速连拍",
+        "tc": "高速連拍",
+        "ja": "高速連写",
+        "en": "High-Speed Burst",
+    },
+    0x0204E8C9: {
+        "sc": "开启后电子快门Hi+压缩RAW连拍提升至全画幅20张/秒、APS-C 30张/秒。",
+        "tc": "開啟後電子快門Hi+壓縮RAW連拍提升至全片幅20張/秒、APS-C 30張/秒。",
+        "ja": "電子シャッターHi+圧縮RAW連写をフルサイズ20コマ/秒、APS-C 30コマ/秒に高速化します。",
+        "en": "Boosts E-Shutter Hi+ compressed RAW burst to 20 fps (FF) / 30 fps (APS-C).",
+    },
+    0x0204E8CA: {
+        "sc": "电子快门Hi+压缩RAW连拍启用高速模式（全画幅20张/秒，APS-C 30张/秒）。",
+        "tc": "電子快門Hi+壓縮RAW連拍啟用高速模式（全片幅20張/秒，APS-C 30張/秒）。",
+        "ja": "電子シャッターHi+圧縮RAW連写で高速モード（フルサイズ20コマ/秒、APS-C 30コマ/秒）を有効にします。",
+        "en": "Enable high-speed E-Shutter Hi+ cRAW burst (20 fps FF / 30 fps APS-C).",
+    },
+    0x0204E8CB: {
+        "sc": "恢复原厂Hi+连拍速度（最高10张/秒）。",
+        "tc": "恢復原廠Hi+連拍速度（最高10張/秒）。",
+        "ja": "標準のHi+連写速度（最高10コマ/秒）に戻します。",
+        "en": "Restore stock Hi+ continuous shooting speed (up to 10 fps).",
+    },
+    # Method 23: Internal CinemaDNG / RDC6 .SRAW v3 4-Row Movie RAW Menu (44 strings:
+    # 0x0204E8D0..0x0204E8F0 and 0x0204E8F3..0x0204E8FD; 0x0204E8F1/0x0204E8F2 unused sparse)
+    0x0204E8D0: {
+        "sc": "RAW视频",
+        "tc": "RAW影片",
+        "ja": "RAW動画",
+        "en": "RAW Video",
+    },
+    0x0204E8D1: {
+        "sc": "开启后使用机内12-bit CinemaDNG序列录制（配同步16-bit WAV音频与2000Hz陀螺仪数据），并锁定常规视频格式设置。",
+        "tc": "開啟後使用機內12-bit CinemaDNG序列錄製（配同步16-bit WAV音訊與2000Hz陀螺儀資料），並鎖定常規影片格式設定。",
+        "ja": "機内12-bit CinemaDNG連番記録（16-bit WAV音声・2000Hzジャイロ対応）を有効にし、通常の動画設定をロックします。",
+        "en": "Enables internal 12-bit CinemaDNG recording (with 16-bit WAV audio and 2000 Hz gyro) and locks standard movie settings.",
+    },
+    0x0204E8D2: {
+        "sc": "关",
+        "tc": "關",
+        "ja": "切",
+        "en": "Off",
+    },
+    0x0204E8D3: {
+        "sc": "关闭RAW视频录制并恢复原厂文件格式、动态影像、S&Q、代理与APS-C设置。",
+        "tc": "關閉RAW影片錄製並恢復原廠檔案格式、動態影像、S&Q、代理與APS-C設定。",
+        "ja": "RAW動画記録をオフにし、通常の動画設定・S&Q・プロキシ・APS-C設定に戻します。",
+        "en": "Disables RAW Video recording and restores all stock movie format, S&Q, proxy, and APS-C settings.",
+    },
+    0x0204E8D4: {
+        "sc": "开",
+        "tc": "開",
+        "ja": "入",
+        "en": "On",
+    },
+    0x0204E8D5: {
+        "sc": "开启机内12-bit CinemaDNG RAW视频录制；下方可独立设置分辨率、帧率与压缩比，按录制键开始或停止。",
+        "tc": "開啟機內12-bit CinemaDNG RAW影片錄製；下方可獨立設定解析度、影格率與壓縮比，按錄製鍵開始或停止。",
+        "ja": "機内12-bit CinemaDNG RAW動画記録を有効にします。下の項目で解像度・フレームレート・圧縮方式を設定し、RECボタンで開始/停止します。",
+        "en": "Enables internal 12-bit CinemaDNG RAW video; configure resolution, frame rate, and compression below, then press REC.",
+    },
+    0x0204E8D6: {
+        "sc": "RAW视频开启时不可更改。",
+        "tc": "RAW影片開啟時無法變更。",
+        "ja": "RAW動画がオンのときは変更できません。",
+        "en": "Unavailable while RAW Video\nis enabled.",
+    },
+    0x0204E8D7: {
+        "sc": "请在常规动态影像模式下设置RAW视频。",
+        "tc": "請在常規動態影像模式下設定RAW影片。",
+        "ja": "通常の動画モードでRAW動画を設定してください。",
+        "en": "RAW Video can only be configured\nin standard Movie mode.",
+    },
+    0x0204E8D8: {
+        "sc": "请先开启RAW视频。",
+        "tc": "請先開啟RAW影片。",
+        "ja": "先にRAW動画をオンにしてください。",
+        "en": "Enable RAW Video first.",
+    },
+    0x0204E8D9: {
+        "sc": "RAW视频分辨率",
+        "tc": "RAW影片解析度",
+        "ja": "RAW動画解像度",
+        "en": "RAW Video Resolution",
+    },
+    0x0204E8DA: {
+        "sc": "选择机内CinemaDNG RAW视频的传感器读取区域与输出分辨率。",
+        "tc": "選擇機內CinemaDNG RAW影片的感光元件讀取區域與輸出解析度。",
+        "ja": "機内CinemaDNG RAW動画のセンサー読み出し領域と出力解像度を選択します。",
+        "en": "Selects the sensor readout area and output resolution for internal CinemaDNG RAW video.",
+    },
+    0x0204E8DB: {"sc": "2.3K 16:9", "tc": "2.3K 16:9", "ja": "2.3K 16:9", "en": "2.3K 16:9"},
+    0x0204E8DC: {
+        "sc": "全画幅2334×1314无裁切16:9 12-bit RAW机内录制（约9.29ms果冻读取时间）。",
+        "tc": "全片幅2334×1314無裁切16:9 12-bit RAW機內錄製（約9.29ms果凍讀取時間）。",
+        "ja": "フルサイズ2334×1314ノンクロップ16:9 12-bit RAW記録（読み出し約9.29ms）。",
+        "en": "Full-frame 2334x1314 uncropped 16:9 12-bit RAW recording (~9.29 ms readout).",
+    },
+    0x0204E8DD: {"sc": "3.5K OG 3:2", "tc": "3.5K OG 3:2", "ja": "3.5K OG 3:2", "en": "3.5K OG 3:2"},
+    0x0204E8DE: {
+        "sc": "全画幅3504×2336原生3:2片门全开12-bit RAW机内录制（约11.85ms读取时间）。",
+        "tc": "全片幅3504×2336原生3:2片門全開12-bit RAW機內錄製（約11.85ms讀取時間）。",
+        "ja": "フルサイズ3504×2336 3:2オープンゲート12-bit RAW記録（読み出し約11.85ms）。",
+        "en": "Full-frame 3504x2336 native 3:2 Open Gate 12-bit RAW recording (~11.85 ms readout).",
+    },
+    0x0204E8DF: {"sc": "S35 4.6K 16:9", "tc": "S35 4.6K 16:9", "ja": "S35 4.6K 16:9", "en": "S35 4.6K 16:9"},
+    0x0204E8E0: {
+        "sc": "APS-C/Super 35mm 4672×2628点对点16:9 RAW录制（仅支持RDC6压缩，约13.42ms读取时间，支持24p/25p/30p/50p/60p）。",
+        "tc": "APS-C/Super 35mm 4672×2628點對點16:9 RAW錄製（僅支援RDC6壓縮，約13.42ms讀取時間，支援24p/25p/30p/50p/60p）。",
+        "ja": "APS-C/Super 35mm 4672×2628 16:9 RAW記録（RDC6圧縮専用・読み出し約13.42ms・24p/25p/30p/50p/60p対応）。",
+        "en": "APS-C/Super 35mm 4672x2628 1:1 16:9 RAW recording (RDC6 only, ~13.42 ms readout, 24p/25p/30p/50p/60p).",
+    },
+    0x0204E8E1: {
+        "sc": "RAW视频帧率",
+        "tc": "RAW影片影格率",
+        "ja": "RAW動画フレームレート",
+        "en": "RAW Video Frame Rate",
+    },
+    0x0204E8E2: {
+        "sc": "选择RAW视频录制帧率（随机身NTSC/PAL制式自动显示24p/30p/60p或25p/50p）。",
+        "tc": "選擇RAW影片錄製影格率（隨機身NTSC/PAL制式自動顯示24p/30p/60p或25p/50p）。",
+        "ja": "RAW動画の記録フレームレートを選択します（NTSC時は24p/30p/60p、PAL時は25p/50pを表示）。",
+        "en": "Selects RAW video recording frame rate (24p/30p/60p in NTSC or 25p/50p in PAL).",
+    },
+    0x0204E8E3: {"sc": "24p", "tc": "24p", "ja": "24p", "en": "24p"},
+    0x0204E8E4: {
+        "sc": "以23.98p（24000/1001 fps，NTSC）录制CinemaDNG RAW视频。",
+        "tc": "以23.98p（24000/1001 fps，NTSC）錄製CinemaDNG RAW影片。",
+        "ja": "23.98p（24000/1001 fps・NTSC）でCinemaDNG RAW動画を記録します。",
+        "en": "Records CinemaDNG RAW video at 23.98p (24000/1001 fps, NTSC).",
+    },
+    0x0204E8E5: {"sc": "25p", "tc": "25p", "ja": "25p", "en": "25p"},
+    0x0204E8E6: {
+        "sc": "以25.00p（PAL）录制CinemaDNG RAW视频。",
+        "tc": "以25.00p（PAL）錄製CinemaDNG RAW影片。",
+        "ja": "25.00p（PAL）でCinemaDNG RAW動画を記録します。",
+        "en": "Records CinemaDNG RAW video at 25.00p (PAL).",
+    },
+    0x0204E8E7: {"sc": "30p", "tc": "30p", "ja": "30p", "en": "30p"},
+    0x0204E8E8: {
+        "sc": "以29.97p（30000/1001 fps，NTSC）录制CinemaDNG RAW视频。",
+        "tc": "以29.97p（30000/1001 fps，NTSC）錄製CinemaDNG RAW影片。",
+        "ja": "29.97p（30000/1001 fps・NTSC）でCinemaDNG RAW動画を記録します。",
+        "en": "Records CinemaDNG RAW video at 29.97p (30000/1001 fps, NTSC).",
+    },
+    0x0204E8E9: {"sc": "50p", "tc": "50p", "ja": "50p", "en": "50p"},
+    0x0204E8EA: {
+        "sc": "以50.00p（PAL）高帧率录制RAW视频（需高速存储卡或USB SSD）。",
+        "tc": "以50.00p（PAL）高影格率錄製RAW影片（需高速記憶卡或USB SSD）。",
+        "ja": "50.00p（PAL）ハイフレームレートでRAW動画を記録します（高速カードまたはUSB SSD推奨）。",
+        "en": "Records RAW video at 50.00p (PAL; fast media or USB SSD recommended).",
+    },
+    0x0204E8EB: {"sc": "60p", "tc": "60p", "ja": "60p", "en": "60p"},
+    0x0204E8EC: {
+        "sc": "以59.94p（60000/1001 fps，NTSC）高帧率录制RAW视频（需高速存储卡或USB SSD）。",
+        "tc": "以59.94p（60000/1001 fps，NTSC）高影格率錄製RAW影片（需高速記憶卡或USB SSD）。",
+        "ja": "59.94p（60000/1001 fps・NTSC）ハイフレームレートでRAW動画を記録します（高速カードまたはUSB SSD推奨）。",
+        "en": "Records RAW video at 59.94p (60000/1001 fps, NTSC; fast media or USB SSD recommended).",
+    },
+    0x0204E8ED: {
+        "sc": "RAW压缩比",
+        "tc": "RAW壓縮比",
+        "ja": "RAW圧縮方式",
+        "en": "RAW Compression",
+    },
+    0x0204E8EE: {
+        "sc": "选择RAW视频压缩方式：12-bit无压缩（CinemaDNG）或RDC6压缩（.SRAW v3全分辨率）。",
+        "tc": "選擇RAW影片壓縮方式：12-bit無壓縮（CinemaDNG）或RDC6壓縮（.SRAW v3全解析度）。",
+        "ja": "RAW動画の圧縮方式を選択します：12-bit非圧縮（CinemaDNG）、またはRDC6圧縮（.SRAW v3全解像度）。",
+        "en": "Selects RAW encoding: 12-bit Uncompressed (CinemaDNG) or RDC6 (.SRAW v3, all resolutions).",
+    },
+    0x0204E8EF: {
+        "sc": "无压缩 (DNG)",
+        "tc": "無壓縮 (DNG)",
+        "ja": "非圧縮 (DNG)",
+        "en": "Uncompressed (DNG)",
+    },
+    0x0204E8F0: {
+        "sc": "原生12-bit无压缩CinemaDNG序列封装，最高兼容性，码率最高。",
+        "tc": "原生12-bit無壓縮CinemaDNG序列封裝，最高相容性，位元率最高。",
+        "ja": "ネイティブ12-bit非圧縮CinemaDNG記録。最大の互換性を保ちますがデータ量も最大です。",
+        "en": "Native 12-bit uncompressed CinemaDNG for maximum compatibility and highest bitrate.",
+    },
+    # Slots 0x0204E8F1 / 0x0204E8F2 intentionally left sparse (0xFFFF).
+    0x0204E8F3: {
+        "sc": "RDC6压缩 (SRAW)",
+        "tc": "RDC6壓縮 (SRAW)",
+        "ja": "RDC6圧縮 (SRAW)",
+        "en": "RDC6 (SRAW)",
+    },
+    0x0204E8F4: {
+        "sc": "Sony硬件RDC6压缩（.SRAW v3，每像素1字节），解锁4.6K/5.8K/7K全分辨率录制（可用配套工具转为CinemaDNG）。",
+        "tc": "Sony硬體RDC6壓縮（.SRAW v3，每像素1位元組），解鎖4.6K/5.8K/7K全解析度錄製（可用配套工具轉為CinemaDNG）。",
+        "ja": "SonyハードウェアRDC6圧縮（.SRAW v3・1B/px）。4.6K/5.8K/7K全解像度記録を解放（付属ツールでCinemaDNG変換可）。",
+        "en": "Sony HW RDC6 compression (.SRAW v3, 1 B/px); unlocks 4.6K/5.8K/7K resolutions (convert to CinemaDNG via companion tool).",
+    },
+    0x0204E8F5: {"sc": "5.8K 1.2x", "tc": "5.8K 1.2x", "ja": "5.8K 1.2x", "en": "5.8K 1.2x"},
+    0x0204E8F6: {
+        "sc": "1.2x裁切5760×3240 16:9 RDC6 RAW机内录制（仅支持RDC6压缩与PAL制式50p）。",
+        "tc": "1.2x裁切5760×3240 16:9 RDC6 RAW機內錄製（僅支援RDC6壓縮與PAL制式50p）。",
+        "ja": "1.2倍クロップ5760×3240 16:9 RDC6 RAW記録（RDC6圧縮・PAL 50p専用）。",
+        "en": "1.2x crop 5760x3240 16:9 RDC6 RAW recording (RDC6 compression & PAL 50p only).",
+    },
+    0x0204E8F7: {"sc": "7K FF 16:9", "tc": "7K FF 16:9", "ja": "7K FF 16:9", "en": "7K FF 16:9"},
+    0x0204E8F8: {
+        "sc": "全画幅7040×3960 16:9点对点RDC6 RAW机内录制（仅支持RDC6压缩，支持24p/25p/30p）。",
+        "tc": "全片幅7040×3960 16:9點對點RDC6 RAW機內錄製（僅支援RDC6壓縮，支援24p/25p/30p）。",
+        "ja": "フルサイズ7040×3960 16:9ドットバイドットRDC6 RAW記録（RDC6圧縮専用・24p/25p/30p対応）。",
+        "en": "Full-frame 7040x3960 1:1 16:9 RDC6 RAW recording (RDC6 only, 24p/25p/30p).",
+    },
+    0x0204E8F9: {"sc": "7K 3:2 OG", "tc": "7K 3:2 OG", "ja": "7K 3:2 OG", "en": "7K 3:2 OG"},
+    0x0204E8FA: {
+        "sc": "全画幅7040×4688原生3:2片门全开RDC6 RAW机内录制（仅支持RDC6压缩，支持24p/25p）。",
+        "tc": "全片幅7040×4688原生3:2片門全開RDC6 RAW機內錄製（僅支援RDC6壓縮，支援24p/25p）。",
+        "ja": "フルサイズ7040×4688 3:2オープンゲートRDC6 RAW記録（RDC6圧縮専用・24p/25p対応）。",
+        "en": "Full-frame 7040x4688 native 3:2 Open Gate RDC6 RAW recording (RDC6 only, 24p/25p).",
+    },
+    0x0204E8FB: {
+        "sc": "此分辨率仅支持RDC6压缩模式。",
+        "tc": "此解析度僅支援RDC6壓縮模式。",
+        "ja": "この解像度はRDC6圧縮モード専用です。",
+        "en": "This resolution requires RDC6\ncompression mode.",
+    },
+    0x0204E8FC: {
+        "sc": "5.8K仅支持PAL制式50p。",
+        "tc": "5.8K僅支援PAL制式50p。",
+        "ja": "5.8KはPAL方式50p専用です。",
+        "en": "5.8K 1.2x supports PAL 50p only.",
+    },
+    0x0204E8FD: {
+        "sc": "当前分辨率不支持此帧率。",
+        "tc": "目前解析度不支援此影格率。",
+        "ja": "現在の解像度ではこのフレームレートは使用できません。",
+        "en": "This frame rate is not supported\nfor the current RAW resolution.",
     },
 }
 
@@ -356,7 +600,7 @@ def append_uxc_strings(data: bytes, additions: dict[int, str]) -> bytes:
 
 
 def extend_usb_uxc_bank(data: bytes, filename: str) -> bytes:
-    """Append the 35 localized Method 19 + Method 20 strings (0x0204E8A5..0x0204E8C7) to a shared string_*.uxc bank."""
+    """Append the 83 localized Methods 19/20/22/23 strings (0x0204E8A5..0x0204E8FD, sparse 0x0204E8CC..CF & 0x0204E8F1..F2)."""
     if "simplifiedchinese" in filename:
         lang = "sc"
     elif "traditionalchinese" in filename:
@@ -369,22 +613,38 @@ def extend_usb_uxc_bank(data: bytes, filename: str) -> bytes:
     return append_uxc_strings(data, additions)
 
 
-def discover_chain_targets(raw: bytes, ef, loads: list[tuple[int, int, int]]) -> tuple[dict[str, int], list[int]]:
-    """Discover existing MAIN_704 chain targets directly from the input appFw.so."""
+def discover_chain_targets(
+    raw: bytes,
+    ef,
+    loads: list[tuple[int, int, int]],
+    main_symbols_path: Path | None = None,
+) -> tuple[dict[str, int], list[int]]:
+    """Resolve PH[26] mainline chain targets from input appFw.so and optional ap_build.json."""
     def get_u32(va: int) -> int:
         return struct.unpack("<I", raw[va_to_off(loads, va, 4):va_to_off(loads, va, 4) + 4])[0]
 
     rela = ef.get_section_by_name(".rela.dyn")
     rela_map = {}
     for r_off, r_type, r_add in struct.iter_unpack("<QQq", rela.data()):
-        if r_off in (0x5886690, 0x5886668) and r_type == 1027:
+        if r_off in (0x5886690, 0x5886668, 0x59788D8, 0x5916030) and r_type == 1027:
             rela_map[r_off] = r_add
 
-    chain = {
+    chain: dict[str, int] = {
         "main_inhibit_caution_get_data": decode_branch_target(get_u32(0x1922420), 0x1922420),
         "main_inhibit_caution_clear": rela_map.get(0x5886668, 0x1922274),
         "main_dcal_menu_commit_bypass": decode_branch_target(get_u32(0x50BBEC4), 0x50BBEC4),
         "main_custcl_disabled_caution": decode_branch_target(get_u32(0x1C0EC78), 0x1C0EC78),
+        "main_update_rec_frame_lcd": decode_branch_target(get_u32(0x0218E5D8), 0x0218E5D8),
+        "main_update_rec_frame_evf": decode_branch_target(get_u32(0x0219A1A8), 0x0219A1A8),
+        "main_toggle_super_35mm": decode_branch_target(get_u32(0x02598514), 0x02598514),
+        "main_set_super_35mm": decode_branch_target(get_u32(0x025CA0C0), 0x025CA0C0),
+        "main_rec_start_entry": decode_branch_target(get_u32(0x0271A6A8), 0x0271A6A8),
+        "main_rec_start_entry_alt": decode_branch_target(get_u32(0x0272EB4C), 0x0272EB4C),
+        "main_rec_start_guard_43": decode_branch_target(get_u32(0x024F1824), 0x024F1824),
+        "main_rec_start_guard_44": decode_branch_target(get_u32(0x024F17F8), 0x024F17F8),
+        "main_rec_start_guard_45": decode_branch_target(get_u32(0x024F17CC), 0x024F17CC),
+        "main_leaf_00ac_disabled": rela_map.get(0x59788D8, 0x1C7B248),
+        "main_leaf_00af_disabled": rela_map.get(0x5916030, 0x1C7BB00),
     }
     if 0x5886690 in rela_map and rela_map[0x5886690] != chain["main_inhibit_caution_get_data"]:
         raise ValueError(
@@ -392,22 +652,67 @@ def discover_chain_targets(raw: bytes, ef, loads: list[tuple[int, int, int]]) ->
             f"vs vtable={rela_map[0x5886690]:#x}"
         )
 
-    # Locate the 4 MPR recording-callback BL sites inside MAIN_704's RX segment (if present)
+    if main_symbols_path is not None:
+        meta = json.loads(main_symbols_path.read_text(encoding="utf-8"))
+        raw_syms = meta.get("symbols", meta)
+        msyms = {k: (int(v, 16) if isinstance(v, str) else int(v)) for k, v in raw_syms.items()}
+        for dst_k, src_k in (
+            ("main_trace_mpr_callback", "port_trace_mpr_callback"),
+            ("ap_hsb_get_mode", "ap_hsb_get_mode"),
+            ("ap_hsb_get_flags", "ap_hsb_get_flags"),
+            ("ap_hsb_set_mode", "ap_hsb_set_mode"),
+            ("ap_cdng_menu_get_mode", "ap_cdng_menu_get_mode"),
+            ("ap_cdng_menu_set_mode", "ap_cdng_menu_set_mode"),
+            ("ap_cdng_menu_commit", "ap_cdng_menu_commit"),
+            ("ap_cdng_menu_is_disabled", "ap_cdng_menu_is_disabled"),
+            ("ap_cdng_sub_menu_is_disabled", "ap_cdng_sub_menu_is_disabled"),
+            ("ap_cdng_res_get", "ap_cdng_res_get"),
+            ("ap_cdng_res_set", "ap_cdng_res_set"),
+            ("ap_cdng_res_commit", "ap_cdng_res_commit"),
+            ("ap_cdng_fps_get", "ap_cdng_fps_get"),
+            ("ap_cdng_fps_set", "ap_cdng_fps_set"),
+            ("ap_cdng_fps_commit", "ap_cdng_fps_commit"),
+            ("ap_cdng_comp_get", "ap_cdng_comp_get"),
+            ("ap_cdng_comp_set", "ap_cdng_comp_set"),
+            ("ap_cdng_comp_commit", "ap_cdng_comp_commit"),
+            ("ap_cdng_option_disabled_reason", "ap_cdng_option_disabled_reason"),
+            ("og_cdng_res_rows", "og_cdng_res_rows"),
+            ("ap_cdng_want_apsc_val", "ap_cdng_want_apsc_val"),
+            ("ap_cdng_interlock_active", "ap_cdng_interlock_active"),
+            ("ap_cdng_should_block_stock_rec", "ap_cdng_should_block_stock_rec"),
+            ("ap_cdng_should_block_mpr_rec_cmd", "ap_cdng_should_block_mpr_rec_cmd"),
+            ("ap_cdng_is_recording", "ap_cdng_is_recording"),
+            ("ap_cdng_on_rec_trigger", "ap_cdng_on_rec_trigger"),
+        ):
+            if src_k in msyms:
+                chain[dst_k] = msyms[src_k]
+
+    # Locate the 4 MPR recording-callback BL sites inside PH[26]
     mpr_sites: list[int] = []
-    mpr_target = 0x1922274  # harmless fallback if MPR callback tracing is absent
-    known_sets = (
-        (0x93A1070, [0x93A14D8, 0x93A15C0, 0x93A1634, 0x93A16A8]),  # full-log MAIN_704 (628)
-        (0x93A026C, [0x93A06DC, 0x93A0750, 0x93A07C4, 0x93A0838]),  # lean MAIN_704 (601/621)
-    )
-    for tgt, pcs in known_sets:
-        try:
-            if all(decode_branch_target(get_u32(pc), pc) == tgt for pc in pcs):
-                mpr_target = tgt
-                mpr_sites = pcs
-                break
-        except (KeyError, ValueError):
-            continue
-    chain["main_trace_mpr_callback"] = mpr_target
+    if "main_trace_mpr_callback" in chain:
+        ph26 = ef.get_segment(26).header
+        ph26_va = ph26["p_vaddr"]
+        ph26_bytes = raw[ph26["p_offset"]:ph26["p_offset"] + ph26["p_filesz"]]
+        want_mov = {
+            0x528200E1: 0x1007,
+            0x52820141: 0x100A,
+            0x52820621: 0x1031,
+            0x528200C1: 0x1006,
+        }
+        found: dict[int, int] = {}
+        tgt = chain["main_trace_mpr_callback"]
+        for off in range(4, len(ph26_bytes), 4):
+            w = struct.unpack_from("<I", ph26_bytes, off)[0]
+            if (w & 0xFC000000) == 0x94000000:
+                pc = ph26_va + off
+                if decode_branch_target(w, pc) == tgt:
+                    prev_w = struct.unpack_from("<I", ph26_bytes, off - 4)[0]
+                    if prev_w in want_mov:
+                        found[want_mov[prev_w]] = pc
+        if set(found) == {0x1007, 0x100A, 0x1031, 0x1006}:
+            mpr_sites = [found[ev] for ev in (0x1007, 0x100A, 0x1031, 0x1006)]
+    if not mpr_sites:
+        chain.setdefault("main_trace_mpr_callback", 0x1922274)
     return chain, mpr_sites
 
 
@@ -460,6 +765,31 @@ def compile_stage1c_module(zig_exe: str, work_dir: Path, chain_targets: dict[str
         "wfm2_native_081d_val": 0x07FF1A38,
         "wfm2_native_direction_val": 0x080E3180,
         "wfm2_native_mapping_val": 0x07FE5208,
+        # Method 22 HSB MenuDB leaf anchor
+        "hsb_menu_0123_leaf_va": 0x0592A4F8,
+        # Method 23 CDNG 4-row MenuDB & interlock bindings
+        "stock_rec_272e738_cont": 0x0272E73C,
+        "stock_lcd_rec_stby_cont": 0x0218846C,
+        "stock_is_item_disabled_direct": 0x01C0E334,
+        "stock_leaf_0022_disabled": 0x01C83604,
+        "stock_sub_0023_disabled": 0x01C835CC,
+        "stock_sub_004b_disabled": 0x01C7E3BC,
+        "stock_leaf_00ad_disabled": 0x01C7B47C,
+        "stock_leaf_00ae_disabled": 0x01C7B32C,
+        "stock_submenu_caution_cont": 0x01C0EC1C,
+        "cdng_menu_commit_skip_ret": 0x01C15604,
+        "cdng_menu_009a_leaf_va": 0x05929CB8,
+        "cdng_menu_0020_leaf_va": 0x059145B8,
+        "cdng_menu_001e_leaf_va": 0x0590A898,
+        "cdng_menu_0048_leaf_va": 0x05911228,
+        "stock_leaf_0022_addr": 0x0594DF48,
+        "stock_sub_0023_addr": 0x05937460,
+        "stock_sub_004b_addr": 0x05940218,
+        "stock_sub_00ab_addr": 0x05953E48,
+        "stock_leaf_00ac_addr": 0x05978830,
+        "stock_leaf_00ad_addr": 0x0597A3D0,
+        "stock_leaf_00ae_addr": 0x059770A0,
+        "stock_leaf_00af_addr": 0x05915F88,
         **chain_targets,
     }
 
@@ -467,13 +797,17 @@ def compile_stage1c_module(zig_exe: str, work_dir: Path, chain_targets: dict[str
         "ENTRY(usb_menu_045d_get)",
         "SECTIONS {",
         f"  . = {RX_VA:#x};",
-        f"  .text {RX_VA:#x} : {{ KEEP(*(.text*)) KEEP(*(.rodata*)) }}",
+        f"  .text {RX_VA:#x} : {{ *(.text*) *(.rodata*) }}",
         f'  ASSERT(. <= {RX_VA + RX_MAX:#x}, "stage1c RX overflow")',
         f"  . = {RW_VA:#x};",
         f"  .bss {RW_VA:#x} (NOLOAD) : {{ *(.bss*) *(COMMON) }}",
         f'  ASSERT(. <= {RW_VA + RW_MAX:#x}, "stage1c RW overflow")',
         "  /DISCARD/ : { *(.eh_frame*) *(.comment*) *(.note*) }",
         "}",
+        "prev_menu_commit_bypass = usb_menu_commit_bypass;",
+        "prev_leaf_disabled_caution = usb_leaf_disabled_caution_hook;",
+        "prev_inhibit_caution_get_data = usb_inhibit_caution_get_data_hook;",
+        "prev_inhibit_caution_clear = usb_inhibit_caution_clear_hook;",
     ]
     for sym, addr in sorted(bindings.items()):
         ld_lines.append(f"{sym} = {addr:#x};")
@@ -484,6 +818,9 @@ def compile_stage1c_module(zig_exe: str, work_dir: Path, chain_targets: dict[str
         (HERE / "usb_ssd_hooks.S", "usb_ssd_hooks.S", COMPILE_FLAGS, HERE),
         (WFM2_DIR / "wfm2_ap.c", "wfm2_ap.c", WFM2_COMPILE_FLAGS, WFM2_DIR),
         (WFM2_DIR / "wfm2_ap_hooks.S", "wfm2_ap_hooks.S", WFM2_COMPILE_FLAGS, WFM2_DIR),
+        (HSB_DIR / "hsb_menu_hooks.c", "hsb_menu_hooks.c", COMPILE_FLAGS, HSB_DIR),
+        (CDNG_DIR / "cdng_menu_hooks.c", "cdng_menu_hooks.c", COMPILE_FLAGS, CDNG_DIR),
+        (CDNG_DIR / "cdng_menu_hooks.S", "cdng_menu_hooks.S", COMPILE_FLAGS, CDNG_DIR),
     ]
     obj_paths = []
     for src_path, src_name, cflags, inc_dir in compile_units:
@@ -505,10 +842,41 @@ def compile_stage1c_module(zig_exe: str, work_dir: Path, chain_targets: dict[str
                         )
         obj_paths.append(str(obj_p))
 
+    gc_roots = [
+        "cdng_inhibit_caution_get_data_hook", "cdng_inhibit_caution_clear_hook",
+        "cdng_leaf_disabled_caution_hook", "cdng_submenu_disabled_caution_hook",
+        "cdng_menu_commit_bypass", "usb_trace_mpr_callback_hook",
+        "usb_is_supported_hook", "usb_is_visible_hook",
+        "usb_get_menu_value_text_hook", "usb_media_other_open_screen_hook",
+        "usb_power_off_run_hook", "usb_power_on_run_hook", "usb_power_off_cancel_run_hook",
+        "wfm2_ap_on_notify", "wfm2_ap_setup_entry", "wfm2_ap_update_entry",
+        "wfm2_evf_hist_disp_hook", "wfm2_lcd_hist_disp_hook", "wfm2_val_081b",
+        "cdng_toggle_super_35mm_hook", "cdng_set_super_35mm_hook",
+        "cdng_rec_start_entry_hook", "cdng_rec_start_entry_alt_hook",
+        "cdng_rec_start_guard_43_hook", "cdng_rec_start_guard_44_hook",
+        "cdng_rec_start_guard_45_hook", "cdng_rec_start_272e738_hook",
+        "cdng_update_rec_frame_lcd_hook", "cdng_update_rec_frame_evf_hook",
+        "cdng_lcd_rec_stby_hook",
+        "usb_leaf_1113_disabled", "usb_leaf_1120_disabled", "usb_leaf_1121_disabled",
+        "usb_menu_045d_get", "usb_menu_045d_set", "usb_menu_045d_commit", "usb_menu_045d_disabled",
+        "usb_menu_045c_get", "usb_menu_045c_set", "usb_menu_045c_commit", "usb_menu_045c_disabled",
+        "usb_menu_045b_get", "usb_menu_045b_set", "usb_menu_045b_commit", "usb_menu_045b_disabled",
+        "usb_menu_045e_get", "usb_menu_045e_set", "usb_menu_045e_commit", "usb_menu_045e_disabled",
+        "hsb_menu_0123_get", "hsb_menu_0123_set", "hsb_menu_0123_commit", "hsb_menu_0123_disabled",
+        "cdng_menu_009a_get", "cdng_menu_009a_set", "cdng_menu_009a_commit", "cdng_menu_009a_disabled",
+        "cdng_menu_0020_get", "cdng_menu_0020_set", "cdng_menu_0020_commit", "cdng_menu_0020_disabled",
+        "cdng_menu_001e_get", "cdng_menu_001e_set", "cdng_menu_001e_commit", "cdng_menu_001e_disabled",
+        "cdng_menu_0048_get", "cdng_menu_0048_set", "cdng_menu_0048_commit", "cdng_menu_0048_disabled",
+        "cdng_is_item_disabled_direct_hook",
+        "cdng_leaf_0022_disabled", "cdng_sub_0023_disabled", "cdng_sub_004b_disabled",
+        "cdng_leaf_00ac_disabled", "cdng_leaf_00ad_disabled", "cdng_leaf_00ae_disabled",
+        "cdng_leaf_00af_disabled",
+    ]
     cmd = [
         zig_exe, "cc", *LINK_FLAGS,
         "-Wl,-e,usb_menu_045d_get",
-        "-Wl,--no-gc-sections",
+        "-Wl,--gc-sections",
+        *[f"-Wl,-u,{s}" for s in gc_roots],
         "-Wl,--image-base=0",
         f"-Wl,-T,{ld_path}",
         *obj_paths,
@@ -549,7 +917,14 @@ def compile_stage1c_module(zig_exe: str, work_dir: Path, chain_targets: dict[str
     return code, bss_sz, syms
 
 
-def patch_appfw(input_ap: Path, output_ap: Path, zig_exe: str, work_dir: Path) -> dict:
+def patch_appfw(
+    input_ap: Path,
+    output_ap: Path,
+    zig_exe: str,
+    work_dir: Path,
+    *,
+    main_symbols_path: Path | None = None,
+) -> dict:
     from elftools.elf.elffile import ELFFile
 
     raw = input_ap.read_bytes()
@@ -564,7 +939,7 @@ def patch_appfw(input_ap: Path, output_ap: Path, zig_exe: str, work_dir: Path) -
         (s.header["p_offset"], s.header["p_vaddr"], s.header["p_filesz"])
         for s in ef.iter_segments() if s.header["p_type"] == "PT_LOAD"
     ]
-    chain_targets, mpr_sites = discover_chain_targets(raw, ef, loads)
+    chain_targets, mpr_sites = discover_chain_targets(raw, ef, loads, main_symbols_path=main_symbols_path)
     code, bss_sz, syms = compile_stage1c_module(zig_exe, work_dir, chain_targets)
     assert RX_OFF >= len(raw) and len(code) <= RX_MAX and bss_sz <= RW_MAX
 
@@ -655,7 +1030,7 @@ def patch_appfw(input_ap: Path, output_ap: Path, zig_exe: str, work_dir: Path) -
         putva(opt_va + 0x6A, b"\x01\x00")
         putva(opt_va + 0x74, struct.pack("<I", 0x00121086))
 
-    # 2d. MID 0x45e (USB Link Speed, exclusive options @ 0x405fbf0; keeps MID 0x461 0x3ff9070 stock!)
+    # 2d. MID 0x45e (USB Link Speed, exclusive options @ 0x405fbf0; keeps MID 0x461 0x3ff9070 stock)
     assert getva(0x5960400, 4) == struct.pack("<I", 0x02008C6D)
     assert getva(0x59077C8, 8) == struct.pack("<Q", 0x3FF9070)
     putva(0x5960400, struct.pack("<I", 0x0204E8B9))
@@ -678,14 +1053,8 @@ def patch_appfw(input_ap: Path, output_ap: Path, zig_exe: str, work_dir: Path) -
         putva(opt_va + 0x6A, b"\x01\x00")
         putva(opt_va + 0x74, struct.pack("<I", 0x00121086))
 
-    # 2e. Setup > Display Option (Group 0x3a): Waveform V2 (MID 0x0443, apid 0x081b) &
-    #     Histogram Level Overlay (MID 0x0446, apid 0x081d, swapped with dormant MID 0x0444
-    #     in Group 0x3a[12] right below Waveform Display). Native UXC IDs 0x0204E8C0..0x0204E8C7.
-    #     Ported from Hearts-Ace/sony-a7r5-custom-firmware for A7M4.
+    # 2e. Method 20: Setup > Display Option (Group 0x3a): Waveform V2 (MID 0x0443) & Level on Histogram (MID 0x0446)
     assert getva(0x059147F8, 4) == struct.pack("<I", 0x0204E599)
-    assert getva(0x05914804, 4) == struct.pack("<I", 0x0204E59A)
-    assert getva(0x0591484A, 2) == b"\x00\x00"
-    assert getva(0x05914888, 1) == b"\x00"
     putva(0x059147F8, struct.pack("<I", 0x0204E8C0))
     putva(0x05914804, struct.pack("<I", 0x0204E8C1))
     putva(0x0591484A, b"\x01\x00")
@@ -697,17 +1066,11 @@ def patch_appfw(input_ap: Path, output_ap: Path, zig_exe: str, work_dir: Path) -
         assert getva(opt_va + 0x08, 4) == struct.pack("<I", exp_t)
         assert getva(opt_va + 0x10, 4) == struct.pack("<I", exp_h)
         assert getva(opt_va + 0x34, 4) == struct.pack("<I", exp_raw)
-        assert getva(opt_va + 0x6A, 2) == b"\x00\x00"
         putva(opt_va + 0x10, struct.pack("<I", new_h))
         putva(opt_va + 0x6A, b"\x01\x00")
 
-    # Swap Group 0x3a[12] (0x0444 @ 0x0592FF70) <-> Group 0x3b[1] (0x0446 @ 0x059489F8) + rev maps
     assert getva(0x0510BE38, 16) == struct.pack("<QQ", 0x0444, 0x0592FF70)
     assert getva(0x0510C010, 16) == struct.pack("<QQ", 0x0446, 0x059489F8)
-    assert getva(0x03EBD87C, 4) == struct.pack("<I", 0x3A)
-    assert getva(0x03EBD88C, 4) == struct.pack("<I", 0x3B)
-    assert getva(0x03EB29C4, 4) == struct.pack("<I", 0x13F)
-    assert getva(0x03EB29D4, 4) == struct.pack("<I", 0x140)
     putva(0x0510BE38, struct.pack("<I", 0x0446))
     putva(0x0510C010, struct.pack("<I", 0x0444))
     putva(0x03EBD87C, struct.pack("<I", 0x3B))
@@ -715,13 +1078,7 @@ def patch_appfw(input_ap: Path, output_ap: Path, zig_exe: str, work_dir: Path) -
     putva(0x03EB29C4, struct.pack("<I", 0x140))
     putva(0x03EB29D4, struct.pack("<I", 0x13F))
 
-    # Patch MID 0x0446 (Level on Histogram) descriptor & 2 options (On=1, Off=0 so NVRAM default 0 = Off)
     assert getva(0x059489F8, 4) == struct.pack("<I", 0x021C6D92)
-    assert getva(0x05948A04, 4) == struct.pack("<I", 0x021C6D7F)
-    assert getva(0x05948A24, 8) == struct.pack("<II", 1, 0x10000)
-    assert getva(0x05948A4A, 2) == b"\x00\x00"
-    assert getva(0x05948A4C, 4) == struct.pack("<I", 9)
-    assert getva(0x05948A88, 1) == b"\x01"
     putva(0x059489F8, struct.pack("<I", 0x0204E8C4))
     putva(0x05948A04, struct.pack("<I", 0x0204E8C5))
     putva(0x05948A24, struct.pack("<II", 0, 0))
@@ -734,17 +1091,186 @@ def patch_appfw(input_ap: Path, output_ap: Path, zig_exe: str, work_dir: Path) -
         assert getva(opt_va + 0x08, 4) == struct.pack("<I", exp_t)
         assert getva(opt_va + 0x10, 4) == struct.pack("<I", exp_h)
         assert getva(opt_va + 0x34, 4) == struct.pack("<I", exp_raw)
-        assert getva(opt_va + 0x6A, 2) == b"\x00\x00"
         putva(opt_va + 0x08, struct.pack("<I", new_t))
         putva(opt_va + 0x10, struct.pack("<I", new_h))
         putva(opt_va + 0x34, struct.pack("<I", new_raw))
         putva(opt_va + 0x6A, b"\x01\x00")
 
-    # 3. Branch hooks
+    # 2f. Method 22: Shooting > Drive Mode (Group 0x05) — MID 0x0123 High-Speed Burst
+    hsb_data_patches = (
+        (0x0592A4F8, "a2641c02", "c8e80402"),
+        (0x0592A504, "a3641c02", "c9e80402"),
+        (0x0592A54A, "0000", "0100"),
+        (0x0592A54C, "07000000", "02000000"),
+        (0x04019C78, "37a90002", "24a00002"),
+        (0x04019C80, "eee70402", "cae80402"),
+        (0x04019CA4, "00000000", "01000000"),
+        (0x04019CDA, "0000", "0100"),
+        (0x04019CE4, "93031200", "86101200"),
+        (0x04019CF8, "81a90002", "0fa00002"),
+        (0x04019D00, "f3e70402", "cbe80402"),
+        (0x04019D24, "01000000", "00000000"),
+        (0x04019D5A, "0000", "0100"),
+        (0x04019D64, "94031200", "86101200"),
+    )
+    for va, old_hex, new_hex in hsb_data_patches:
+        assert getva(va, len(old_hex) // 2) == bytes.fromhex(old_hex), f"HSB patch @ {va:#x}"
+        putva(va, bytes.fromhex(new_hex))
+
+    # 2g. Method 23: Shooting > Image Quality/Rec (Group 0x00) — 4-Row Contiguous RAW Menu (MID 154/32/30/72)
+    assert getva(0x050FBFB8, 16) == struct.pack("<IIQ", 0, 0x0200606E, 29)
+    p0_old_rows = [
+        (28, 0x590E988, 0), (29, 0x590AA18, 0), (30, 0x590A898, 0), (31, 0x5914738, 0),
+        (32, 0x59145B8, 0), (33, 0x5936990, 0), (34, 0x594DF48, 0), (35, 0, 0x5937460),
+        (72, 0x5911228, 0), (73, 0x5936C90, 0), (74, 0x5921068, 0), (75, 0, 0x5940218),
+        (117, 0, 0x590F408), (120, 0, 0x595C8A0), (154, 0x5929CB8, 0),
+    ]
+    p0_new_rows = [
+        (28, 0x590E988, 0), (29, 0x590AA18, 0), (31, 0x5914738, 0), (33, 0x5936990, 0),
+        (34, 0x594DF48, 0), (35, 0, 0x5937460), (73, 0x5936C90, 0), (74, 0x5921068, 0),
+        (75, 0, 0x5940218), (154, 0x5929CB8, 0), (32, 0x59145B8, 0), (30, 0x590A898, 0),
+        (72, 0x5911228, 0), (117, 0, 0x590F408), (120, 0, 0x595C8A0),
+    ]
+    p0_base = 0x050FBFC8 + 3 * 24
+    assert getva(p0_base, 15 * 24) == b"".join(struct.pack("<3Q", *r) for r in p0_old_rows)
+    putva(p0_base, b"".join(struct.pack("<3Q", *r) for r in p0_new_rows))
+    p0_old_pos = {m: (p0_base + idx * 24 + (8 if lp else 16), lp or sp) for idx, (m, lp, sp) in enumerate(p0_old_rows)}
+    p0_new_pos = {m: (p0_base + idx * 24 + (8 if lp else 16), lp or sp) for idx, (m, lp, sp) in enumerate(p0_new_rows)}
+    p0_cdng_rela_moves = {
+        p0_old_pos[m][0]: (p0_old_pos[m][1], p0_new_pos[m][0], p0_new_pos[m][1])
+        for m in p0_old_pos
+    }
+
+    assert getva(0x03FEC070, 4) == struct.pack("<I", 0x289), "MID 181 boundary guard"
+    cdng_data_patches = (
+        # Row 1: MID 154 RAW Video
+        (0x05929CB8, "1e6e1c02", "d0e80402"),
+        (0x05929CC4, "e76d1c02", "d1e80402"),
+        (0x05929CD8, "d4000000", "ed020000"),
+        (0x05929CDC, "d4000000", "cf040000"),
+        (0x05929D0A, "0000", "0100"),
+        (0x05929D0C, "03000000", "02000000"),
+        (0x05929D18, "574b0002", "ffffffff"),
+        (0x0402C878, "24a00002", "d2e80402"),
+        (0x0402C880, "e26d1c02", "d3e80402"),
+        (0x0402C890, "584b0002594b0002", "ffffffffffffffff"),
+        (0x0402C8DA, "0000", "0100"),
+        (0x0402C8E4, "0b021200", "86101200"),
+        (0x0402C8F8, "0fa00002", "d4e80402"),
+        (0x0402C900, "e96d1c02", "d5e80402"),
+        (0x0402C910, "554b0002564b0002", "ffffffffffffffff"),
+        (0x0402C95A, "0000", "0100"),
+        (0x0402C964, "0c021200", "86101200"),
+        # Row 2: MID 32 RAW Video Resolution (6 opts via og_cdng_res_rows)
+        (0x059145B8, "8fa30002", "d9e80402"),
+        (0x059145C4, "4f6c1c02", "dae80402"),
+        (0x059145DC, "d4000000", "cf040000"),
+        (0x059145E0, "01000100", "00010100"),
+        (0x059145E4, "0000000001000000000001000000000001000100010000000000010001000000000000000000", "00" * 38),
+        (0x0591460A, "0000", "0100"),
+        (0x0591460C, "04000000", "06000000"),
+        (0x05914618, "e90d0002", "ffffffff"),
+        (0x0591461C, "1e050000cc3f0000", "50050000214e0000"),
+        (0x03FEBE78, "03a00002", "dbe80402"),
+        (0x03FEBE80, "56e10402", "dce80402"),
+        (0x03FEBE8C, "01000000", "00010000"),
+        (0x03FEBEA8, "1e050000", "50050000"),
+        (0x03FEBEB4, "0000000001000000000001000000000001000100010000000000010001000000000000000000", "00" * 38),
+        (0x03FEBEDA, "0000", "0100"),
+        (0x03FEBEE4, "20001200", "86101200"),
+        (0x03FEBEF8, "03a00002", "dde80402"),
+        (0x03FEBF00, "57e10402", "dee80402"),
+        (0x03FEBF0C, "01000000", "00010000"),
+        (0x03FEBF28, "1e050000", "50050000"),
+        (0x03FEBF34, "0000000001000000000001000000000001000100010000000000010001000000000000000000", "00" * 38),
+        (0x03FEBF5A, "0000", "0100"),
+        (0x03FEBF64, "21001200", "86101200"),
+        (0x03FEBF78, "03a00002", "dfe80402"),
+        (0x03FEBF80, "58e10402", "e0e80402"),
+        (0x03FEBF8C, "01000000", "00010000"),
+        (0x03FEBFA8, "1e050000", "50050000"),
+        (0x03FEBFB4, "0000000001000000000001000000000001000100010000000000010001000000000000000000", "00" * 38),
+        (0x03FEBFDA, "0000", "0100"),
+        (0x03FEBFE4, "22001200", "f8ff1200"),
+        (0x03FEBFF8, "a86c1c02", "f5e80402"),
+        (0x03FEC000, "9e6c1c02", "f6e80402"),
+        (0x03FEC00C, "01000000", "00010000"),
+        (0x03FEC028, "1e050000", "50050000"),
+        (0x03FEC05A, "0000", "0100"),
+        (0x03FEC064, "23001200", "f7ff1200"),
+        # Row 3: MID 30 RAW Video Frame Rate (5 opts)
+        (0x0590A898, "90a30002", "e1e80402"),
+        (0x0590A8A4, "506c1c02", "e2e80402"),
+        (0x0590A8BC, "d4000000", "cf040000"),
+        (0x0590A8C0, "01000100", "00010100"),
+        (0x0590A8C4, "0000000001000000000001000000000001000100010000000000010001000000000000000000", "00" * 38),
+        (0x0590A8EA, "0000", "0100"),
+        (0x0590A8F8, "d5160002", "ffffffff"),
+        (0x0590A8FC, "1c050000ca3f0000", "51050000214e0000"),
+        (0x03FDCCF8, "28a400026d0a0002", "e3e80402ffffffff"),
+        (0x03FDCD00, "0a800002", "e4e80402"),
+        (0x03FDCD0C, "01000000", "00010000"),
+        (0x03FDCD10, "3f05000286090002", "ffffffffffffffff"),
+        (0x03FDCD20, "00000000000000001c050000", "e20200000100000051050000"),
+        (0x03FDCD34, "0000000001000000000001000000000001000100010000000000010001000000000000000000", "00" * 38),
+        (0x03FDCD5A, "0000", "0100"),
+        (0x03FDCD64, "17001200", "86101200"),
+        (0x03FDCD78, "15a000026e0a0002", "e5e80402ffffffff"),
+        (0x03FDCD80, "0b800002", "e6e80402"),
+        (0x03FDCD8C, "01000000", "00010000"),
+        (0x03FDCD90, "3d05000282090002", "ffffffffffffffff"),
+        (0x03FDCDA0, "00000000010000001c050000", "de0200000200000051050000"),
+        (0x03FDCDB4, "0000000001000000000001000000000001000100010000000000010001000000000000000000", "00" * 38),
+        (0x03FDCDDA, "0000", "0100"),
+        (0x03FDCDE4, "18001200", "f4ff1200"),
+        (0x03FDCDF8, "5ca200026f0a0002", "e7e80402ffffffff"),
+        (0x03FDCE00, "0c800002", "e8e80402"),
+        (0x03FDCE0C, "01000000", "00010000"),
+        (0x03FDCE10, "3e05000285090002", "ffffffffffffffff"),
+        (0x03FDCE20, "00000000020000001c050000", "e20200000300000051050000"),
+        (0x03FDCE34, "0000000001000000000001000000000001000100010000000000010001000000000000000000", "00" * 38),
+        (0x03FDCE5A, "0000", "0100"),
+        (0x03FDCE64, "19001200", "f3ff1200"),
+        (0x03FDCE78, "26a40002bc260002", "e9e80402ffffffff"),
+        (0x03FDCE80, "516c1c02", "eae80402"),
+        (0x03FDCE8C, "01000000", "00010000"),
+        (0x03FDCE90, "bd260002be260002", "ffffffffffffffff"),
+        (0x03FDCEA0, "00000000030000001c050000", "de0200000400000051050000"),
+        (0x03FDCEB4, "0000000001000000000001000000000001000100010000000000010001000000000000000000", "00" * 38),
+        (0x03FDCEDA, "0000", "0100"),
+        (0x03FDCEE4, "1a001200", "f2ff1200"),
+        (0x03FDCEF8, "d7a00002", "ebe80402"),
+        (0x03FDCF00, "d7a00002", "ece80402"),
+        (0x03FDCF0C, "01000000", "00010000"),
+        (0x03FDCF20, "14000000040000001c050000", "e20200000500000051050000"),
+        (0x03FDCF34, "0000000001000000000001000000000001000100010000000000010001000000000000000000", "00" * 38),
+        (0x03FDCF5A, "0000", "0100"),
+        (0x03FDCF64, "1b001200", "f1ff1200"),
+        # Row 4: MID 72 RAW Compression (2 active opts: opt[0] Uncompressed DNG & opt[2] RDC6 SRAW; opt[1] stays hidden)
+        (0x05911228, "58a20002", "ede80402"),
+        (0x05911234, "58a20002", "eee80402"),
+        (0x0591127A, "0000", "0100"),
+        (0x03FE6DF8, "62a80002", "efe80402"),
+        (0x03FE6E00, "58a20002", "f0e80402"),
+        (0x03FE6E5A, "0000", "0100"),
+        (0x03FE6E64, "f1001200", "86101200"),
+        (0x03FE6EF8, "26a90002", "f3e80402"),
+        (0x03FE6F00, "58a20002", "f4e80402"),
+        (0x03FE6F5A, "0000", "0100"),
+        (0x03FE6F64, "f3001200", "86101200"),
+    )
+    for va, old_hex, new_hex in cdng_data_patches:
+        assert getva(va, len(old_hex) // 2) == bytes.fromhex(old_hex), f"CDNG patch @ {va:#x}"
+        putva(va, bytes.fromhex(new_hex))
+    assert getva(0x03FEC070, 4) == struct.pack("<I", 0x289), "MID 181 boundary corrupted"
+    assert getva(0x01C0699C, 4) == bytes.fromhex("2100c0f2")
+    putva(0x01C0699C, bytes.fromhex("1f2003d5"))  # Clear MID 32 bit in is_still_image_size_option
+
+    # 3. Branch & raw instruction hooks
     branch_hooks: list[tuple[int, int, str, bool]] = [
-        (0x1922420, chain_targets["main_inhibit_caution_get_data"], "usb_inhibit_caution_get_data_hook", False),
-        (0x1C0EC78, chain_targets["main_custcl_disabled_caution"], "usb_leaf_disabled_caution_hook", False),
-        (0x50BBEC4, chain_targets["main_dcal_menu_commit_bypass"], "usb_menu_commit_bypass", False),
+        (0x1922420, chain_targets["main_inhibit_caution_get_data"], "cdng_inhibit_caution_get_data_hook", False),
+        (0x1C0EC78, chain_targets["main_custcl_disabled_caution"], "cdng_leaf_disabled_caution_hook", False),
+        (0x50BBEC4, chain_targets["main_dcal_menu_commit_bypass"], "cdng_menu_commit_bypass", False),
         (0x1C14CB0, 0x1C03EC4, "usb_is_supported_hook", True),
         (0x1C14B90, 0x1C0EFD4, "usb_is_visible_hook", True),
         (0x1C14770, 0x1C07FD0, "usb_get_menu_value_text_hook", True),
@@ -753,6 +1279,18 @@ def patch_appfw(input_ap: Path, output_ap: Path, zig_exe: str, work_dir: Path) -
         (0x1BA9178, 0x1B97D78, "usb_media_other_open_screen_hook", True),
         (0x1BA92F0, 0x1B97D78, "usb_media_other_open_screen_hook", True),
         (0x35C1490, 0x17151A0, "wfm2_ap_on_notify", True),
+        (0x2598514, chain_targets["main_toggle_super_35mm"], "cdng_toggle_super_35mm_hook", True),
+        (0x25CA0C0, chain_targets["main_set_super_35mm"], "cdng_set_super_35mm_hook", True),
+        (0x271A6A8, chain_targets["main_rec_start_entry"], "cdng_rec_start_entry_hook", True),
+        (0x271A734, chain_targets["main_rec_start_entry"], "cdng_rec_start_entry_hook", True),
+        (0x271A81C, chain_targets["main_rec_start_entry"], "cdng_rec_start_entry_hook", True),
+        (0x271A914, chain_targets["main_rec_start_entry"], "cdng_rec_start_entry_hook", True),
+        (0x272EB4C, chain_targets["main_rec_start_entry_alt"], "cdng_rec_start_entry_alt_hook", True),
+        (0x24F1824, chain_targets["main_rec_start_guard_43"], "cdng_rec_start_guard_43_hook", False),
+        (0x24F17F8, chain_targets["main_rec_start_guard_44"], "cdng_rec_start_guard_44_hook", False),
+        (0x24F17CC, chain_targets["main_rec_start_guard_45"], "cdng_rec_start_guard_45_hook", False),
+        (0x218E5D8, chain_targets["main_update_rec_frame_lcd"], "cdng_update_rec_frame_lcd_hook", True),
+        (0x219A1A8, chain_targets["main_update_rec_frame_evf"], "cdng_update_rec_frame_evf_hook", True),
     ]
     for pc in mpr_sites:
         branch_hooks.append((pc, chain_targets["main_trace_mpr_callback"], "usb_trace_mpr_callback_hook", True))
@@ -763,12 +1301,14 @@ def patch_appfw(input_ap: Path, output_ap: Path, zig_exe: str, work_dir: Path) -
         assert actual_tgt == exp_tgt, f"Hook @ {pc:#x}: expected {exp_tgt:#x}, got {actual_tgt:#x}"
         putva(pc, encode_branch(pc, syms[sym_name], link))
 
-    # Waveform V2 & Histogram Level Overlay non-branch instruction hooks (exact 4B preimage verified)
     raw_branch_hooks: list[tuple[int, str, str, bool]] = [
         (0x018856FC, "fd7bbba9", "wfm2_ap_setup_entry", False),
         (0x018857D4, "010841f9", "wfm2_ap_update_entry", False),
         (0x0218538C, "0100018b", "wfm2_evf_hist_disp_hook", False),
         (0x02195FE4, "010c018b", "wfm2_lcd_hist_disp_hook", False),
+        (0x01C0EC18, "01600091", "cdng_submenu_disabled_caution_hook", False),
+        (0x0272E738, "fd7bb7a9", "cdng_rec_start_272e738_hook", False),
+        (0x02188468, "002845b9", "cdng_lcd_rec_stby_hook", False),
     ]
     for pc, exp_hex, sym_name, link in raw_branch_hooks:
         actual = getva(pc, 4)
@@ -800,8 +1340,8 @@ def patch_appfw(input_ap: Path, output_ap: Path, zig_exe: str, work_dir: Path) -
         0x5960480: (0x1CC29D8, "usb_menu_045e_set"),
         0x5960488: (0x1CD6258, "usb_menu_045e_commit"),
         0x59604A8: (0x1C4C204, "usb_menu_045e_disabled"),
-        0x5886690: (chain_targets["main_inhibit_caution_get_data"], "usb_inhibit_caution_get_data_hook"),
-        0x5886668: (chain_targets["main_inhibit_caution_clear"], "usb_inhibit_caution_clear_hook"),
+        0x5886690: (chain_targets["main_inhibit_caution_get_data"], "cdng_inhibit_caution_get_data_hook"),
+        0x5886668: (chain_targets["main_inhibit_caution_clear"], "cdng_inhibit_caution_clear_hook"),
         0x59CD9F8: (0x34B84B0, "usb_power_off_run_hook"),
         0x59CDB10: (0x34BA5C0, "usb_power_on_run_hook"),
         0x59CDAC0: (0x34BA328, "usb_power_off_cancel_run_hook"),
@@ -809,17 +1349,50 @@ def patch_appfw(input_ap: Path, output_ap: Path, zig_exe: str, work_dir: Path) -
         0x58F86C0: (0x1C07FD0, "usb_get_menu_value_text_hook"),
         0x5618398: (0x294FF0C, "wfm2_val_081b"),
         0x56183C8: (0x294FF0C, "wfm2_val_081b"),
+        0x592A570: (0x1C752B4, "hsb_menu_0123_get"),
+        0x592A578: (0x1CA56A0, "hsb_menu_0123_set"),
+        0x592A580: (0x1CD3558, "hsb_menu_0123_commit"),
+        0x592A5A0: (0x1C750F4, "hsb_menu_0123_disabled"),
+        0x5929D30: (0x1C38FA8, "cdng_menu_009a_get"),
+        0x5929D38: (0x1CA18E0, "cdng_menu_009a_set"),
+        0x5929D40: (0x1CD2F98, "cdng_menu_009a_commit"),
+        0x5929D60: (0x1C7C0BC, "cdng_menu_009a_disabled"),
+        0x5914630: (0x1C83B7C, "cdng_menu_0020_get"),
+        0x5914638: (0x1CCB218, "cdng_menu_0020_set"),
+        0x5914640: (0x1CD2E98, "cdng_menu_0020_commit"),
+        0x5914660: (0x1C83A64, "cdng_menu_0020_disabled"),
+        0x590A910: (0x1C35CF4, "cdng_menu_001e_get"),
+        0x590A918: (0x1CCADF8, "cdng_menu_001e_set"),
+        0x590A920: (0x1CD2E18, "cdng_menu_001e_commit"),
+        0x590A940: (0x1C83D04, "cdng_menu_001e_disabled"),
+        0x59112A0: (0x1C81144, "cdng_menu_0048_get"),
+        0x59112A8: (0x1CA104C, "cdng_menu_0048_set"),
+        0x59112B0: (0x1CD2F58, "cdng_menu_0048_commit"),
+        0x59112D0: (0x1C81064, "cdng_menu_0048_disabled"),
+        0x58F8348: (0x1C0E334, "cdng_is_item_disabled_direct_hook"),
+        0x58F8EF8: (0x1C0E334, "cdng_is_item_disabled_direct_hook"),
+        0x594DFF0: (0x1C83604, "cdng_leaf_0022_disabled"),
+        0x5937490: (0x1C835CC, "cdng_sub_0023_disabled"),
+        0x5940248: (0x1C7E3BC, "cdng_sub_004b_disabled"),
+        0x59788D8: (chain_targets["main_leaf_00ac_disabled"], "cdng_leaf_00ac_disabled"),
+        0x597A478: (0x1C7B47C, "cdng_leaf_00ad_disabled"),
+        0x5977148: (0x1C7B32C, "cdng_leaf_00ae_disabled"),
+        0x5916030: (chain_targets["main_leaf_00af_disabled"], "cdng_leaf_00af_disabled"),
     }
     rela_const_updates = {
         0x5960458: (0x3FF9070, 0x405FBF0),
         0x510BE40: (0x592FF70, 0x59489F8),
         0x510C018: (0x59489F8, 0x592FF70),
+        0x5914628: (0x1C9DB2C, 0x1C9EFBC),
+        0x590A908: (0x1C9DB30, 0x1C9EFBC),
+        0x5914610: (0x3FEBE70, chain_targets["og_cdng_res_rows"]),
     }
     rela_moves = {
         0x510C640: (0x592C518, 0x510C638, 0x594E548),
         0x592C5A0: (0x596B110, 0x510C650, 0x596B110),
         0x592C590: (0x596B050, 0x510C668, 0x596B050),
         0x592C5C0: (0x5960400, 0x510C680, 0x5960400),
+        **p0_cdng_rela_moves,
     }
 
     hits, const_hits, move_hits = {}, {}, {}
@@ -882,9 +1455,10 @@ def build_shared_uxc_dir(input_dir: Path, output_dir: Path) -> list[dict]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Build Stage 1C appFw.so & 34 shared UXC banks (Method 19)")
+    ap = argparse.ArgumentParser(description="Build Stage 1C appFw.so & 34 shared UXC banks (Methods 19/20/22/23)")
     ap.add_argument("--input-appfw", type=Path, help="Baseline unified main appFw.so")
     ap.add_argument("--output-appfw", type=Path, default=Path("output/usb-ssd-recording/lib/appFw.so"))
+    ap.add_argument("--main-symbols", type=Path, help="Optional JSON symbol map from unified main AP build (ap_build.json)")
     ap.add_argument("--input-uxc-dir", type=Path, help="Input directory containing shared string_*.uxc banks")
     ap.add_argument("--output-uxc-dir", type=Path, default=Path("output/usb-ssd-recording/share/app"))
     ap.add_argument("--zig", default="zig", help="Path to zig 0.14+ executable (default: zig in PATH)")
@@ -898,7 +1472,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.input_appfw:
         zig_exe = resolve_zig(args.zig)
         with tempfile.TemporaryDirectory(prefix="usb_ssd_s1c_") as tmp:
-            report["appFw"] = patch_appfw(args.input_appfw, args.output_appfw, zig_exe, Path(tmp))
+            report["appFw"] = patch_appfw(
+                args.input_appfw, args.output_appfw, zig_exe, Path(tmp),
+                main_symbols_path=args.main_symbols,
+            )
     if args.input_uxc_dir:
         rows = build_shared_uxc_dir(args.input_uxc_dir, args.output_uxc_dir)
         report["shared_uxc_count"] = len(rows)

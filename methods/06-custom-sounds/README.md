@@ -111,6 +111,11 @@ python -m a7m4.custom_sound verify-resources --fs-root local/final-package-fs
 
 详见 [异步连拍快门声源码与布局](../../native/custom-sounds/burst/async/README.md)（旧版 2026-11-21 同步 `--burst` 配方仍保留于 [burst/README.md](../../native/custom-sounds/burst/README.md)）。
 
+## 根目录快捷扫描与硬件曝光节拍同步
+
+- **双路径扫描**：除 `PRIVATE/M4ROOT/GENERAL/SOUNDS/`（及 CFexpress `M4ROOT/GENERAL/SOUNDS/`）外，同步支持存储卡根目录 **`SOUND/`** 自动扫描与大小写不敏感去重（`SOUND/` 优先，`ap_media_dual_paths.c`），SD 与 CFexpress Type A 均免去深层路径；冷启动初始化延迟至系统就绪后执行以保证全新安装与冷启稳定。
+- **硬件曝光节拍连拍同步**：电子快门连拍进入稳态后，`cp_shutter_burst_handoff.c` 在 5 ms Sysnd 节拍上直接跟随 CP 物理曝光起始时间戳 `W(0x0143ac88)` 触发租约内重播并抑制迟到重复包，配合[方法 22（20/30 fps 高速连拍）](../22-high-speed-burst-20-30fps/README.md)保持均匀无抖动的快门声节奏。
+
 ## 源码与完整固件集成
 
 [实现方法](IMPLEMENTATION.md)列出快门策略、目录拼接、菜单资源 ID、持久化、AP/CP 资源交接与音量的具体修改位置。[原生构建说明](../../native/custom-sounds/README.md)包含六模块编译、保持地址的后链接修改及当前策略源码的生成方式。

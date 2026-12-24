@@ -72,7 +72,7 @@ On earlier builds, selecting a Custom Creative Look while a Picture Profile was 
 
 - **Fixes & upgrades (`6.19–6.10`)**:
   - **Menu placement & automatic gray-out (`6.04 / 6.07`)**: Moves `Custom Creative Look (MID 1589 / 0x635)` directly after stock `Creative Look (0x1F2)` in `Exposure/Color → Color/Tone`. Whenever Picture Profile or [Native Log Shooting (Method 16)](../16-native-3d-lut/README.en.md) is ON, Custom Creative Look is automatically grayed out and its `n6` domain is cleared (`ap_lut_sync_custcl_domain` / `port_lut_n6_effective_pp`), eliminating `MR1 → M (PP ON)` oversaturation.
-  - **Stock inhibit-reason popup (`6.08 / 6.09`)**: Sets `MID 1589` leaf `+0x68 = 0x3E89` and hooks `0x01C0EC78` (`port_custcl_disabled_caution`) to route clicks on grayed-out Custom Creative Look through stock Creative Look `vt[0](0x0690)`, displaying Sony's exact inhibit-reason dialog (verified on-camera on `6.09`).
+  - **Stock inhibit-reason popup (`6.08 / 6.09`)**: Sets `MID 1589` leaf `+0x68 = 0x3E89` and hooks `0x01C0EC78` (`port_custcl_disabled_caution`) to route clicks on grayed-out Custom Creative Look through stock Creative Look `vt[0]` (arg `0x0690`), displaying Sony's exact inhibit-reason dialog (verified on-camera on `6.09`).
   - **Fallback hang guard retained (`6.19 / 6.20`)**: Retains `0x09006460` / `0x0903E118` / `0x0904ED00` and localized UXC notice `0x0204E89A` (*"Picture Profile On: Look inactive"*) while preserving all stock Creative Look hints when Picture Profile is Off.
 
 ## Variable Gamma Endpoints (AP + CP)
@@ -92,3 +92,7 @@ When shooting stills with Custom Creative Look ON and Auto Review enabled on ear
   - Hooks `0x0079d918` to invoke `p3_photo_tone_defaults` on PreReview Tone/Gamma builds;
   - Hooks `0x0022325c` to pass stack-copied `q_copy[12] = 6, meta_copy[11] = 3` into `0x0011c4cd`, write `ready[1] = enable`, and resume `0x002233a9` with the exact stock register contract (non-PreReview frames chain unchanged to `0x00ba55c1`);
   - Zero bytes touched inside `0x00118000..0x0011e000` (zero CRC impact). Verified via CP Unicorn emulation and on-camera testing on ILCE-7M4 (`6.39`).
+
+## Dual-Path Root `CLOOK/` Import
+
+Alongside `PRIVATE/M4ROOT/GENERAL/LUT/` (and CFexpress `M4ROOT/GENERAL/LUT/`), unified mainline (`ap_media_dual_paths.c`) scans a root **`CLOOK/`** folder on both SD and CFexpress Type A cards with case-insensitive deduplication (`CLOOK/` takes precedence).

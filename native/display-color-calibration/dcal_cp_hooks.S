@@ -1,34 +1,17 @@
 /*
  * Stage 0 + Stage 1/2 Display Color Calibration CP bridges & trampolines.
  *
- * Bridges (40 B total in .text.vfx_mlut_bridges @ 0x010457A0..0x01045B00):
- *   - 0x003042E8 -> dcal_cmd4000_main_bridge -> dcal_cmd4000_main_tramp -> og_gate_cmd4000_main_sym
- *   - 0x0030C414 -> dcal_cmd4000_pre_bridge  -> dcal_cmd4000_pre_tramp  -> og_gate_cmd4000_pre_sym
+ * Bridges (24 B total in .text.vfx_mlut_bridges @ 0x010457A0..0x01045B00):
  *   - 0x00AC25E2 -> dcal_vph_rgb_gain_bridge -> dcal_vph_rgb_gain_tramp (passes r4=disp)
  *   - 0x004C06EC -> dcal_vph_mtx2_bridge     -> dcal_vph_mtx2_tramp     (passes r4=disp)
  *   - 0x004C06FC -> dcal_vph_gamma_bridge    -> dcal_vph_gamma_tramp    (passes r4=disp)
+ * CMD 0x4000 chain enters dcal_cmd4000_{main,pre}_tramp directly from cdng_cmd4000_*_next_sym.
  */
 .syntax unified
 .arch armv7-a
 .thumb
 
 .section .text.vfx_mlut_bridges,"ax",%progbits
-
-.global dcal_cmd4000_main_bridge
-.type dcal_cmd4000_main_bridge,%function
-.thumb_func
-dcal_cmd4000_main_bridge:
-    ldr.w pc, 1f
-    .balign 4
-1:  .word dcal_cmd4000_main_tramp
-
-.global dcal_cmd4000_pre_bridge
-.type dcal_cmd4000_pre_bridge,%function
-.thumb_func
-dcal_cmd4000_pre_bridge:
-    ldr.w pc, 1f
-    .balign 4
-1:  .word dcal_cmd4000_pre_tramp
 
 .global dcal_vph_rgb_gain_bridge
 .type dcal_vph_rgb_gain_bridge,%function

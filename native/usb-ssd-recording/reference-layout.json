@@ -1,15 +1,29 @@
 {
   "schema": 1,
   "feature": "usb-c-external-ssd-recording-stage1",
-  "target": "Sony ILCE-7M4 (A7 IV) 6.02-derived unified layout (aligned to main 6.39)",
+  "target": "Sony ILCE-7M4 (A7 IV) 6.02-derived unified layout",
   "protocol": {
     "header": "native/usb-ssd-recording/usb_ssd_proto.h",
     "config_path": "/setting/usb_ssd.bin",
     "config_bytes": 64,
-    "config_magic": "0x53425355",
+    "config_magic": "0x44535355",
     "state_path": "/tmp_wbshd/usb_ssd_state.bin",
     "state_bytes": 512,
-    "state_magic": "0x54535355"
+    "state_magic": "0x54535355",
+    "hw_disconnected_flag": "0x01 (offset +0x017, USB_SSD_FLAG_HW_DISCONNECTED)"
+  },
+  "uas_kmod": {
+    "builder": "native/usb-ssd-recording/build_uas_kmod.py",
+    "runtime_path": "/usr/kmod/uas.ko",
+    "kernel_vermagic": "4.9.337-scel SMP preempt mod_unload aarch64",
+    "defconfig": "arch/arm64/configs/cxd90057_fpu_set_defconfig",
+    "max_sectors": 2048,
+    "max_sectors_kb": 1024,
+    "use_clustering": true,
+    "removed_blacklist": "0bda:9210",
+    "abi_checks": 54,
+    "audit_gates": 8,
+    "binary_bundled": false
   },
   "stage1a_daemon": {
     "source": "native/usb-ssd-recording/usb_ssd_daemon.c",
@@ -23,6 +37,13 @@
       "dwc3_controller": "/sys/devices/platform/f10c0000.usb",
       "block_device": "/dev/sda",
       "cc_orientation_map": {"CC1": 1, "CC2": 0},
+      "uasp_autoload_path": "/usr/kmod/uas.ko",
+      "uasp_max_sectors_kb": 1024,
+      "bot_max_sectors_kb": 4096,
+      "queue_nr_requests": 128,
+      "queue_rq_affinity": 1,
+      "usb2_480m_auto_retrain_max": 1,
+      "hot_unplug_3layer_hardening": true,
       "warm_suspend_quiesce": true
     }
   },
@@ -31,8 +52,26 @@
     "libInfraMediaCommon": {
       "source": "native/usb-ssd-recording/media_common_hook.c",
       "stock_sha256": "ec454c50b13aa78621fd8f0a6a9a8899b5194e446ed1b5fcefb34996b3f73a39",
+      "e_phoff": "0x00070000",
+      "e_phnum": 8,
       "rx_va": "0x00080000",
+      "rx_code_va": "0x00080200",
       "rw_va": "0x00090000",
+      "zero_memcpy_plt": true,
+      "max_io_bytes": "0x01000000",
+      "upin_abi": {
+        "base_va": "0x00080200",
+        "pin_ctl_va": "0x00080200",
+        "wait_buf_va": "0x00080204",
+        "poll_buf_va": "0x00080208",
+        "magic_fn_va": "0x0008020c",
+        "magic_value": "0x4e495055",
+        "qd_cap": 28,
+        "subwave_min": 4,
+        "sliding_window_qd": "24..28",
+        "reap_timeout_ns": 50000000,
+        "hot_unplug_max_ticks": 30
+      },
       "hooks": {
         "0x0003be50": {"symbol": "mcmn_drv_rm_mount", "entry": "usb_cmn_rm_mount_hook"},
         "0x0003ba78": {"symbol": "mcmn_drv_rm_open", "entry": "usb_cmn_rm_open_hook"},
@@ -42,7 +81,7 @@
         "slot_1": {"rm_index": 2, "dev_node": "/nondev/rm3", "media_type": "0x8701 (CFexpress Type A / VPG200)"},
         "slot_2": {"rm_index": 1, "dev_node": "/nondev/rm2", "media_type": "0x8202 (SDXC UHS-II / V90)"}
       },
-      "io_mode": "O_RDWR | O_DIRECT | O_CLOEXEC + Linux AIO (max_io = 4 MiB)"
+      "io_mode": "O_RDWR | O_DIRECT | O_CLOEXEC zero-copy 1 MiB UASP Linux AIO (max_io = 16 MiB, pg_mode==0 fsync, UPIN 0x80200 pinned-wring async DNG QD=24..28, hot-unplug -ENODEV fast-fail)"
     },
     "libInfraMediaDetect": {
       "source": "native/usb-ssd-recording/media_detect_hook.c",
@@ -52,6 +91,7 @@
       "zero_extra_threads": true,
       "online_gated_takeover": true,
       "settle_gap_ms": 300,
+      "hot_unplug_open_wait_max_ticks": 50,
       "hooks": {
         "0x0000e9a4": {"symbol": "InfraMediaDetectThreadRM::ThreadInit", "entry": "usb_det_thread_init_hook"},
         "0x00010a00": {"symbol": "InfraMediaDetectThreadRM::ParseInternalMessage", "entry": "usb_det_parse_msg_hook"},
@@ -65,10 +105,14 @@
       "native/usb-ssd-recording/usb_ssd_ap.c",
       "native/usb-ssd-recording/usb_ssd_hooks.S",
       "native/exposure-waveform-v2/wfm2_ap.c",
-      "native/exposure-waveform-v2/wfm2_ap_hooks.S"
+      "native/exposure-waveform-v2/wfm2_ap_hooks.S",
+      "native/high-speed-burst/hsb_menu_hooks.c",
+      "native/cinemadng-raw-video/cdng_menu_hooks.c",
+      "native/cinemadng-raw-video/cdng_menu_hooks.S"
     ],
     "builder": "native/usb-ssd-recording/build_usb_ssd_ap_uxc.py",
     "phdr_slots": "PH[28] RX @ 0x09400000 (off 0x05fc0000), PH[29] RW @ 0x09420000 (off 0x05fe0000)",
+    "gc_sections_enabled": true,
     "zero_custom_osd_or_popup": true,
     "setup_usb_group": {
       "va": "0x0510c5a8",
@@ -101,26 +145,26 @@
       "0x059cdac0": "usb_power_off_cancel_run_hook"
     },
     "uxc_strings": {
-      "range": "0x0204e8a5..0x0204e8c7",
-      "count": 35,
+      "range": "0x0204e8a5..0x0204e8fd",
+      "count": 83,
       "usb_ssd_range": "0x0204e8a5..0x0204e8bf",
       "usb_ssd_count": 27,
       "waveform_level_range": "0x0204e8c0..0x0204e8c7",
       "waveform_level_count": 8,
+      "hsb_range": "0x0204e8c8..0x0204e8cb",
+      "hsb_count": 4,
+      "cdng_range": "0x0204e8d0..0x0204e8fd (sparse 0x0204e8f1..0x0204e8f2)",
+      "cdng_count": 44,
+      "unused_sids": ["0x0204e8cc", "0x0204e8cd", "0x0204e8ce", "0x0204e8cf", "0x0204e8f1", "0x0204e8f2"],
       "banks": 34
     },
-    "cohosted_method20_manifest": "native/exposure-waveform-v2/reference-layout.json"
+    "cohosted_method20_manifest": "native/exposure-waveform-v2/reference-layout.json",
+    "cohosted_method22_manifest": "native/high-speed-burst/reference-layout.json",
+    "cohosted_method23_manifest": "native/cinemadng-raw-video/reference-layout.json"
   },
   "verification": {
-    "offline_emulation": "Stage 1A mock-root state machine, Stage 1B Unicorn ARM64 mount/open/AIO/VPG/V90/detect takeover, and Stage 1C Unicorn ARM64 menu/interlock/0x449/0x1c07fd0/Warm-STR regressions verified.",
+    "offline_emulation": "Stage 1A mock-root state machine, 8-gate 54-struct uas.ko ABI audit, Stage 1B Unicorn ARM64 (zero-copy 1 MiB UASP AIO, UPIN 0x80200 pinned-wring sliding-window QD=24..28, hot-unplug -ENODEV, LBA overlap coherency), and Stage 1C 2x-ASLR Unicorn ARM64 (Methods 19/20/22/23 menus & interlocks) verified.",
     "on_camera_verified": true,
-    "on_camera_milestones": [
-      "6.25: USB-C SSD mount, photo capture, and movie recording (~9.72 GiB written, last_errno=0)",
-      "6.29: Stock PC USB MSC connectivity verified when USB SSD Recording is Off",
-      "6.30: Online-gated takeover (physical card stays mounted until SSD connects) & menu stay-open on media switch",
-      "6.31: Warm Suspend / Resume quiesce eliminates double-boot / cold-start delay",
-      "6.36: Inline live SSD model name & 10 Gbps link speed display, USB Power Supply restored to On, 4K FF recording OK",
-      "6.38: Verified alongside CP zero-SP-delta 4K FF 0x5002 fix"
-    ]
+    "verification_notes": "USB-C SSD mount/recording, UASP 32-stream uas.ko, BOT 4096 KiB fallback, queue nr_requests=128/rq_affinity=1, 480 Mbps auto-retrain, 3-layer hot-unplug hardening, zero-copy 1 MiB UASP AIO, UPIN 0x80200 pinned-wring async DNG, and Warm Suspend/Resume quiesce are verified on-camera; the USB_PIN_SUBWAVE_MIN=4 sliding-window refill tuning is offline Unicorn verified."
   }
 }

@@ -45,7 +45,7 @@ struct wfm2_cp_state {
     uint32_t slot_seq[2];                /* Per-slot seqlock: odd = writing, even = stable */
     uint32_t last_seen_seq;              /* Consumer-side last observed pub_seq */
     uint32_t stale_ticks;                /* Consumer-side consecutive unchanged ticks */
-    uint8_t  last_aspect;                /* Producer-side cached custom aspect id */
+    uint8_t  reserved0;                  /* Keeps screen_orient at +25 (ABI) */
     uint8_t  screen_orient;              /* AP-synced UI screen orientation (WFM2_ORIENT_*) */
     uint8_t  pad[2];
     struct wfm2_wire_frame slots[2] __attribute__((aligned(4)));
@@ -156,16 +156,13 @@ static uint32_t crop_margin_ceil(uint32_t size, uint64_t big, uint64_t small) {
     return margin;
 }
 
-static uint32_t read_active_custom_aspect(struct wfm2_cp_state *s) {
+static uint32_t read_active_custom_aspect(void) {
     if (*(const volatile uint32_t *)(uintptr_t)CP_GFW_ASPECT_VA != 2u) {
-        s->last_aspect = 0u;
         return 0u;
     }
     uint32_t id = __atomic_load_n((const volatile uint32_t *)(uintptr_t)CP_ASPECT_CUSTOM_VA,
                                   __ATOMIC_ACQUIRE);
-    uint32_t aspect = (id >= 4u && id < WFM2_ASPECT_COUNT) ? id : 0u;
-    s->last_aspect = (uint8_t)aspect;
-    return aspect;
+    return (id >= 4u && id < WFM2_ASPECT_COUNT) ? id : 0u;
 }
 
 static uint32_t is_opengate_32_movie_active(void) {
@@ -299,7 +296,6 @@ void wfm2_cp_on_opd_publish(const uint8_t *ctrl) {
 
     if (mode_cat == 0u) {
         /* Movie / S&Q: OpenGate 3:2 keeps full 3:2; standard Movie / 4KFF / HD uses 16:9. */
-        s->last_aspect = 0u;
         aspect_id = is_opengate_32_movie_active()
             ? (uint8_t)WFM2_ASPECT_3_2
             : (uint8_t)WFM2_ASPECT_16_9;
@@ -307,28 +303,23 @@ void wfm2_cp_on_opd_publish(const uint8_t *ctrl) {
     } else if (mode_cat == 1u) {
         uint32_t gfw_aspect = *(const volatile uint32_t *)(uintptr_t)CP_GFW_ASPECT_VA;
         if (gfw_aspect == 0u) {
-            s->last_aspect = 0u;
             aspect_id = (uint8_t)WFM2_ASPECT_16_9;
             do_crop = 1u;
         } else if (gfw_aspect == 1u) {
-            s->last_aspect = 0u;
             aspect_id = (uint8_t)WFM2_ASPECT_4_3;
             do_crop = 1u;
         } else if (gfw_aspect == 2u) {
-            uint32_t custom = read_active_custom_aspect(s);
+            uint32_t custom = read_active_custom_aspect();
             aspect_id = (custom >= 4u && custom < WFM2_ASPECT_COUNT)
                 ? (uint8_t)custom : (uint8_t)WFM2_ASPECT_3_2;
             do_crop = 1u;
         } else if (gfw_aspect == 3u) {
-            s->last_aspect = 0u;
             aspect_id = (uint8_t)WFM2_ASPECT_1_1;
             do_crop = 1u;
         } else {
-            s->last_aspect = 0u;
             aspect_id = src_aspect;
         }
     } else {
-        s->last_aspect = 0u;
         aspect_id = src_aspect;
     }
 

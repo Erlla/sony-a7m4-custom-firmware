@@ -62,9 +62,24 @@ typedef s32  (*fn_mlut_exec_cmd_t)(const u32 *msg);
 #define MLUT_DISPLAY_OFF   ((volatile u32 *)0x0156601Cu)
 #define MLUT_DIAG          ((volatile u32 *)0x01566020u) /* [0..6] = 0x20..0x3B */
 #define MLUT_DMA_ORIG_CB   ((volatile u32 *)0x0156603Cu)
+/* Main 6.42: VEF Album Movie Playback 3D-LUT state in free CP BSS tail (0x01566800..0x0156682F,
+ * within header bss_sz end 0x01568000 before early L1, explicitly zeroed in k60_mlut_boot_init
+ * before any VFX/VEF task runs). Strictly disjoint from Camera Shooting state (0x01566010..0x0156603F),
+ * DCAL (0x01566040..0x0156657F), reserved v6.43 slots (0x01566580..0x015667DF), and K60_COPY1_SAVE_VA (0x015667E0). */
+#define VEF_MLUT_DMA_CB    0x0064A3F7u /* Sole VEF PathProcessPbResize DMA completion callback */
+#define VEF_MLUT_CH_MASK   ((volatile u32 *)0x01566800u) /* bit[ch] = 1 while VEF owns ch 0..3 */
+#define VEF_MLUT_HANDLE    ((volatile u32 *)0x01566804u) /* active VEF VFX handle */
+#define VEF_MLUT_DMA_SENT  ((volatile u32 *)0x01566808u) /* VEF DMA jobs posted */
+#define VEF_MLUT_DMA_DONE  ((volatile u32 *)0x0156680Cu) /* VEF DMA jobs completed (Task 160) */
+#define VEF_MLUT_LOOK      ((volatile u32 *)0x01566810u) /* u32[4] active lookname per ch 0..3 */
+#define VEF_MLUT_DIAG      ((volatile u32 *)0x01566820u) /* [0]=set [1]=off [2]=frame [3]=last */
+#define R356_FF_FLAG_PTR   ((const volatile u32 *)0x00116AE0u)
+#define OG_PROXY_DIRTY_PTR ((volatile u32 *)0x00117198u)
+#define R356_TCALC_BASE_FN ((void (*)(u32 *))0x00113215u)
 
 #define VFX_BASE_TBL       ((const u32 *)0x00D54FECu)
 #define VFX_SH1100_TBL     ((volatile u32 *)0x01464600u)
+#define VFX_CH_TBL         ((const volatile u32 *)0x01464640u) /* 4 x {u32 handle, u32 active} (0x4b5250/4b56ec/4b57f0) */
 #define VFX_SH_DUMMY       ((volatile u32 *)0x014645ECu)
 #define MLUT_DUMMY_RB      ((volatile u32 *)0x0145C5C8u)
 #define MLUT_DBG_OVERRIDE  ((volatile uint8_t *)0x0143C9F5u)
@@ -246,6 +261,78 @@ static void k60_mlut_dma_done(s32 rc) {
         ((void (*)(s32))(uintptr_t)cb)(rc);
 }
 
+static void k60_vef_dma_done(s32 rc) {
+    /* Dedicated VEF playback DMA callback wrapper: Task 160 is the SOLE writer of
+     * VEF_MLUT_DMA_DONE, keeping VEF playback 100% isolated from Camera Shooting DMA state. */
+    *VEF_MLUT_DMA_DONE = *VEF_MLUT_DMA_DONE + 1u;
+    dsb_sy();
+    ((void (*)(s32))(uintptr_t)VEF_MLUT_DMA_CB)(rc);
+}
+
+static void vef_set_owner(u32 ch, u32 handle, u32 lookname) {
+    u32 lo = 0u, hi = 0u;
+    if (ch_to_range(ch, &lo, &hi) != 0)
+        return;
+    u32 mask = *VEF_MLUT_CH_MASK;
+    for (u32 i = lo; i <= hi; ++i) {
+        if (i < 4u) {
+            mask |= (1u << i);
+            VEF_MLUT_LOOK[i] = lookname;
+        }
+    }
+    *VEF_MLUT_HANDLE = handle;
+    *VEF_MLUT_CH_MASK = mask;
+    dsb_sy();
+}
+
+static void vef_clear_owner(u32 ch, u32 clear_handle) {
+    u32 lo = 0u, hi = 0u;
+    if (ch_to_range(ch, &lo, &hi) != 0)
+        return;
+    u32 mask = *VEF_MLUT_CH_MASK;
+    for (u32 i = lo; i <= hi; ++i) {
+        if (i < 4u) {
+            mask &= ~(1u << i);
+            VEF_MLUT_LOOK[i] = 0u;
+        }
+    }
+    *VEF_MLUT_CH_MASK = mask;
+    if (clear_handle || mask == 0u)
+        *VEF_MLUT_HANDLE = 0u;
+    dsb_sy();
+}
+
+static u32 vef_owns_ch(u32 ch) {
+    u32 lo = 0u, hi = 0u;
+    if (ch_to_range(ch, &lo, &hi) != 0)
+        return 0u;
+    u32 mask = *VEF_MLUT_CH_MASK;
+    for (u32 i = lo; i <= hi; ++i) {
+        if (i < 4u && ((mask >> i) & 1u) != 0u)
+            return 1u;
+    }
+    return 0u;
+}
+
+static u32 vef_ch_is_live(u32 ch) {
+    if (ch >= 4u)
+        return 0u;
+    u32 h = *VEF_MLUT_HANDLE;
+    if (h == 0u)
+        return 0u;
+    return (VFX_CH_TBL[ch * 2u + 1u] != 0u && VFX_CH_TBL[ch * 2u] == h) ? 1u : 0u;
+}
+
+static void vef_invalidate_cam_cache(void) {
+    /* VEF shares MLUT HW SRAM & 0x400 L3D config (typically ch 0) with Camera Shooting.
+     * Invalidate Camera's SW cache so 0x00458AD0 cleanly reloads Camera's LUT on return to Shooting. */
+    *MLUT_FW_STATE   = 0u;
+    *MLUT_FW_LOOK    = 0u;
+    *MLUT_FW_TAG     = 0u;
+    *MLUT_PRE_HANDLE = 0u;
+    dsb_sy();
+}
+
 void k60_mlut_boot_init(void) {
     *MLUT_DMA_SENT = 0u;
     *MLUT_DMA_DONE = 0u;
@@ -253,6 +340,14 @@ void k60_mlut_boot_init(void) {
     *MLUT_DISPLAY_OFF = 0u;
     *MLUT_DMA_ORIG_CB = 0u;
     *MLUT_DBG_OVERRIDE = 0u;
+    *VEF_MLUT_CH_MASK = 0u;
+    *VEF_MLUT_HANDLE = 0u;
+    *VEF_MLUT_DMA_SENT = 0u;
+    *VEF_MLUT_DMA_DONE = 0u;
+    for (u32 i = 0u; i < 4u; ++i) {
+        VEF_MLUT_LOOK[i] = 0u;
+        VEF_MLUT_DIAG[i] = 0u;
+    }
     (void)CP_ACT_TSK(MLUT_TASK_ID);
     (void)CP_CLR_INT((s32)MLUT_DMAC_IRQ);
     (void)CP_ENA_INT(MLUT_DMAC_IRQ);
@@ -276,6 +371,8 @@ s32 k60_mlut_pre(u32 *handle_ptr) {
     u32 ch = 8u;
     if (resolve_handle(handle_ptr, &ch) != 0 || ch >= 7u)
         return 1;
+    if (vef_owns_ch(ch) && *handle_ptr != *VEF_MLUT_HANDLE)
+        vef_clear_owner(ch, 0u);
     MLUT_DIAG[0] = MLUT_DIAG[0] + 1u;
     if (!vfx_all_bit21_set(ch)) {
         vfx_set_sh1100_bit(ch, 21u, 1u);
@@ -285,9 +382,10 @@ s32 k60_mlut_pre(u32 *handle_ptr) {
         mlut_clkrst_start(ch);
     }
     vfx_set_sh1100_bit(ch, 28u, 0u);
-    static const uint8_t ids[6] = { 3u, 4u, 5u, 11u, 12u, 13u };
-    for (u32 i = 0; i < 6u; ++i)
+    static const uint8_t ids[7] = { 3u, 4u, 5u, 10u, 11u, 12u, 13u };
+    for (u32 i = 0; i < 7u; ++i)
         mlut_zero_subblock(ch, ids[i]);
+    mlut_wr(ch, 0x300u, 0u);
     *MLUT_PRE_HANDLE = *handle_ptr;
     return 0;
 }
@@ -296,12 +394,29 @@ s32 k60_mlut_lookname(u32 lookname, u32 cb, u32 *handle_ptr) {
     u32 ch = 8u;
     if (resolve_handle(handle_ptr, &ch) != 0 || ch >= 7u)
         return 1;
+    u32 is_vef = (cb == VEF_MLUT_DMA_CB) ? 1u : 0u;
     s32 rc;
     if (lookname == 0u || lookname >= 30u) {
         rc = 1;
     } else if (!vfx_all_bit21_set(ch)) {
         rc = 8;
+    } else if (is_vef) {
+        VEF_MLUT_DIAG[0] = VEF_MLUT_DIAG[0] + 1u;
+        u32 prev_sent = *VEF_MLUT_DMA_SENT;
+        *VEF_MLUT_DMA_SENT = prev_sent + 1u;
+        dsb_sy();
+        u32 wrap_cb = (u32)(uintptr_t)k60_vef_dma_done | 1u;
+        if (mlut_uipc_post(0u, lookname, ch, wrap_cb, 0u, 0u, 0u) != 0) {
+            *VEF_MLUT_DMA_SENT = prev_sent;
+            rc = 1;
+        } else {
+            vfx_set_sh1100_bit(ch, 28u, 1u);
+            vef_set_owner(ch, *handle_ptr, lookname);
+            vef_invalidate_cam_cache();
+            rc = 0;
+        }
     } else {
+        vef_clear_owner(ch, 0u);
         MLUT_DIAG[1] = MLUT_DIAG[1] + 1u;
         u32 prev_sent = *MLUT_DMA_SENT;
         u32 wrap_cb = 0u;
@@ -321,7 +436,10 @@ s32 k60_mlut_lookname(u32 lookname, u32 cb, u32 *handle_ptr) {
             rc = 0;
         }
     }
-    MLUT_DIAG[4] = (lookname << 16) | ((u32)rc & 0xFFu);
+    if (is_vef)
+        VEF_MLUT_DIAG[3] = (lookname << 16) | ((u32)rc & 0xFFu);
+    else
+        MLUT_DIAG[4] = (lookname << 16) | ((u32)rc & 0xFFu);
     return rc;
 }
 
@@ -349,10 +467,15 @@ s32 k60_mlut_ei_gain(u32 ei, u32 base_iso, u32 *handle_ptr) {
     mlut_wr(ch, 0x310u, 0u);
     mlut_wr(ch, 0x314u, g13 | (g13 << 16));
     mlut_wr(ch, 0x318u, g13);
-    mlut_wr(ch, 0x31Cu, 0u);
+    /* Stock Sony ROM unity EI-gain table (0x00FC9770, desc @ 0x00FD849C) sets +0x31C = 0x7FFF
+     * (15-bit upper clip limit; HW power-on reset is 0xFFFF). Writing 0u clamped every RGB pixel
+     * to (0,0,0) solid black as soon as VEF PathProcessPbResize::Start (0x00653E76) enabled +0x300.
+     * Keep +0x300 bypassed (0u) for unity 1.0x gain (ei == base_iso, matching live Camera Shooting). */
+    mlut_wr(ch, 0x31Cu, 0x7FFFu);
     mlut_wr(ch, 0x320u, 0u);
     mlut_wr(ch, 0x324u, 0u);
-    mlut_wr(ch, 0x300u, 1u);
+    if (ei != base_iso)
+        mlut_wr(ch, 0x300u, 1u);
     return 0;
 }
 
@@ -379,6 +502,7 @@ s32 k60_mlut_user_lut(const u32 *lut_info, u32 lookname, u32 cb, u32 *handle_ptr
     u32 ch = 8u;
     if (!lut_info || resolve_handle(handle_ptr, &ch) != 0 || ch >= 7u)
         return 1;
+    u32 is_vef = (cb == VEF_MLUT_DMA_CB) ? 1u : 0u;
     u64 ap_phys = ((u64)lut_info[1] << 32) | (u64)lut_info[0];
     u32 size_bytes = lut_info[2];
     s32 rc = 1;
@@ -386,33 +510,59 @@ s32 k60_mlut_user_lut(const u32 *lut_info, u32 lookname, u32 cb, u32 *handle_ptr
         if (!vfx_all_bit21_set(ch)) {
             rc = 8;
         } else {
-            MLUT_DIAG[1] = MLUT_DIAG[1] + 1u;
+            if (is_vef)
+                VEF_MLUT_DIAG[0] = VEF_MLUT_DIAG[0] + 1u;
+            else {
+                vef_clear_owner(ch, 0u);
+                MLUT_DIAG[1] = MLUT_DIAG[1] + 1u;
+            }
             u32 cp_addr = ap_phys_to_cp(ap_phys);
+            if (is_vef && size_bytes == MLUT_USER_BYTES && cp_addr && !(cp_addr & 3u))
+                vef_invalidate_cam_cache();
             if (size_bytes == MLUT_USER_BYTES && cp_addr && !(cp_addr & 3u) &&
                 cp_addr <= UINT32_MAX - MLUT_USER_BYTES - 124u &&
                 ap_phys_to_cp(ap_phys + MLUT_USER_BYTES + 123u) == cp_addr + MLUT_USER_BYTES + 123u &&
                 mlut_uipc_post(1u, 0u, ch, 0u, cp_addr, MLUT_USER_WORDS, 0u) == 0 &&
                 mlut_uipc_post(0u, lookname, ch, 0u, 0u, 0u, 0u) == 0) {
-                u32 prev_sent = *MLUT_DMA_SENT;
-                u32 wrap_cb = 0u;
-                if (cb) {
-                    *MLUT_DMA_ORIG_CB = cb;
-                    *MLUT_DMA_SENT = prev_sent + 1u;
+                if (is_vef) {
+                    u32 prev_sent = *VEF_MLUT_DMA_SENT;
+                    *VEF_MLUT_DMA_SENT = prev_sent + 1u;
                     dsb_sy();
-                    wrap_cb = (u32)(uintptr_t)k60_mlut_dma_done | 1u;
-                }
-                if (mlut_uipc_post(MLUT_CONFIG_ENABLE, 0u, ch, wrap_cb, cp_addr + MLUT_USER_BYTES,
-                                   MLUT_CONFIG_WORDS, 1u) == 0) {
-                    vfx_set_sh1100_bit(ch, 28u, 1u);
-                    *MLUT_PRE_HANDLE = 0u;
-                    rc = 0;
-                } else if (cb) {
-                    *MLUT_DMA_SENT = prev_sent;
+                    u32 wrap_cb = (u32)(uintptr_t)k60_vef_dma_done | 1u;
+                    if (mlut_uipc_post(MLUT_CONFIG_ENABLE, 0u, ch, wrap_cb, cp_addr + MLUT_USER_BYTES,
+                                       MLUT_CONFIG_WORDS, 1u) == 0) {
+                        vfx_set_sh1100_bit(ch, 28u, 1u);
+                        vef_set_owner(ch, *handle_ptr, lookname);
+                        vef_invalidate_cam_cache();
+                        rc = 0;
+                    } else {
+                        *VEF_MLUT_DMA_SENT = prev_sent;
+                    }
+                } else {
+                    u32 prev_sent = *MLUT_DMA_SENT;
+                    u32 wrap_cb = 0u;
+                    if (cb) {
+                        *MLUT_DMA_ORIG_CB = cb;
+                        *MLUT_DMA_SENT = prev_sent + 1u;
+                        dsb_sy();
+                        wrap_cb = (u32)(uintptr_t)k60_mlut_dma_done | 1u;
+                    }
+                    if (mlut_uipc_post(MLUT_CONFIG_ENABLE, 0u, ch, wrap_cb, cp_addr + MLUT_USER_BYTES,
+                                       MLUT_CONFIG_WORDS, 1u) == 0) {
+                        vfx_set_sh1100_bit(ch, 28u, 1u);
+                        *MLUT_PRE_HANDLE = 0u;
+                        rc = 0;
+                    } else if (cb) {
+                        *MLUT_DMA_SENT = prev_sent;
+                    }
                 }
             }
         }
     }
-    MLUT_DIAG[4] = (lookname << 16) | (10u << 8) | ((u32)rc & 0xFFu);
+    if (is_vef)
+        VEF_MLUT_DIAG[3] = (lookname << 16) | (10u << 8) | ((u32)rc & 0xFFu);
+    else
+        MLUT_DIAG[4] = (lookname << 16) | (10u << 8) | ((u32)rc & 0xFFu);
     return rc;
 }
 
@@ -442,6 +592,20 @@ s32 k60_mlut_off(u32 *handle_ptr) {
     u32 ch = 8u;
     if (resolve_handle(handle_ptr, &ch) != 0 || ch >= 7u)
         return 1;
+    u32 h = *handle_ptr;
+    u32 is_vef = (h != 0u && h == *VEF_MLUT_HANDLE) ? 1u : 0u;
+    if (is_vef) {
+        if (!vfx_all_10fc_bypassed(ch))
+            return 8;
+        mlut_clkrst_stop(ch);
+        vfx_set_sh1100_bit(ch, 28u, 1u);
+        vef_clear_owner(ch, 1u);
+        vef_invalidate_cam_cache();
+        VEF_MLUT_DIAG[1] = VEF_MLUT_DIAG[1] + 1u;
+        return 0;
+    }
+    if (vef_owns_ch(ch))
+        vef_clear_owner(ch, 0u);
     if (mlut_desired_lookname(0, 0) != 0u)
         return 0;
     if (!vfx_all_10fc_bypassed(ch))
@@ -457,6 +621,54 @@ s32 k60_mlut_off(u32 *handle_ptr) {
 void k60_mlut_frame_apply(u32 *v13, u32 ch, const u32 *a1) {
     if (ch >= 4u || !v13 || !a1)
         return;
+    /* Main 6.42: VEF Album Movie Playback path (PathProcessPbResize -> sub_A95144).
+     * Cross-check live VFX_CH_TBL[ch] handle + active flag so stale VEF ownership after
+     * VEF VFX close never hijacks Camera Shooting's frame_apply on shared ch 0. */
+    if (((*VEF_MLUT_CH_MASK >> ch) & 1u) != 0u) {
+        if (!vef_ch_is_live(ch)) {
+            vef_clear_owner(ch, 0u);
+        } else {
+            u32 sh = VFX_SH1100_TBL[ch];
+            u32 dma_clear = (*VEF_MLUT_DMA_DONE == *VEF_MLUT_DMA_SENT) ? 1u : 0u;
+            u32 hw_ready = (dma_clear &&
+                            VEF_MLUT_LOOK[ch] != 0u &&
+                            ((sh >> 21) & 1u) != 0u &&
+                            ((sh >> 28) & 1u) != 0u) ? 1u : 0u;
+            if (!hw_ready) {
+                VEF_MLUT_DIAG[2] = (VEF_MLUT_DIAG[2] + 1u) & 0x7FFFFFFFu;
+                return;
+            }
+            u32 any = 0u;
+            for (u32 i = 0u; i < 4u; ++i) {
+                u32 base_idx = (0x150u / 4u) + i * (0x70u / 4u);
+                if (a1[base_idx] != 0u && a1[base_idx + 27u] != 0u) {
+                    v13[i] = 0u;
+                    any = 1u;
+                }
+            }
+            if (!any) {
+                VEF_MLUT_DIAG[2] = (VEF_MLUT_DIAG[2] + 1u) & 0x7FFFFFFFu;
+                return;
+            }
+            u32 cur_mux = *(volatile u32 *)(VFX_BASE_TBL[ch] + 0x10FCu);
+            u32 all_bypassed = ((cur_mux & 0x3u) != 0u && (cur_mux & 0x10u) != 0u &&
+                                (cur_mux & 0x100u) != 0u && (cur_mux & 0x1000u) != 0u) ? 1u : 0u;
+            if (all_bypassed) {
+                mlut_or(ch, 0x04u, 1u);
+                mlut_or(ch, 0x0Cu, 1u);
+                mlut_or(ch, 0x08u, 1u);
+                mlut_clkrst_start(ch);
+            }
+            u32 w = a1[0x20u / 4u] & 0x7FFFu;
+            u32 h = a1[0x24u / 4u] & 0x7FFFu;
+            if (w != 0u && h != 0u) {
+                mlut_wr(ch, 0x50u, w);
+                mlut_wr(ch, 0x54u, h);
+            }
+            VEF_MLUT_DIAG[2] = ((VEF_MLUT_DIAG[2] + 1u) & 0x7FFFFFFFu) | 0x80000000u;
+            return;
+        }
+    }
     const volatile u32 *g = (const volatile u32 *)CP_DESIRED_STATE_G;
     u32 eff_look = 0u, g_tag = 0u;
     u32 want_lookname = mlut_desired_lookname(&eff_look, &g_tag);
@@ -496,12 +708,19 @@ void k60_mlut_frame_apply(u32 *v13, u32 ch, const u32 *a1) {
         return;
     }
     u32 g_apply = g[0xB98u / 4u];
+    /* Port 3 (i=0) is Main Rec on stock/OG/3.5K/5.8K modes. In 4KFF S/HS (0x5002), Port 3 is
+     * disabled and Port 4 (i=1, SRC1) carries Main Rec (IMYCO0) while Port 5/6 (i>=2, SRC2/SRC3)
+     * carry Monitor/HDMI (IMYCO1/IMYCO2/IMYCO3). Never apply Log Display LUT to Port 4 when Port 3 is off! */
+    u32 port3_active = (a1[0x150u / 4u] != 0u) ? 1u : 0u;
     u32 any = 0u;
     for (u32 i = 0; i < 4u; ++i) {
         u32 base_idx = (0x150u / 4u) + i * (0x70u / 4u);
         if (a1[base_idx] == 0u)
             continue;
-        if (ready_on ? (g_apply == 0u || i >= 1u) : (a1[base_idx + 27u] != 0u)) {
+        u32 port_lut = ready_on
+            ? (g_apply == 0u || (port3_active ? (i >= 1u) : (i >= 2u && a1[base_idx + 27u] != 0u)))
+            : (a1[base_idx + 27u] != 0u);
+        if (port_lut) {
             v13[i] = 0u;
             any = 1u;
         }
@@ -550,6 +769,7 @@ void k60_mlut_uipc_ctl(const u32 *msg) {
         if (CP_LOCK_MTX(CP_DESIRED_MTX_ID) != 0)
             return;
         volatile u32 *g = (volatile u32 *)CP_DESIRED_STATE_G;
+        u32 old_mask = g[0x60u / 4u];
         if (op == 1u) {
             u32 sel      = msg[2];
             u32 exist    = msg[3];
@@ -602,6 +822,165 @@ void k60_mlut_uipc_ctl(const u32 *msg) {
             g[0x94u / 4u] = g[0x94u / 4u] + 1u;
         }
         dsb_sy();
+        u32 new_mask = g[0x60u / 4u];
+        if ((op == 1u || op == 2u) && new_mask != old_mask && *R356_FF_FLAG_PTR != 0u) {
+            /* Hot-toggle of Log Shooting / Display LUT / PPLUT while in 4KFF S/HS:
+             * arm SyncTask 0x44b7c0 to atomically rebuild LIVE+0xb34 & tcalc_isp on next VD! */
+            *OG_PROXY_DIRTY_PTR = 1u;
+            dsb_sy();
+        }
         (void)CP_UNLOCK_MTX(CP_DESIRED_MTX_ID);
+    }
+}
+
+/*
+ * 4KFF S/HS (0x5002) unified 4-slot table updater & tcalc_isp pre-patcher (v6.41):
+ *   1) ALWAYS clears unused slot 2 (+0x34) & slot 3 (+0x4c), eliminating the zombie SRC3
+ *      (3504x2336, 3504 % 32 == 16 != 0 -> RcResize RC_ERR:0x03 -> 5 Hz RCV overflow & REC freeze)
+ *      left behind by stock 0x00446d7c whenever g[0x60] == 0x01010100 (Log Shooting + Display LUT ON).
+ *   2) Splits LCD/EVF + HDMI Monitor (IMYCO1/IMYCO2/IMYCO3; live RBUF[49..51] proved VFYCI0/VFYCI1
+ *      consume IMYCO1) onto 1920x1080 SRC2 (or SRC3 for IMYCO2/IMYCO3 when 720p Proxy is on SRC2)
+ *      with lut_flag=1 while keeping Main Rec (IMYCO0) on 3840x2160 SRC1 with lut_flag=0 (pure S-Log3).
+ *      Matched by og_proxy_frame (og_cp_gates.S) so OG_PROXY_OFF (1) confirms cleanly when log_split==1.
+ */
+void k60_4kff_apply_4slot(uint8_t *tbl, u32 proxy_mode) {
+    if (!tbl)
+        return;
+    volatile u32 *w = (volatile u32 *)tbl;
+    u32 g_mask = *(const volatile u32 *)(CP_DESIRED_STATE_G + 0x60u);
+    u32 lut0 = (g_mask & 0xFFu) ? 1u : 0u;
+    u32 lut1 = ((g_mask >> 8) & 0xFFu) ? 1u : 0u;
+    u32 lut2 = ((g_mask >> 16) & 0xFFu) ? 1u : 0u;
+    u32 lut3 = ((g_mask >> 24) & 0xFFu) ? 1u : 0u;
+    u32 log_split = (lut0 == 0u && (lut1 != 0u || lut2 != 0u || lut3 != 0u)) ? 1u : 0u;
+    u32 fmt = w[0x2Cu / 4u]; /* slot1.fmt (2 = 10-bit 4:2:2) */
+    if (fmt == 0u)
+        fmt = 2u;
+
+    u32 s1_ref, s2_ref = 0u, s3_ref = 0u;
+    u32 s2_wh = 0u, s3_wh = 0u;
+    u32 s1_lut = lut0, s2_lut = 0u, s3_lut = 0u;
+    u32 c1 = 1u, c2 = 1u, c3 = 1u;
+
+    if (!log_split) {
+        if (proxy_mode == 1u) {
+            s1_ref = 3u;
+            s2_ref = 1u;
+            s2_wh = 0x04380780u; /* 1920x1080 */
+            s2_lut = lut1;
+            c1 = 2u;
+        } else if (proxy_mode == 2u) {
+            s1_ref = 3u;
+            s2_ref = 1u;
+            s2_wh = 0x02D00500u; /* 1280x720 */
+            s2_lut = lut1;
+            c1 = 2u;
+        } else {
+            s1_ref = 4u;
+        }
+    } else {
+        /* Log Shooting + Display LUT ON: Main Rec (ch0) -> SRC1 pure S-Log3 (lut=0);
+         * LCD/EVF (ch1) + Monitor/HDMI (ch2/ch3) -> 1920x1080 SRC2 with lut=1 when Proxy is OFF/1080p,
+         * or ch1 -> 1280x720 SRC2 (lut1) & ch2/ch3 -> 1920x1080 SRC3 (lut=1) when 720p Proxy is active. */
+        s1_lut = 0u;
+        if (proxy_mode == 0u || proxy_mode == 1u) {
+            s1_ref = 1u; /* ch0 Main Rec only (pure S-Log3) */
+            s2_ref = 3u; /* ch1 (LCD/EVF + 1080p Proxy) + ch2 + ch3 */
+            s2_wh = 0x04380780u;
+            s2_lut = 1u;
+            c1 = 2u;
+            c2 = 2u;
+            c3 = 2u;
+        } else {
+            s1_ref = 1u; /* ch0 only */
+            s2_ref = 1u; /* ch1 (720p Proxy + LCD/EVF) */
+            s2_wh = 0x02D00500u;
+            s2_lut = lut1;
+            s3_ref = 2u; /* ch2 + ch3 (1080p Monitor/HDMI with LUT) */
+            s3_wh = 0x04380780u;
+            s3_lut = 1u;
+            c1 = 2u;
+            c2 = 3u;
+            c3 = 3u;
+        }
+    }
+
+    /* Stage geometry & metadata BEFORE publishing active slot refcnts / chan_to_slot. */
+    w[0x18u / 4u] = 0u;      /* slot0.lut_flag = 0 */
+    w[0x30u / 4u] = s1_lut;  /* slot1.lut_flag */
+    if (s2_ref != 0u) {
+        w[0x38u / 4u] = s2_wh;
+        w[0x3Cu / 4u] = s2_wh;
+        w[0x40u / 4u] = 0u;
+        w[0x44u / 4u] = fmt;
+        w[0x48u / 4u] = s2_lut;
+    }
+    if (s3_ref != 0u) {
+        w[0x50u / 4u] = s3_wh;
+        w[0x54u / 4u] = s3_wh;
+        w[0x58u / 4u] = 0u;
+        w[0x5Cu / 4u] = fmt;
+        w[0x60u / 4u] = s3_lut;
+    }
+    tbl[0x7Cu] = 0u;         /* pool flag = 0 -> DMM 0x295 for 1080p/720p SRC2/SRC3 */
+    __asm__ volatile("dmb ish" ::: "memory");
+
+    /* Publish channel map and slot reference counts atomically. */
+    w[0x6Cu / 4u] = 1u;      /* chan_to_slot[0] = slot 1 (SRC1) */
+    w[0x70u / 4u] = c1;      /* chan_to_slot[1] */
+    w[0x74u / 4u] = c2;      /* chan_to_slot[2] */
+    w[0x78u / 4u] = c3;      /* chan_to_slot[3] */
+    w[0x04u / 4u] = 0u;      /* slot0.refcnt = 0 */
+    w[0x1Cu / 4u] = s1_ref;  /* slot1.refcnt */
+    w[0x34u / 4u] = s2_ref;  /* slot2.refcnt */
+    w[0x4Cu / 4u] = s3_ref;  /* slot3.refcnt */
+    __asm__ volatile("dmb ish" ::: "memory");
+
+    /* Scrub inactive slot 2 / slot 3 geometry after refcnt=0 is visible. */
+    if (s2_ref == 0u) {
+        w[0x38u / 4u] = 0u;
+        w[0x3Cu / 4u] = 0u;
+        w[0x40u / 4u] = 0u;
+        w[0x44u / 4u] = 0u;
+        w[0x48u / 4u] = 0u;
+    }
+    if (s3_ref == 0u) {
+        w[0x50u / 4u] = 0u;
+        w[0x54u / 4u] = 0u;
+        w[0x58u / 4u] = 0u;
+        w[0x5Cu / 4u] = 0u;
+        w[0x60u / 4u] = 0u;
+    }
+}
+
+static u32 tcalc_fill_16x9_src(u32 *in, u32 base_off, u32 crop_off, u32 h) {
+    u32 bw, bh, cy;
+    if (h == 1080u) {
+        bw = 1920u; bh = 1280u; cy = 100u;
+    } else if (h == 720u) {
+        bw = 1280u; bh = 854u; cy = 67u;
+    } else {
+        return 0u;
+    }
+    in[base_off / 4u]        = bw;
+    in[(base_off + 4u) / 4u] = bh;
+    in[crop_off / 4u]        = cy;
+    in[(crop_off + 4u) / 4u] = bw;
+    in[(crop_off + 8u) / 4u] = h;
+    return 1u;
+}
+
+void k60_4kff_tcalc_patch(u32 *in) {
+    if (!in)
+        return;
+    u32 orig_nout = in[0x13Cu / 4u];
+    u32 orig_h2   = in[0x118u / 4u];
+    u32 orig_h3   = in[0x134u / 4u];
+    R356_TCALC_BASE_FN(in);
+    if (orig_nout >= 3u && tcalc_fill_16x9_src(in, 0x2Cu, 0x110u, orig_h2)) {
+        u32 nout = 3u;
+        if (orig_nout >= 4u && tcalc_fill_16x9_src(in, 0x34u, 0x12Cu, orig_h3))
+            nout = 4u;
+        in[0x13Cu / 4u] = nout;
     }
 }

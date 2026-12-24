@@ -1,4 +1,5 @@
-"""Build pure firmware-branch OpenGate + 3.5K/5.8K + Native 17^3 VFX MLUT 3D-LUT DmmCfg.bin, av-cam.bin and cpapp-b.bin.
+"""Build pure firmware-branch OpenGate + 3.5K/5.8K + Native 17^3 VFX MLUT 3D-LUT + DCAL + WFM2 + HSB + CDNG
+DmmCfg.bin, av-cam.bin and cpapp-b.bin.
 
 All inputs are supplied explicitly via CLI from your own local firmware backup;
 no Sony firmware binaries are bundled in this repository.
@@ -93,7 +94,7 @@ def emit_asm_bytes(lines: list[str], sym: str, data: bytes, align: int = 4):
 
 
 def build_dmmcfg(input_dmm: Path, output_dmm: Path) -> dict:
-    """Apply dmmwb4688_v1 (if stock) + dedicated Pool 0xaa (8 x 28.875 MB on parent 0x712) for 5.7K OG 0x43f."""
+    """Apply dmmwb4688_v1 (if stock) + HSB Fix A Pool 0x0b/0x0c expansion + dedicated Pool 0xaa (8 x 28.875 MB on parent 0x712) for 5.7K OG 0x43f."""
     raw = input_dmm.read_bytes()
     assert len(raw) == 42976, f"Unexpected DmmCfg.bin size: {len(raw)}"
     work = bytearray(raw)
@@ -117,25 +118,62 @@ def build_dmmcfg(input_dmm: Path, output_dmm: Path) -> dict:
     pos = 0x190
     all_pool_keys: set[int] = set()
     pool_count = 0
+    p0b_ins = p0c_ins = None
+    p0b_entry = p0c_entry = None
+    p0b_entries_all = p0c_entries_all = None
     while True:
-        _, _, parent, _ = struct.unpack_from("<4I", work, pos)
+        _, _, parent, pid = struct.unpack_from("<4I", work, pos)
         if parent == 0xFFFFFFFF:
             end_pools_off = pos
             break
         pool_count += 1
         cur = pos + 80
+        ents = []
         while True:
-            _, _, ek, _, _ = struct.unpack_from("<5I", work, cur)
+            e = struct.unpack_from("<5I", work, cur)
+            e_off = cur
             cur += 20
-            if ek == 0xFFFFFFFF:
+            if e[2] == 0xFFFFFFFF:
                 break
-            all_pool_keys.add(ek)
+            all_pool_keys.add(e[2])
+            ents.append((e_off, e))
+        if pid == 0x0B:
+            ks = [(o, e) for o, e in ents if e[2] == 0x006A]
+            assert len(ks) == 7 and all(e == (0, 8, 0x006A, 0x0002F000, 0x10F) for _, e in ks)
+            p0b_ins = ks[-1][0] + 20
+            p0b_entry = struct.pack("<5I", *ks[0][1])
+            last_i = max(idx for idx, (_, e) in enumerate(ents) if e[2] == 0x006A)
+            p0b_entries_all = [e for _, e in ents[:last_i + 1]] + [ks[0][1]] * 3 + [e for _, e in ents[last_i + 1:]]
+        elif pid == 0x0C:
+            ks = [(o, e) for o, e in ents if e[2] == 0x0203]
+            assert len(ks) == 4 and all(e == (0, 8, 0x0203, 0x002AA000, 0x10F) for _, e in ks)
+            p0c_ins = ks[-1][0] + 20
+            p0c_entry = struct.pack("<5I", *ks[0][1])
+            last_i = max(idx for idx, (_, e) in enumerate(ents) if e[2] == 0x0203)
+            p0c_entries_all = [e for _, e in ents[:last_i + 1]] + [ks[0][1]] * 3 + [e for _, e in ents[last_i + 1:]]
         pos = cur
     assert end_pools_off == 0x922C and pool_count == 169
+    assert p0b_ins == 0x1DB0 and p0c_ins == 0x251C and p0b_ins < p0c_ins < end_pools_off
     assert 0x8FF not in all_pool_keys
+
+    # Verify exact Sony alignment calculator (0x00afef78) for expanded Pool 0x0b (Arena 0x21 99 MiB)
+    # and Pool 0x0c (Arena 0x22 96 MiB) — zero arena overflow (+2.506 MiB / +2.768 MiB slack).
+    def sony_align_footprint(entries: list[tuple[int, int, int, int, int]], arena_base: int) -> int:
+        cur_off = 0
+        for _, w1, _, sz, _ in entries:
+            align = (1 << w1) if w1 < 32 else 0
+            cur_off = ((cur_off + arena_base - 1 + align) & (-align)) - arena_base + sz
+        return cur_off
+
+    p0b_aligned = sony_align_footprint(p0b_entries_all, 0x1B800000)
+    p0c_aligned = sony_align_footprint(p0c_entries_all, 0x39F00000)
+    assert p0b_aligned == 0x0607E800 <= 0x06300000, hex(p0b_aligned)
+    assert p0c_aligned == 0x05D3B800 <= 0x06000000, hex(p0c_aligned)
 
     # Dedicated Pool 0xaa (pid=170, parent=0x712=231.00 MB DDR Ch0, mb=ALL 1, key=0x8ff):
     # 8 x 0x01ce0000 (28.875 MB, sum = 231.00 MB) prevents 5.7K OG S-Log3 / 3D LUT 0xffff8026 DMM starvation.
+    # HSB Fix A adds +3 slots to Pool 0x0b (+60 B) and +3 slots to Pool 0x0c (+60 B) -> +380 B total;
+    # drop 25 dead single-key unit rows (-400 B) + 20 B trailing pad to preserve exact 42,976 B size.
     pool_aa = bytearray()
     pool_aa += struct.pack("<4I", 0, 0, 0x712, 0xAA)
     pool_aa += bytes([1] * 64)
@@ -168,8 +206,8 @@ def build_dmmcfg(input_dmm: Path, output_dmm: Path) -> dict:
         i for i, (m, _, ks) in enumerate(units)
         if len(ks) == 1 and ks[0] not in all_pool_keys and m != 0x446
     ]
-    assert len(dead_indices) >= 17
-    drop_set = set(dead_indices[:17])
+    assert len(dead_indices) >= 25
+    drop_set = set(dead_indices[:25])
 
     new_units = bytearray()
     remapped_43f = False
@@ -188,13 +226,21 @@ def build_dmmcfg(input_dmm: Path, output_dmm: Path) -> dict:
     new_units += struct.pack("<2I", 0xFFFFFFFF, 0)
 
     out = bytearray()
-    out += work[:end_pools_off]
+    out += work[:p0b_ins]
+    out += p0b_entry * 3
+    out += work[p0b_ins:p0c_ins]
+    out += p0c_entry * 3
+    out += work[p0c_ins:end_pools_off]
     out += pool_aa
     out += work[end_pools_off:0x927C]
     out += new_units
     out += ver_info
-    out += bytes(12)
+    out += bytes(20)
     assert len(out) == 42976, f"Unexpected rebuilt DmmCfg.bin size: {len(out)}"
+    pat_1578 = struct.pack("<10I", 0, 7, 1578, 0x25B480, 271, 0, 7, 1578, 0x25B480, 271)
+    assert out.find(pat_1578) + 40 == 0x3F84, hex(out.find(pat_1578) + 40)
+    assert struct.unpack_from("<I", out, 0x7DFC + 0x78)[0] == 33003520
+    assert struct.unpack_from("<I", out, 0x7E10 + 0x78)[0] == 33003520
 
     output_dmm.parent.mkdir(parents=True, exist_ok=True)
     output_dmm.write_bytes(out)
@@ -202,6 +248,9 @@ def build_dmmcfg(input_dmm: Path, output_dmm: Path) -> dict:
         "input_sha256": sha_bytes(raw),
         "output_sha256": sha_bytes(bytes(out)),
         "bytes": len(out),
+        "k60_key1578_end_offset": "0x3f84",
+        "pool_0x0b_hsb": {"pid": 0x0B, "parent": "0x21", "key": "0x6a", "count": 10, "unit_bytes": 0x0002F000},
+        "pool_0x0c_hsb": {"pid": 0x0C, "parent": "0x22", "key": "0x203", "count": 7, "unit_bytes": 0x002AA000},
         "pool_0xaa": {"pid": 0xAA, "parent": "0x712", "key": "0x8ff", "count": 8, "unit_bytes": 0x01CE0000},
     }
 
@@ -209,6 +258,7 @@ def build_dmmcfg(input_dmm: Path, output_dmm: Path) -> dict:
 def build_avcam(input_av: Path, output_av: Path, zig: str, *, include_ff_proxy_hooks: bool = True) -> dict:
     raw = input_av.read_bytes()
     assert not any(raw[AV_CAVE_LO:AV_CAVE_HI]), "AV cave 0xce8000..0xcf4000 not zero"
+    assert not any(raw[0xCF4000:0xD00000]), "AV cave 0xcf4000..0xd00000 not zero"
 
     d4k = read_json(DESIGNS / "ogfile2560_hs_s_v2.json")
     d57 = read_json(DESIGNS / "ogfile57r300m1_v4.json")
@@ -421,6 +471,11 @@ def build_avcam(input_av: Path, output_av: Path, zig: str, *, include_ff_proxy_h
         assert av_out[off:off + 4] == bytes.fromhex("3f013c71"), (hex(off), av_out[off:off + 4].hex())
         av_out[off:off + 4] = bytes.fromhex("3f013671")
 
+    # Verify stock 0x02fc7c / 0x0300a8 and 0xcf4000..0xd00000 remain untouched
+    assert av_out[0x02FC7C:0x02FC80] == bytes.fromhex("23d10a94")
+    assert av_out[0x0300A8:0x0300AC] == bytes.fromhex("28d00a94")
+    assert not any(av_out[0xCF4000:0xD00000])
+
     output_av.parent.mkdir(parents=True, exist_ok=True)
     output_av.write_bytes(av_out)
     return {
@@ -442,6 +497,8 @@ def build_cp(
     include_shutter_burst: bool = True,
     include_autoreview_cl: bool = True,
     include_wfm2: bool = True,
+    include_hsb: bool = True,
+    include_cdng: bool = True,
 ) -> dict:
     raw = input_cp.read_bytes()
     assert not any(raw[CP_RX_LO - CP_BASE:CP_RX_HI - CP_BASE]), "CP RX cave 0x10a000..0x10d000 not zero"
@@ -580,7 +637,7 @@ def build_cp(
             "cp_ret_4456b8": 0x004456B9, "cp_fn_110180": 0x00110181,
             "cp_fn_446d7c": 0x00446D7D, "cp_fn_113b48": 0x00113B49,
             "cp_fn_464ce8": 0x00464CE9, "cp_fn_44b8d8": 0x0044B8D9,
-            "cp_ret_4302a2": 0x004302A3, "cp_ret_430a34": 0x00430A35,
+            "cp_ret_430a34": 0x00430A35,
             "cp_ret_430b68": 0x00430B69, "cp_ret_a1c7d4": 0x00A1C7D5,
             "cp_ret_89b040": 0x0089B041, "cp_ret_10eb34": 0x0010EB35,
             "cp_fn_6db656": 0x006DB657, "cp_fn_6db6ea": 0x006DB6EB,
@@ -590,9 +647,7 @@ def build_cp(
             "cp_fn_a1b8d8": 0x00A1B8D9, "cp_fn_42f000": 0x0042F001,
             "cp_fn_7d9472": 0x007D9473, "cp_ret_7dda98": 0x007DDA99,
             "cp_fn_7dc8ee": 0x007DC8EF, "cp_fn_10d272": 0x0010D273,
-            "cp_fn_11b680": 0x0011B681, "cp_fn_110020": 0x00110021,
-            "cp_fn_11a690": 0x0011A691, "cp_fn_112906": 0x00112907,
-            "cp_fn_113138": 0x00113139, "cp_fn_113214": 0x00113215,
+            "cp_fn_11b680": 0x0011B681, "cp_fn_113138": 0x00113139,
             "cp_fn_a21354": 0x00A21355,
         }
         cp_ld = work / "og_cp.ld"
@@ -632,6 +687,7 @@ def build_cp(
             "og_hot_r356_yc_mode_id_tail",
             "og_cp_r356_yc_capture_hold", "og_cp_r356_yc_commit_live", "og_cp_r356_on_commit",
             "og_cp_r356_4slot_proxy", "og_cp_r356_tcalc_proxy",
+            "og_cp_apply_4slot_proxy_target", "og_cp_r356_tcalc_proxy_target",
             "og_cp_ddx_project", "og_cp_ddx_load_hook", "og_cp_ddx_invalidate_obj",
         ]
         cp_elf = work / "og_cp.elf"
@@ -731,6 +787,7 @@ def build_cp(
                 "k60_mlut_ei_gain_bridge", "k60_mlut_user_lut_bridge", "k60_mlut_off_bridge",
                 "k60_mlut_frame_bridge", "k60_mlut_preserve_bridge", "k60_mlut_preserve_e8e_bridge",
                 "k60_mlut_uipc_bridge",
+                "k60_4kff_apply_4slot", "k60_4kff_tcalc_patch",
                 "k58_slvsec_policy_bridge", "k58_arfocus_window_bridge", "k58_upm_mode_bridge",
                 "k58_upm_check_bridge", "k58_zpd_range_bridge", "k58_zaf_table_bridge",
                 "k58_defaults_bridge", "k58_main_descriptor_bridge", "k58_log_index_bridge",
@@ -748,7 +805,6 @@ def build_cp(
                 "k60_stream_bridge_ipl0key", "k60_stream_bridge_ipl1key", "k60_stream_bridge_ipl2key",
                 "k60_stream_bridge_subout", "k60_pfr_read_group_row_bridge",
                 "k58_ddx_load_call_bridge", "k58_ddx_upd_call_bridge", "k58_ddx_clr_call_bridge",
-                "dcal_cmd4000_main_bridge", "dcal_cmd4000_pre_bridge",
                 "dcal_vph_rgb_gain_bridge", "dcal_vph_mtx2_bridge", "dcal_vph_gamma_bridge",
             ]
             if include_autoreview_cl:
@@ -758,8 +814,94 @@ def build_cp(
                     "wfm2_cp_opd_publish_bridge", "wfm2_cp_vsync_arm_bridge",
                     "wfm2_cp_vdf_div_bridge", "wfm2_cp_notify_bridge", "wfm2_cp_orient_rx_bridge",
                 ])
+            if include_hsb:
+                ext_roots.extend([
+                    "hsb_cmd4000_main_bridge", "hsb_cmd4000_pre_bridge",
+                    "hsb_calc_interval_bridge", "hsb_opt_dispatch_bridge",
+                ])
+            if include_cdng:
+                ext_roots.extend([
+                    "cdng_bridge_raw_sel", "cdng_bridge_dmm_alloc", "cdng_bridge_frame_done",
+                    "cdng_bridge_enc_type", "cdng_gate_stby_fr",
+                    "cdng_cmd4000_main_bridge", "cdng_cmd4000_pre_bridge",
+                    "cdng_cp_ipc_precheck", "cdng_cp_ipc_handle",
+                ])
+
             dcal_dir = HERE.parent / "display-color-calibration"
             wfm2_dir = HERE.parent / "exposure-waveform-v2"
+            hsb_dir = HERE.parent / "high-speed-burst"
+            cdng_dir = HERE.parent / "cinemadng-raw-video"
+            CDNG_GATES_VA = 0x00F31FB0
+            CDNG_GATES_HI = 0x00F32000
+
+            ext_sources = [
+                str(HERE / "vfx_mlut.c"), str(HERE / "vfx_mlut_hooks.S"),
+                str(HERE / "hs58k_catalog.c"), str(HERE / "hs58k_hooks.S"),
+                str(HERE / "hs58k_splitee.c"), str(HERE / "hs58k_pipeline.c"), str(HERE / "hs58k_pipeline_hooks.S"),
+                str(dcal_dir / "dcal_cp.c"), str(dcal_dir / "dcal_cp_hooks.S"),
+            ]
+            ext_inc_dirs = [str(HERE), str(dcal_dir)]
+            if include_autoreview_cl:
+                ext_sources.extend([str(HERE / "autoreview_cl.c"), str(HERE / "autoreview_cl_hooks.S")])
+            if include_wfm2:
+                ext_sources.extend([str(wfm2_dir / "wfm2_cp.c"), str(wfm2_dir / "wfm2_cp_hooks.S")])
+                ext_inc_dirs.append(str(wfm2_dir))
+            if include_hsb:
+                ext_sources.extend([str(hsb_dir / "hsb_cp.c"), str(hsb_dir / "hsb_cp_hooks.S")])
+                ext_inc_dirs.append(str(hsb_dir))
+            if include_cdng:
+                ext_sources.extend([str(cdng_dir / "cdng_cp.c"), str(cdng_dir / "cdng_cp_hooks.S")])
+                ext_inc_dirs.append(str(cdng_dir))
+
+            # Mainline CMD 0x4000 chains hsb -> cdng -> dcal_cmd4000_*_tramp -> og_gate.
+            # When building without both HSB and CDNG, emit minimal 16 B bridges into work dir.
+            cmd4000_ld_syms = ""
+            if include_hsb:
+                cmd4000_main_head = "hsb_cmd4000_main_bridge"
+                cmd4000_pre_head = "hsb_cmd4000_pre_bridge"
+                if include_cdng:
+                    cmd4000_ld_syms += (
+                        "hsb_cmd4000_main_next_sym  = cdng_cmd4000_main_bridge | 1;\n"
+                        "hsb_cmd4000_pre_next_sym   = cdng_cmd4000_pre_bridge | 1;\n"
+                        "cdng_cmd4000_main_next_sym = dcal_cmd4000_main_tramp | 1;\n"
+                        "cdng_cmd4000_pre_next_sym  = dcal_cmd4000_pre_tramp | 1;\n"
+                    )
+                else:
+                    cmd4000_ld_syms += (
+                        "hsb_cmd4000_main_next_sym  = dcal_cmd4000_main_tramp | 1;\n"
+                        "hsb_cmd4000_pre_next_sym   = dcal_cmd4000_pre_tramp | 1;\n"
+                    )
+            elif include_cdng:
+                cmd4000_main_head = "cdng_cmd4000_main_bridge"
+                cmd4000_pre_head = "cdng_cmd4000_pre_bridge"
+                cmd4000_ld_syms += (
+                    "cdng_cmd4000_main_next_sym = dcal_cmd4000_main_tramp | 1;\n"
+                    "cdng_cmd4000_pre_next_sym  = dcal_cmd4000_pre_tramp | 1;\n"
+                )
+            else:
+                cmd4000_main_head = "dcal_standalone_cmd4000_main_bridge"
+                cmd4000_pre_head = "dcal_standalone_cmd4000_pre_bridge"
+                ext_roots.extend([cmd4000_main_head, cmd4000_pre_head])
+                dcal_br_S = work / "dcal_standalone_cmd4000_bridges.S"
+                dcal_br_S.write_text(
+                    ".syntax unified\n.arch armv7-a\n.thumb\n"
+                    '.section .text.vfx_mlut_bridges,"ax",%progbits\n'
+                    ".global dcal_standalone_cmd4000_main_bridge\n.thumb_func\n"
+                    "dcal_standalone_cmd4000_main_bridge:\n    ldr.w pc, 1f\n    .balign 4\n1:  .word dcal_cmd4000_main_tramp\n"
+                    ".global dcal_standalone_cmd4000_pre_bridge\n.thumb_func\n"
+                    "dcal_standalone_cmd4000_pre_bridge:\n    ldr.w pc, 1f\n    .balign 4\n1:  .word dcal_cmd4000_pre_tramp\n",
+                    encoding="ascii",
+                )
+                ext_sources.append(str(dcal_br_S))
+
+            cdng_ld_head = (
+                "PROVIDE(stock_dmm_alloc   = 0x0042c725);\n"
+                "PROVIDE(stock_l1_done     = 0x00452a69);\n"
+            ) if include_cdng else ""
+            cdng_ld_sec = (
+                f"  .cdng_gates {CDNG_GATES_VA:#x} : {{ KEEP(*(.cdng_gates*)) }}\n"
+                f'  ASSERT(. <= {CDNG_GATES_HI:#x}, "cdng_gates overflow 0x00f31fb0..0x00f32000")\n'
+            ) if include_cdng else ""
             ext_res_ld = work / "cp_ext_res.ld"
             ext_res_ld.write_text(
                 f"og_gate_outwh_sym         = {(syms['og_gate_outwh'] | 1):#x};\n"
@@ -768,34 +910,27 @@ def build_cp(
                 f"og_gate_ddx_clr_sym       = {(syms['og_gate_ddx_clear_user'] | 1):#x};\n"
                 f"og_gate_cmd4000_main_sym  = {(syms['og_gate_cmd4000_main'] | 1):#x};\n"
                 f"og_gate_cmd4000_pre_sym   = {(syms['og_gate_cmd4000_pre'] | 1):#x};\n"
-                f"SECTIONS {{\n  .text {EXT_TEXT_VA:#x} : {{\n"
-                f"    *(.text.vfx_mlut_bridges)\n    *(.text.k58_hooks)\n    *(.text.k58_bridges)\n  }}\n"
-                f'  ASSERT(. <= {EXT_TEXT_HI:#x}, "cp_ext .text bridge overflow")\n'
-                f"  .stream {EXT_STREAM_VA:#x} : {{ *(.text*) *(.rodata*) }}\n"
-                f'  ASSERT(SIZEOF(.stream) <= {EXT_STREAM_SZ:#x}, "cp_ext .stream overflow")\n'
-                f"  .bss {EXT_BSS_VA:#x} (NOLOAD) : {{ *(.bss.bound) *(.bss*) *(COMMON) }}\n"
-                f'  ASSERT(SIZEOF(.bss) <= 0x800 && ADDR(.bss) == {EXT_BSS_VA:#x}, "cp_ext .bss contract")\n'
-                f'  .data : {{ *(.data*) }}\n  ASSERT(SIZEOF(.data) == 0, "cp_ext .data must be empty")\n'
-                f"  /DISCARD/ : {{ *(.ARM.attributes) *(.note*) *(.comment*) }}\n}}\n",
+                + cdng_ld_head
+                + cmd4000_ld_syms
+                + f"SECTIONS {{\n{cdng_ld_sec}"
+                + f"  .text {EXT_TEXT_VA:#x} : {{\n"
+                + f"    *(.text.vfx_mlut_bridges)\n    *(.text.k58_hooks)\n    *(.text.k58_bridges)\n  }}\n"
+                + f'  ASSERT(. <= {EXT_TEXT_HI:#x}, "cp_ext .text bridge overflow")\n'
+                + f"  .stream {EXT_STREAM_VA:#x} : {{ *(.cdng_stream*) *(.text*) *(.rodata*) }}\n"
+                + f'  ASSERT(SIZEOF(.stream) <= {EXT_STREAM_SZ:#x}, "cp_ext .stream overflow")\n'
+                + f"  .bss {EXT_BSS_VA:#x} (NOLOAD) : {{ *(.bss.bound) *(.bss*) *(COMMON) }}\n"
+                + f'  ASSERT(SIZEOF(.bss) <= 0x800 && ADDR(.bss) == {EXT_BSS_VA:#x}, "cp_ext .bss contract")\n'
+                + f'  .data : {{ *(.data*) }}\n  ASSERT(SIZEOF(.data) == 0, "cp_ext .data must be empty")\n'
+                + f"  /DISCARD/ : {{ *(.ARM.attributes) *(.note*) *(.comment*) }}\n}}\n",
                 encoding="ascii",
             )
             ext_res_elf_path = work / "cp_ext_res.elf"
-            ext_sources = [
-                str(HERE / "vfx_mlut.c"), str(HERE / "vfx_mlut_hooks.S"),
-                str(HERE / "hs58k_catalog.c"), str(HERE / "hs58k_hooks.S"),
-                str(HERE / "hs58k_splitee.c"), str(HERE / "hs58k_pipeline.c"), str(HERE / "hs58k_pipeline_hooks.S"),
-                str(dcal_dir / "dcal_cp.c"), str(dcal_dir / "dcal_cp_hooks.S"),
-            ]
-            if include_autoreview_cl:
-                ext_sources.extend([str(HERE / "autoreview_cl.c"), str(HERE / "autoreview_cl_hooks.S")])
-            if include_wfm2:
-                ext_sources.extend([str(wfm2_dir / "wfm2_cp.c"), str(wfm2_dir / "wfm2_cp_hooks.S")])
             run_cmd([
                 zig, "cc", "-target", "thumb-freestanding-eabi", "-mcpu=cortex_a9-neon-vfp3",
                 "-mfloat-abi=soft", "-Oz", "-g", "-ffreestanding", "-fno-builtin", "-fno-stack-protector",
                 "-fno-unwind-tables", "-fno-asynchronous-unwind-tables", "-fno-jump-tables",
                 "-ffunction-sections", "-fdata-sections", "-Wall", "-Wextra", "-Werror",
-                "-I", str(HERE), "-I", str(dcal_dir), "-I", str(wfm2_dir), "-nostdlib",
+                *(arg for d in ext_inc_dirs for arg in ("-I", d)), "-nostdlib",
                 "-Wl,--gc-sections", "-Wl,--build-id=none",
                 *(f"-Wl,-u,{s}" for s in ext_roots),
                 "-Wl,-T," + str(ext_res_ld),
@@ -808,11 +943,22 @@ def build_cp(
             assert not er_undef, f"Undefined CP ext symbols: {er_undef}"
             er_text = er_elf.get_section_by_name(".text").data()
             er_stream = er_elf.get_section_by_name(".stream").data()
+            er_cdng_gates = er_elf.get_section_by_name(".cdng_gates").data() if include_cdng else b""
             assert er_syms["k60_stream_bound"] == EXT_BSS_VA
             assert EXT_TEXT_VA + len(er_text) <= EXT_TEXT_HI and len(er_stream) <= EXT_STREAM_SZ
+            if include_cdng:
+                assert CDNG_GATES_VA + len(er_cdng_gates) <= CDNG_GATES_HI
+            # Build-time guard: k60_stream_select MUST tail-call stock 0x0042feb5 with original SP/r7/lr
+            sel_va = er_syms["k60_stream_select"] & ~1
+            sel_off = sel_va - EXT_STREAM_VA
+            assert (sel_va & 3) == 0 and sel_off >= 0 and sel_off + 28 <= len(er_stream)
+            assert "k60_stream_select_try" in er_syms
+            assert struct.unpack_from("<I", er_stream, sel_off + 24)[0] == 0x0042FEB5
             ext_bundle = {
                 "eb_entry": eb_entry, "eb_helper": eb_helper, "post_mmu_va": post_mmu_va,
                 "er_syms": er_syms, "er_text": er_text, "er_stream": er_stream,
+                "er_cdng_gates": er_cdng_gates, "cdng_gates_va": CDNG_GATES_VA, "cdng_gates_hi": CDNG_GATES_HI,
+                "cmd4000_main_head": cmd4000_main_head, "cmd4000_pre_head": cmd4000_pre_head,
             }
 
         shutter_bundle: dict | None = None
@@ -1032,9 +1178,24 @@ def build_cp(
         put_ext(0x0012814C, "f4ff5100", struct.pack("<I", 0x00522000))
         put_ext(0x001083EC, "ff1f04e3", struct.pack("<I", 0xE3031FFF))
         put_ext(0x00574CE4, "f43f05e3", struct.pack("<I", 0xE3063800))
+        if include_cdng:
+            cg_va, cg_hi = ext_bundle["cdng_gates_va"], ext_bundle["cdng_gates_hi"]
+            assert not any(cp_out[cg_va - CP_BASE:cg_hi - CP_BASE]), "0x00f31fb0..0x00f32000 not zero after .og_cp_gates3"
+            cp_out[cg_va - CP_BASE:cg_va - CP_BASE + len(ext_bundle["er_cdng_gates"])] = ext_bundle["er_cdng_gates"]
         cp_out[EXT_HELPER_VA - CP_BASE:EXT_HELPER_VA - CP_BASE + len(ext_bundle["eb_helper"])] = ext_bundle["eb_helper"]
         cp_out[EXT_TEXT_VA - CP_BASE:EXT_TEXT_VA - CP_BASE + len(ext_bundle["er_text"])] = ext_bundle["er_text"]
         cp_out[EXT_PAYLOAD - CP_BASE:EXT_PAYLOAD - CP_BASE + len(ext_bundle["er_stream"])] = ext_bundle["er_stream"]
+
+        # Bind .og_cp_gates3_code jump targets -> k60_4kff_apply_4slot & k60_4kff_tcalc_patch in .stream
+        for slot_sym, target_sym in (
+            ("og_cp_apply_4slot_proxy_target", "k60_4kff_apply_4slot"),
+            ("og_cp_r356_tcalc_proxy_target", "k60_4kff_tcalc_patch"),
+        ):
+            slot_va = syms[slot_sym]
+            target_va = er_syms[target_sym] | 1
+            assert EXT_STREAM_VA <= (target_va & ~1) < EXT_STREAM_VA + EXT_STREAM_SZ
+            assert CP_GATE3_LO <= slot_va < CP_GATE3_HI and (slot_va & 3) == 0
+            put_ext(slot_va, "00000000", struct.pack("<I", target_va))
 
         for sym_name, va, is_bl, old_hex in (
             ("k60_mlut_boot_bridge",         0x0150A66, True,  "86f19edb"),
@@ -1049,6 +1210,9 @@ def build_cp(
             ("k60_mlut_uipc_bridge",         0x0A64ACA, True,  "00f01bf8"),
         ):
             put_ext(va, old_hex, thumb_branch(va, er_syms[sym_name], link=is_bl))
+
+        # Playback LUT freeze guard: SequenceAsync_SetBaseSetting bypass SendVEF_SetEffectColorbar 0x0167
+        put_ext(0x001A3812, "04d1", bytes.fromhex("04e0"))
 
         for sym_name, va, old_hex in (
             ("k58_slvsec_policy_bridge",   0x3459BC, "53f14ef6"),
@@ -1092,15 +1256,48 @@ def build_cp(
             put_ext(va, old_hex, thumb_branch(va, er_syms[sym_name], link=is_bl))
 
         for sym_name, va, is_bl, prev_sym in (
-            ("k60_profile_rc_wh_bridge",  0x04456B4, False, "og_gate_outwh"),
-            ("k58_ddx_load_call_bridge",  0x07D9EA6, True,  "og_gate_ddx_load"),
-            ("k58_ddx_upd_call_bridge",   0x07DDA94, False, "og_gate_ddx_update"),
-            ("k58_ddx_clr_call_bridge",   0x07DA8B2, True,  "og_gate_ddx_clear_user"),
-            ("dcal_cmd4000_main_bridge",  0x03042E8, False, "og_gate_cmd4000_main"),
-            ("dcal_cmd4000_pre_bridge",   0x030C414, False, "og_gate_cmd4000_pre"),
+            ("k60_profile_rc_wh_bridge",       0x04456B4, False, "og_gate_outwh"),
+            ("k58_ddx_load_call_bridge",       0x07D9EA6, True,  "og_gate_ddx_load"),
+            ("k58_ddx_upd_call_bridge",        0x07DDA94, False, "og_gate_ddx_update"),
+            ("k58_ddx_clr_call_bridge",        0x07DA8B2, True,  "og_gate_ddx_clear_user"),
+            (ext_bundle["cmd4000_main_head"],  0x03042E8, False, "og_gate_cmd4000_main"),
+            (ext_bundle["cmd4000_pre_head"],   0x030C414, False, "og_gate_cmd4000_pre"),
         ):
             prev_ins = thumb_branch(va, syms[prev_sym], link=is_bl)
             put_ext(va, prev_ins.hex(), thumb_branch(va, er_syms[sym_name], link=is_bl))
+
+        if include_hsb:
+            put_ext(0x00415EC0, "00f064f8", thumb_branch(0x00415EC0, er_syms["hsb_calc_interval_bridge"], link=True))
+            for hsb_va, hsb_old in (
+                (0x0041062A, "0ef03ffd"),
+                (0x00421092, "b0f5206f"),
+                (0x00420B50, "28f158f3"),
+                (0x004053F8, "90f87e00"),
+                (0x004050CA, "95f87e00"),
+                (0x003F2CD8, "d7f808a0"),
+                (0x00772CBA, "c5f8f800"),
+                (0x003F374E, "e5f188f6"),
+                (0x00A0548C, "d3f7e9ff"),
+                (0x003F3EAA, "67f124ee"),
+                (0x003F19F6, "e7f134f5"),
+                (0x00A05C96, "d3f710fc"),
+                (0x0041DF5A, "0cf2e0f4"),
+                (0x0041DF9A, "0cf2c0f4"),
+                (0x00445F18, "28f018ff"),
+                (0x00449776, "25f0e9fa"),
+                (0x00A0B356, "50f7cee3"),
+            ):
+                put_ext(hsb_va, hsb_old, thumb_branch(hsb_va, er_syms["hsb_opt_dispatch_bridge"], link=True))
+
+        if include_cdng:
+            for sym_name, va, old_hex in (
+                ("cdng_bridge_raw_sel",    0x00431CFC, "dbf8e460"),
+                ("cdng_bridge_dmm_alloc",  0x00A1FFE0, "0cf6a0f3"),
+                ("cdng_bridge_frame_done", 0x0043B54C, "17f08cfa"),
+                ("cdng_bridge_enc_type",   0x0043AF50, "4bf80010"),
+                ("cdng_gate_stby_fr",      0x00A1E628, "91f87a10"),
+            ):
+                put_ext(va, old_hex, thumb_branch(va, er_syms[sym_name], link=True))
 
         for sym_name, va, off_b in (
             ("k60_stream_bridge_receiver", 0x02411B8, 0xE8),
@@ -1210,6 +1407,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-shutter-burst", action="store_true", help="Omit hardware-safe async burst shutter sound retrigger on cpapp-b.bin")
     parser.add_argument("--no-autoreview-cl", action="store_true", help="Omit Auto Review (PreReview) Custom Creative Look fix on cpapp-b.bin")
     parser.add_argument("--no-wfm2", action="store_true", help="Omit Real-Time Exposure Waveform V2 CP collector hooks on cpapp-b.bin")
+    parser.add_argument("--no-hsb", action="store_true", help="Omit High-Speed Continuous Burst (20/30fps) CP hooks on cpapp-b.bin")
+    parser.add_argument("--no-cdng", action="store_true", help="Omit Internal CinemaDNG RAW Video CP hooks on cpapp-b.bin")
     args = parser.parse_args(argv)
 
     summary = {}
@@ -1227,6 +1426,8 @@ def main(argv: list[str] | None = None) -> int:
             include_shutter_burst=not args.no_shutter_burst,
             include_autoreview_cl=not args.no_autoreview_cl,
             include_wfm2=not args.no_wfm2,
+            include_hsb=not args.no_hsb,
+            include_cdng=not args.no_cdng,
         )
     if not summary:
         parser.error("Provide at least one of --input-dmm, --input-av, or --input-cp")
