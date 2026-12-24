@@ -11,7 +11,22 @@ PUBLIC_BOOT = {
     "fastboot/assets/fastboot.bin": "330ac322bd0e40a7bb4974f69a2667e7d59a25e59c1322339690f30a3ceadbdc",
     "fastboot/assets/uart_boot.ino.uf2": "c004d752536981aee731a5211dc4b631959a3f98f5c9a0426e89c4791aad2fb1",
 }
+WORKER = "no-fastboot-install/software/app/rpc_worker/libJit_template.so"
 BLOCKED = {".bin", ".img", ".uf2", ".dat", ".exe", ".dll", ".cat", ".pfx", ".p12", ".zip", ".7z", ".tar", ".so", ".key"}
+
+CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`)[^\n]+?(?<!`)\1(?!`)")
+
+
+def local_links(text):
+    """Local Markdown link targets without anchors; code such as `vt[0](0x0690)` is not a link."""
+    links = re.findall(r"\]\(([^\s)]+)\)", CODE_SPAN.sub("", text))
+    return [link.split("#")[0] for link in links if "://" not in link and not link.startswith("#")]
+
+
+def published_binaries():
+    """Binaries that belong in Git, with their hash; build_worker.py records the worker's in its manifest."""
+    worker = json.loads((ROOT / WORKER).with_name("worker_manifest.json").read_text("utf-8"))
+    return {**PUBLIC_BOOT, WORKER: worker["template"]["sha256"]}
 
 
 def check():
@@ -24,15 +39,16 @@ def check():
             if row["path"] not in paths:
                 errors.append("Native sound source missing from publication set: " + row["path"])
     manifest = json.loads((ROOT / "keys/published/fingerprints.json").read_text("utf-8"))
+    binaries = published_binaries()
     for relative in paths:
         path = ROOT / relative
         if not path.is_file():
             errors.append(f"Missing publication file: {relative}")
             continue
         data = path.read_bytes()
-        if relative in PUBLIC_BOOT:
-            if hashlib.sha256(data).hexdigest() != PUBLIC_BOOT[relative]:
-                errors.append(f"Published boot asset changed: {relative}")
+        if relative in binaries:
+            if hashlib.sha256(data).hexdigest() != binaries[relative]:
+                errors.append(f"Published binary changed: {relative}")
             continue
         if path.is_symlink() or getattr(path, "is_junction", lambda: False)():
             errors.append(f"Linked publication file: {relative}")
@@ -56,10 +72,8 @@ def check():
             if ("G:" + "/AIwork/") in text or ("G:" + "\\AIwork\\") in text:
                 errors.append(f"Private workspace path: {relative}")
             if path.suffix.lower() == ".md":
-                for link in re.findall(r"\]\(([^\s)]+)\)", text):
-                    if "://" in link or link.startswith("#"):
-                        continue
-                    target = (path.parent / link.split("#")[0]).resolve()
+                for link in local_links(text):
+                    target = (path.parent / link).resolve()
                     if not target.is_relative_to(ROOT) or not target.exists():
                         errors.append(f"Broken local link in {relative}: {link}")
     from cryptography.hazmat.primitives import serialization, hashes
