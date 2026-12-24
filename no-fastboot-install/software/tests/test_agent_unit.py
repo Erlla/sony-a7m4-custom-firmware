@@ -152,6 +152,25 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(result['diagnostic']['original_error'], 'original read error')
         self.assertNotIn('traceback', result['diagnostic'])
 
+    def test_failed_read_offers_usb_restore_and_then_ends_the_task(self):
+        value = self.prepared()
+        self.submit(value)
+        folder = Path(os.environ['M4_TOOL_DATA_ROOT']) / 'sessions' / value['job'] / 'workflow'
+
+        def fail_reading(*args, **kwargs):
+            api.atomic_json(folder / 'flows' / ('f' * 32) / 'flow.json', dict(phase='READ_REJECTED_COMPLETE', firmware_written=False))
+            api.atomic_json(folder / 'flow.json', dict(flow='f' * 32))
+            raise OSError('USB timeout')
+
+        stopped = self.dispatch(value, fail_reading)
+        self.assertEqual(stopped['pending']['answers'], ['restore-usb'])
+        self.assertEqual(stopped['diagnostic']['original_error'], 'USB timeout')
+        self.assertFalse(coord.current()['closed'])
+        api.submit(self.store, self.host, 'recover-usb', value['job'], stopped['pending']['id'], 'restore-usb')
+        done = self.dispatch(value, lambda action, **k: dict(phase='USB_RESTORE_COMPLETE' if action == 'recover-usb' else 'X'))
+        self.assertEqual(done['status'], 'FINISHED')
+        self.assertTrue(coord.current()['closed'])
+
     def test_windows_restart_requires_restart_answer(self):
         value = self.prepared()
         self.submit(value)

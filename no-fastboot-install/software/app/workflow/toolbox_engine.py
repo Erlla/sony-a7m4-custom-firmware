@@ -412,6 +412,9 @@ def run_oneclick(
             phase = "WINDOWS_RESTART_REQUIRED" if getattr(error, "reason", None) == "WINDOWS_RESTART_REQUIRED" else "CONNECTION_STOPPED"
         elif not value.get("device_started"):
             phase = "CANCELLED_BEFORE_DEVICE"
+        elif value["phase"] in ("PATCH_RUNNING", "READ_STARTING"):
+            # Stopped while connecting or reading p1: p1 and dat4 are unchanged, so only the USB connection needs restoring.
+            phase = "READ_REJECTED_COMPLETE"
         else:
             phase = "REVIEW_REQUIRED"
         save_failure(lambda p, **f: flow_state.save(value, p, **f), error, phase, failed_stage=value.get("phase", "PREPARING"))

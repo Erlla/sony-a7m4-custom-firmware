@@ -417,6 +417,46 @@ class RpcClientAndEngineTests(unittest.TestCase):
         self.assertEqual(bytes(sess.p1), p1_orig)
         self.assertNotIn(rpc_client.OP_WRITE_DAT4, sess.ops_seen)
         self.assertNotIn(rpc_client.OP_P1_COMMIT, sess.ops_seen)
+        self.assertEqual(self._saved_phase(), "READ_REJECTED_COMPLETE")
+
+    def _saved_phase(self) -> str:
+        root = self.root / "workflow"
+        flow = json.loads((root / "flow.json").read_text("utf-8"))["flow"]
+        return json.loads((root / "flows" / flow / "flow.json").read_text("utf-8"))["phase"]
+
+    def _run_oneclick_failing_in(self, method: str):
+        p1_orig = b"\x33" * (200 * 1024)
+        sess = FakeCameraSession(p1_orig, dat4_ver="6.02")
+
+        class FakeProvider:
+            def check(self): return dict(passed=True)
+            def preflight(self, folder): pass
+            def bind(self, folder): pass
+            @contextmanager
+            def session(self, folder):
+                yield sess
+
+        with patch.object(toolbox_engine, "backups_root", return_value=self.root / "backups"), \
+             patch.object(toolbox_engine, "inspect_p1", return_value=dict(
+                 trust_label="官方原厂", lineage="stock", trust_state="stock_key_gate", bypass_ready=False)), \
+             patch.object(rpc_client.WorkerClient, method, side_effect=OSError("USB timeout")), \
+             patch.object(toolbox_engine.flow_state, "PRIVATE", self.root / "workflow"), \
+             patch.object(toolbox_engine.flow_state, "POINTER", self.root / "workflow/flow.json"), \
+             patch("standalone_usb_restore.require_clear", return_value=None), \
+             self.assertRaisesRegex(OSError, "USB timeout"):
+            (self.root / "backups").mkdir(exist_ok=True)
+            toolbox_engine.run_oneclick(provider_factory=FakeProvider, template_bytes=self.tpl)
+        return sess
+
+    def test_oneclick_read_failure_before_any_write_lets_the_user_restore_usb(self):
+        sess = self._run_oneclick_failing_in("read_partition_bytes")
+        self.assertNotIn(rpc_client.OP_WRITE_DAT4, sess.ops_seen)
+        self.assertNotIn(rpc_client.OP_P1_COMMIT, sess.ops_seen)
+        self.assertEqual(self._saved_phase(), "READ_REJECTED_COMPLETE")
+
+    def test_oneclick_failure_once_a_write_may_have_started_still_needs_review(self):
+        self._run_oneclick_failing_in("write_dat4")
+        self.assertEqual(self._saved_phase(), "REVIEW_REQUIRED")
 
     def test_set_version_and_backups_sd_and_pc(self):
         p1_orig = b"\x55" * (300 * 1024)
