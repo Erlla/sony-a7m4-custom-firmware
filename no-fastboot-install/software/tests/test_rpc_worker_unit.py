@@ -4,12 +4,14 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import struct
 import sys
 import tempfile
 import unittest
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 SOFTWARE = Path(__file__).resolve().parents[1]
@@ -78,7 +80,9 @@ class _FakeCameraError(RuntimeError):
 class FakeCameraSession:
     """In-memory deterministic A7M4 Jiritsu + RPC worker simulator."""
 
-    def __init__(self, p1_bytes: bytes, dat4_ver: str = "6.02", *, sd_error: int = 0, sd_flags: int = 1):
+    def __init__(self, p1_bytes: bytes, dat4_ver: str = "6.02", *, sd_error: int = 0, sd_flags: int = 1,
+                 names=("cnflasha1", "cnflasha2", "cnflasha8"), fail_read_at: int | None = None,
+                 changing: bool = False, setting_mounted: bool = True):
         self.wire = type("W", (), {"healthy": True})()
         self.files: dict[str, bytes] = {}
         self.selected: str | None = None
@@ -86,6 +90,11 @@ class FakeCameraSession:
         self.dat4 = bytearray(version_bcd.encode_bcd(dat4_ver))
         self.sd_error = sd_error
         self.sd_flags = sd_flags
+        self.names = names
+        self.fail_read_at = fail_read_at
+        self.changing = changing
+        self.setting_mounted = setting_mounted
+        self.targets: list[str] = []
         self.job_dir: str | None = None
         self.nonce: bytes | None = None
         self.expected_seq = 1
@@ -165,9 +174,9 @@ class FakeCameraSession:
             txt = (
                 "===PARTITIONS===\n"
                 "major minor #blocks name\n"
-                " 252 129 24512 cnflasha1\n"
-                " 252 2 65536 nflasha2\n"
-                " 252 8 32768 nflasha8\n"
+                f" 252 129 24512 {self.names[0]}\n"
+                f" 252 2 65536 {self.names[1]}\n"
+                f" 252 8 32768 {self.names[2]}\n"
                 "\n===MOUNTINFO===\n"
                 "10 1 252:2 / /setting rw,relatime - vfat /dev/nflasha2 rw\n"
             ).encode("utf-8")
@@ -175,18 +184,26 @@ class FakeCameraSession:
             data_len = total_size = len(txt)
             r_sha_a = hashlib.sha256(txt).digest()
         elif op == rpc_client.OP_READ_BLOCK:
-            assert target == "cnflasha1"
-            total_size = len(self.p1)
-            chunk = bytes(self.p1[offset:offset + length])
-            self.files[f"{self.job_dir}/out.bin"] = chunk
-            data_len = len(chunk)
-            r_sha_a = hashlib.sha256(chunk).digest()
+            if offset == 0:
+                self.targets.append(target)
+            if self.fail_read_at is not None and offset >= self.fail_read_at:
+                raise _FakeCameraError(0x10000004)
+            if target in self.names:
+                total_size = len(self.p1)
+                chunk = bytes(self.p1[offset:offset + length])
+                self.files[f"{self.job_dir}/out.bin"] = chunk
+                data_len = len(chunk)
+                r_sha_a = hashlib.sha256(chunk).digest()
+            else:
+                err = -40  # /dev/nflashaN is a link to cnflashaN; the worker opens with O_NOFOLLOW
         elif op == rpc_client.OP_HASH_BLOCK:
             total_size = len(self.p1)
-            r_sha_a = hashlib.sha256(self.p1).digest()
+            r_sha_a = hashlib.sha256(self.p1 + b"changed" * self.changing).digest()
         elif op == rpc_client.OP_WRITE_DAT4:
             exp_old, new_v = sha_a[:2], sha_a[2:4]
-            if bytes(self.dat4) != exp_old:
+            if not self.setting_mounted:
+                err = -19
+            elif bytes(self.dat4) != exp_old:
                 err = -84
                 r_sha_a = bytes(self.dat4).ljust(32, b"\x00")
             elif bytes(self.dat4) == new_v:
@@ -256,7 +273,7 @@ class RpcClientAndEngineTests(unittest.TestCase):
         with rpc_client.WorkerClient.bootstrap(sess, template_bytes=self.tpl, on_log=lambda _: None, sleep=lambda _: None) as client:
             self.assertEqual(client.initial_status["dat4_version"], "6.02")
             parts = client.list_partitions()
-            self.assertEqual([p["name"] for p in parts], ["cnflasha1", "nflasha2", "nflasha8"])
+            self.assertEqual([p["name"] for p in parts], ["cnflasha1", "cnflasha2", "cnflasha8"])
 
             raw, rec = client.read_partition_bytes("cnflasha1")
             self.assertEqual(raw, bytes(p1_orig))
@@ -441,6 +458,270 @@ class RpcClientAndEngineTests(unittest.TestCase):
             self.assertTrue(out_file.is_file())
             self.assertEqual(out_file.read_bytes(), p1_orig)
             self.assertTrue(pc_res["backups"][0]["camera_hash_matched"])
+
+    def _backup_to_pc(self, kind, session, names):
+        """One backup through the window's service mode or the Agent action; returns its folder and result."""
+        import service_session
+
+        class FakeProvider:
+            def preflight(self, folder): pass
+            def bind(self, folder): pass
+            @contextmanager
+            def session(self, folder):
+                yield session
+
+        folder = Path(tempfile.mkdtemp(dir=self.root))
+        with patch.object(service_session, "operation_path", return_value=self.root / "runs"), \
+             patch.object(toolbox_engine, "operation_path", return_value=self.root / "runs"), \
+             patch.object(toolbox_engine, "backups_root", return_value=folder):
+            try:
+                if kind == "agent":
+                    return folder, toolbox_engine.run_backup_pc(
+                        names, output_dir=folder, auto_restore_usb=False,
+                        provider_factory=FakeProvider, template_bytes=self.tpl)
+                manager = service_session.ServiceManager(provider_factory=FakeProvider, template_bytes=self.tpl)
+                manager.enter_service()
+                return folder, manager.backup_pc(names, output_dir=str(folder))
+            except (RuntimeError, ValueError, OSError) as error:
+                return folder, error
+
+    def test_stopped_pc_backup_leaves_no_file_that_looks_complete(self):
+        content = b"\x55" * (700 * 1024)
+        for kind in ("service", "agent"):
+            for stop in (dict(fail_read_at=512 * 1024), dict(changing=True)):
+                with self.subTest(kind=kind, stop=stop):
+                    folder, error = self._backup_to_pc(kind, FakeCameraSession(content, **stop), ["cnflasha1"])
+                    self.assertIsInstance(error, RuntimeError)
+                    self.assertEqual([path.suffix for path in folder.iterdir()], [".partial"])
+
+    def test_verified_backup_survives_a_locked_file(self):
+        import state_io
+        content = b"\x55" * (300 * 1024)
+        in_use = OSError(13, "used by another process")
+        in_use.winerror = 32
+        errors, rename = [in_use], state_io._replace_once
+
+        def locked_once(source, target):
+            if errors:
+                raise errors.pop()
+            rename(source, target)
+
+        with patch.object(state_io, "_replace_once", side_effect=locked_once):
+            folder, result = self._backup_to_pc("service", FakeCameraSession(content), ["cnflasha1"])
+            self.assertEqual(Path(result["backups"][0]["local_path"]).read_bytes(), content)
+        with patch.object(state_io, "_replace_once", side_effect=PermissionError("folder is read-only")):
+            folder, error = self._backup_to_pc("agent", FakeCameraSession(content), ["cnflasha1"])
+            self.assertIsInstance(error, PermissionError)
+            self.assertEqual([path.read_bytes() for path in folder.iterdir()], [content])
+
+    def test_backup_is_on_disk_before_it_gets_its_name_and_never_replaces_another(self):
+        import state_io
+        steps, sync, rename = [], os.fsync, state_io._replace_once
+        with patch.object(toolbox_engine, "file_stamp", return_value="20260101_000000"), \
+             patch.object(os, "fsync", side_effect=lambda fd: (steps.append(("sync", os.fstat(fd).st_size)), sync(fd))), \
+             patch.object(state_io, "_replace_once", side_effect=lambda *paths: (steps.append("name"), rename(*paths))):
+            folder, result = self._backup_to_pc("agent", FakeCameraSession(b"\x55" * 1024), ["cnflasha1"])
+            first = Path(result["backups"][0]["local_path"])
+            self.assertEqual(steps[:2], [("sync", 1024), "name"])
+            self.assertEqual(Path(str(first) + ".sha256").read_text("utf-8"), f"{hashlib.sha256(first.read_bytes()).hexdigest()}  {first.name}\n")
+            with self.assertRaises(FileExistsError):
+                toolbox_engine.save_partition(None, "cnflasha1", folder, None)
+        self.assertEqual(first.read_bytes(), b"\x55" * 1024)
+
+    def test_backup_uses_the_partition_names_of_this_body(self):
+        wanted = ["cnflasha1", "nflasha2", "nflasha8"]
+        for kind in ("service", "agent"):
+            for names in (("cnflasha1", "nflasha2", "nflasha8"), ("cnflasha1", "cnflasha2", "cnflasha8")):
+                with self.subTest(kind=kind, names=names):
+                    session = FakeCameraSession(b"\x55" * 1024, names=names)
+                    folder, result = self._backup_to_pc(kind, session, wanted)
+                    self.assertEqual([row["partition"] for row in result["backups"]], list(names))
+                    self.assertEqual(session.targets, list(names))
+                    self.assertEqual(sorted(p.name.split("_")[0] for p in folder.glob("*.bin")), sorted(names))
+            with self.subTest(kind=kind, names="p1 is only listed as nflasha1"):
+                session = FakeCameraSession(b"\x55" * 1024, names=("nflasha1", "nflasha2", "nflasha8"))
+                folder, error = self._backup_to_pc(kind, session, wanted)
+                self.assertRegex(str(error), "cnflasha1")
+                self.assertEqual(session.targets, [])
+                self.assertEqual(list(folder.iterdir()), [])
+
+    def test_sd_backup_uses_the_partition_names_of_this_body(self):
+        session = FakeCameraSession(b"\x55" * 1024, names=("cnflasha1", "cnflasha2", "cnflasha8"))
+        with rpc_client.WorkerClient.bootstrap(session, template_bytes=self.tpl, on_log=lambda _: None) as client, \
+             patch.object(toolbox_engine, "operation_path", return_value=self.root / "runs"), \
+             patch.object(toolbox_engine, "_open_rpc_session", side_effect=lambda provider, folder, work, **_: work(client, folder)):
+            result = toolbox_engine.run_backup_sd(["cnflasha1", "nflasha2"], auto_restore_usb=False, provider_factory=object)
+        self.assertEqual([row["partition"] for row in result["backups"]], ["cnflasha1", "cnflasha2"])
+
+    def test_partition_list_explains_the_names_of_a_running_camera(self):
+        listing = "major minor #blocks name\n 252 130 20480 cnflasha2\n 252 135 8192 cnflasha7\n 252 148 8192 cnflasha20\n"
+        mounts = "===MOUNTINFO===\n10 1 252:130 / /setting rw,relatime - vfat /dev/nflasha2 rw\n"
+        rows = rpc_client.parse_partition_manifest(listing + mounts)
+        self.assertEqual([(row["name"], row["mount_point"]) for row in rows], [("cnflasha2", "/setting"), ("cnflasha7", None), ("cnflasha20", None)])
+        self.assertEqual([row["description"].split()[0] for row in rows], ["p2", "p7", "eMMC"])
+
+    def test_version_change_says_when_the_settings_partition_is_not_mounted(self):
+        session = FakeCameraSession(b"\x55" * 1024, setting_mounted=False)
+        with rpc_client.WorkerClient.bootstrap(session, template_bytes=self.tpl, on_log=lambda _: None) as client:
+            with self.assertRaises(RuntimeError) as error:
+                client.write_dat4("6.02", "6.00")
+        self.assertRegex(str(error.exception), "没有在 /setting 挂载设置分区.*没有修改")
+        self.assertNotIn("机身", str(error.exception))
+
+    def test_unrecognised_p1_is_kept_but_is_not_called_original(self):
+        original, damaged = b"\x11" * 1024, b"\x33" * 1024
+
+        def state(raw):
+            if raw == damaged:
+                raise ValueError("p1chksum mismatch")
+            return dict(trust_state="stock_key_gate")
+
+        folder = self.root / "backups"
+        folder.mkdir()
+        with patch.object(toolbox_engine, "backups_root", return_value=folder), \
+             patch.object(toolbox_engine, "inspect_p1", side_effect=state):
+            saved = [toolbox_engine._save_p1_before_patch(raw, hashlib.sha256(raw).hexdigest(), "body_aabbccdd") for raw in (original, damaged)]
+            os.utime(saved[0], (1, 1))
+            listed = toolbox_engine.list_local_backups("body_aabbccdd")
+        self.assertEqual([path.name.split("_2")[0] for path in saved], ["p1_orig", "p1_unrecognized"])
+        self.assertEqual({path.parent for path in saved}, {folder / "body_aabbccdd"})
+        self.assertEqual(saved[1].read_bytes(), damaged)
+        self.assertEqual(listed["p1"][listed["p1_default"]]["name"], saved[0].name)
+
+    def test_backup_of_an_already_patched_p1_is_not_named_original(self):
+        import service_session
+        patched = b"\x22" * (200 * 1024)
+
+        def state(raw):
+            return dict(lineage="stock", trust_state="stock_key_version_true", trust_label="已四点放行",
+                        bypass_ready=raw == patched, p1_sha256=hashlib.sha256(raw).hexdigest())
+
+        def plan(raw, work_dir):
+            return dict(before=state(raw), after=state(raw), original_p1=raw, candidate_p1=raw, windows=[], changed_bytes=0, no_change=True)
+
+        def provider():
+            session = FakeCameraSession(patched, dat4_ver="6.00")
+
+            class FakeProvider:
+                def check(self): return dict(passed=True)
+                def preflight(self, folder): pass
+                def bind(self, folder): pass
+                @contextmanager
+                def session(self, folder):
+                    yield session
+            return FakeProvider()
+
+        def agent_oneclick():
+            return toolbox_engine.run_oneclick(auto_restore_usb=False, provider_factory=provider, template_bytes=self.tpl)["p1_backup_path"]
+
+        def agent_patch():
+            return toolbox_engine.run_patch_p1(auto_restore_usb=False, provider_factory=provider, template_bytes=self.tpl)["p1_backup"]
+
+        def desktop_patch():
+            manager = service_session.ServiceManager(provider_factory=provider, template_bytes=self.tpl)
+            manager.enter_service()
+            return manager.patch_p1()["p1_backup"]
+
+        (self.root / "backups").mkdir()
+        with patch.object(toolbox_engine, "backups_root", return_value=self.root / "backups"), \
+             patch.object(toolbox_engine.flow_state, "PRIVATE", self.root / "workflow"), \
+             patch.object(toolbox_engine.flow_state, "POINTER", self.root / "workflow/flow.json"), \
+             patch("standalone_usb_restore.require_clear", return_value=None), \
+             patch.object(toolbox_engine, "inspect_p1", side_effect=state), \
+             patch.object(toolbox_engine, "plan_bypass", side_effect=plan), \
+             patch.object(service_session, "plan_bypass", side_effect=plan):
+            for run in (agent_oneclick, agent_patch, desktop_patch):
+                with self.subTest(run=run.__name__):
+                    self.assertRegex(Path(run()).name, r"^p1_patched_\d{8}_\d{6}_[0-9a-f]{8}\.bin$")
+
+    def test_p1_backup_is_only_named_original_without_any_bypass(self):
+        cases = [("stock_key_gate", "p1_orig"), ("user_key_gate", "p1_orig"),
+                 ("sd_signature_bypass", "p1_patched"), ("user_key_legacy_version_false", "p1_patched"),
+                 ("stock_key_version_true", "p1_patched"), ("user_key_version_true", "p1_patched"),
+                 (ValueError("unknown updater"), "p1_unrecognized"), (ImportError("missing module"), "p1_unrecognized")]
+        with patch.object(toolbox_engine, "backups_root", return_value=self.root):
+            for number, (state, prefix) in enumerate(cases):
+                found = dict(side_effect=state) if isinstance(state, Exception) else dict(
+                    return_value=dict(trust_state=state, bypass_ready=state.endswith("version_true")))
+                with self.subTest(state=state), patch.object(toolbox_engine, "inspect_p1", **found):
+                    saved = toolbox_engine._save_p1_before_patch(b"p1", f"{number:08x}")
+                    self.assertEqual(saved.name.rsplit("_", 3)[0], prefix)
+                    self.assertEqual(saved.read_bytes(), b"p1")
+
+    def test_restore_list_only_preselects_an_original_of_the_connected_camera(self):
+        names = ("body_aaaaaaaa/p1_orig_1.bin", "body_aaaaaaaa/p1_orig_2.bin", "body_aaaaaaaa/p1_patched_3.bin",
+                 "body_bbbbbbbb/p1_patched_4.bin", "p1_orig_5.bin", "body_cccccccc/p1_orig_6.bin")
+        for age, name in enumerate(names):
+            path = self.root / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(b"x")
+            os.utime(path, (1000 + age, 1000 + age))
+        with patch.object(toolbox_engine, "backups_root", return_value=self.root):
+            for body, wanted in (("body_aaaaaaaa", "p1_orig_2.bin"), ("body_bbbbbbbb", None), ("default", None), ("", None), (None, None)):
+                with self.subTest(body=body):
+                    found = toolbox_engine.list_local_backups(body)
+                    self.assertEqual([item["name"] for item in found["p1"]], [Path(name).name for name in reversed(names)])
+                    default = found["p1_default"]
+                    self.assertEqual(default if default is None else found["p1"][default]["name"], wanted)
+
+    def test_window_follows_the_connected_camera_but_keeps_a_manual_choice(self):
+        try:
+            import simple_app
+        except ImportError as error:
+            self.skipTest(f"no Tk: {error}")
+
+        class Variable:
+            value = ""
+            def get(self): return self.value
+            def set(self, value): self.value = value
+
+        window = SimpleNamespace(body_tag="", p1_list_body=None, local_backups={}, dat4_combo={}, p1_combo={},
+                                 dat4_backup_var=Variable(), p1_backup_var=Variable())
+
+        def shown(body, choose=None):
+            window.body_tag = body
+            simple_app.App._load_local_backups_sync(window)
+            if choose is not None:
+                window.p1_backup_var.set(window.p1_combo["values"][choose])
+            return window.p1_backup_var.get()
+
+        def add(name, age):
+            path = self.root / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(b"x")
+            os.utime(path, (age, age))
+
+        add("body_aaaaaaaa/p1_orig_1.bin", 1000)
+        with patch.object(toolbox_engine, "backups_root", return_value=self.root):
+            self.assertEqual(shown(""), "")  # nothing is connected yet
+            self.assertIn("p1_orig_1.bin", shown("body_aaaaaaaa"))
+            add("body_aaaaaaaa/p1_before_restore_2.bin", 2000)
+            self.assertIn("p1_before_restore_2.bin", shown("body_aaaaaaaa", choose=0))
+            add("body_aaaaaaaa/p1_orig_3.bin", 3000)
+            self.assertIn("p1_before_restore_2.bin", shown("body_aaaaaaaa"))
+            self.assertEqual(shown("body_bbbbbbbb"), "")
+            add("body_bbbbbbbb/p1_orig_4.bin", 4000)
+            self.assertIn("p1_orig_4.bin", shown("body_bbbbbbbb"))
+
+    def test_p1_backup_gets_its_name_only_when_it_is_complete(self):
+        raw = b"\x77" * 4096
+        digest = hashlib.sha256(raw).hexdigest()
+        with patch.object(toolbox_engine, "backups_root", return_value=self.root):
+            with patch.object(os, "fsync", side_effect=OSError(28, "No space left on device")), self.assertRaises(OSError):
+                toolbox_engine._save_p1_backup(raw, digest, prefix="p1_orig", body_tag="body_aabbccdd")
+            folder = self.root / "body_aabbccdd"
+            self.assertEqual([path.suffix for path in folder.iterdir()], [".partial"])
+            self.assertEqual(toolbox_engine.list_local_backups("body_aabbccdd")["p1"], [])
+            for path in folder.iterdir():
+                path.unlink()
+            on_disk, sync = [], os.fsync
+            with patch.object(os, "fsync", side_effect=lambda fd: (on_disk.append(os.fstat(fd).st_size), sync(fd))):
+                saved = toolbox_engine._save_p1_backup(raw, digest, prefix="p1_orig", body_tag="body_aabbccdd")
+        self.assertEqual(on_disk, [len(raw)])
+        self.assertEqual(saved.parent, folder)
+        self.assertEqual(saved.read_bytes(), raw)
+        self.assertEqual(sorted(path.name for path in folder.iterdir()), [saved.name, saved.name + ".sha256"])
+        self.assertEqual((folder / (saved.name + ".sha256")).read_text("utf-8"), f"{digest}  {saved.name}\n")
 
     def test_multi_body_session_lock_and_per_body_backups(self):
         import provider as base_provider_mod

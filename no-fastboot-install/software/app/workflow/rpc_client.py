@@ -187,9 +187,8 @@ def describe_partition(name: str, mount_point: str | None) -> str:
         "nflashaB1": "eMMC 硬件引导分区 Boot1",
         "nflasha": "整片 eMMC 用户区（约 1.82 GiB）",
     }
-    if name in known:
-        return known[name]
-    return f"挂载点 {mount_point}" if mount_point else "eMMC 分区"
+    label = known.get(name) or known.get(name.removeprefix("c"))  # a running camera lists nflashaN as cnflashaN
+    return label or (f"挂载点 {mount_point}" if mount_point else "eMMC 分区")
 
 
 def parse_partition_manifest(text: str) -> list[dict]:
@@ -225,6 +224,20 @@ def parse_partition_manifest(text: str) -> list[dict]:
                     )
                 )
     return result
+
+
+def resolve_partitions(names: list[str], listed: list[dict]) -> list[str]:
+    """Names as the running camera lists them.
+
+    Sony's start script makes /dev/nflashaN a link to /dev/cnflashaN, and the worker refuses links (-40).
+    The reverse is refused, because a listed nflashaN would be a device this tool has not been checked with.
+    """
+    present = {row["name"] for row in listed}
+    found = [name if name in present or f"c{name}" not in present else f"c{name}" for name in names]
+    missing = [name for name in found if name not in present]
+    if missing:
+        raise ValueError(f"相机的分区列表中没有 {', '.join(missing)}，尚未开始备份；请刷新分区列表后按实际名称选择")
+    return found
 
 
 class WorkerClient:
@@ -480,6 +493,8 @@ class WorkerClient:
         if r["error"] == -84:
             actual_hex = to_hex(r["sha_a"][:2])
             raise RuntimeError(f"相机当前 dat4 版本与预期（{expected_current}）不符（实测字节 {actual_hex}），已拒绝写入")
+        if r["error"] == -19:
+            raise RuntimeError("相机没有在 /setting 挂载设置分区（/dev/nflasha2），版本号没有修改")
         if r["error"] != 0:
             raise RpcProtocolError(f"修改 /setting/updater/dat4 失败 (errno={r['error']})")
         rb_version = decode_bcd(r["sha_a"][2:4])

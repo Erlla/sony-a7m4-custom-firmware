@@ -1,6 +1,6 @@
 """Atomic JSON state I/O with Windows delete-sharing and bounded rename retries.
 
-Retries apply to publishing one already-written local JSON file only. They must
+Retries apply to publishing one already-written local file only. They must
 never wrap USB requests, driver dispatch, native START or COMMIT operations.
 """
 from pathlib import Path

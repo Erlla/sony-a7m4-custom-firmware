@@ -110,6 +110,7 @@ class App:
         self.log_open = False
         self._poll_id = None
         self.local_backups = {'root': '', 'p1': [], 'dat4': [], 'other': []}
+        self.p1_list_body = None
         self.partitions_data = []
         self.action = 'enter_service'
 
@@ -386,7 +387,7 @@ class App:
     def _load_local_backups_sync(self):
         try:
             import toolbox_engine
-            self.local_backups = toolbox_engine.list_local_backups()
+            self.local_backups = toolbox_engine.list_local_backups(self.body_tag)
         except Exception:
             pass
         dat4_items = [
@@ -405,8 +406,10 @@ class App:
             for item in self.local_backups.get('p1', [])
         ]
         self.p1_combo['values'] = p1_items
-        if p1_items and not self.p1_backup_var.get():
-            self.p1_backup_var.set(p1_items[0])
+        if self.body_tag != self.p1_list_body or self.p1_backup_var.get() not in p1_items:
+            default = self.local_backups.get('p1_default')
+            self.p1_backup_var.set('' if default is None else p1_items[default])
+            self.p1_list_body = self.body_tag
 
     def _populate_partitions(self, parts):
         self.partitions_data = parts or []

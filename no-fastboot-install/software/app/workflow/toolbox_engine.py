@@ -24,7 +24,8 @@ from local_json import atomic
 from operation_session import operation_path
 from p1_patch_core import P1_BYTES, inspect_p1, plan_bypass, plan_restore
 from product_version import VERSION
-from rpc_client import WorkerClient
+from rpc_client import WorkerClient, resolve_partitions
+from state_io import replace_state
 from user_provider import Provider, binding_path, enroll
 from version_bcd import encode_bcd, to_hex, version_tuple
 import wizard as flow_state
@@ -71,7 +72,7 @@ def _body_backup_dir(body_tag: str | None) -> Path:
     return root
 
 
-def list_local_backups() -> dict:
+def list_local_backups(body_tag: str | None = None) -> dict:
     root = backups_root()
     p1_files = []
     dat4_files = []
@@ -107,15 +108,52 @@ def list_local_backups() -> dict:
             p1_files.append(item)
         else:
             other_files.append(item)
-    return dict(root=str(root), p1=p1_files, dat4=dat4_files, other=other_files)
+    # Only an original from the folder of the connected camera; that folder also depends on the USB mode and port.
+    default = next((i for i, item in enumerate(p1_files) if item["name"].startswith("p1_orig_") and item["body"] == body_tag), None)
+    return dict(root=str(root), p1=p1_files, p1_default=default, dat4=dat4_files, other=other_files)
+
+
+def _publish_backup(out_file: Path, write) -> dict:
+    """Let write(stream) fill .bin.partial. Only a complete file that is on the disk gets the name out_file."""
+    partial = out_file.with_suffix(".bin.partial")
+    with partial.open("xb") as stream:
+        record = write(stream)
+        stream.flush()
+        os.fsync(stream.fileno())
+    replace_state(partial, out_file)
+    out_file.with_suffix(".bin.sha256").write_text(f"{record['sha256']}  {out_file.name}\n", encoding="utf-8", newline="\n")
+    return record
 
 
 def _save_p1_backup(raw: bytes, sha_hex: str, prefix: str = "p1_cnflasha1", body_tag: str | None = None) -> Path:
     dest = _body_backup_dir(body_tag) / f"{prefix}_{file_stamp()}_{sha_hex[:8]}.bin"
+
+    def write(stream):
+        stream.write(raw)
+        return dict(sha256=sha_hex)
+
     if not dest.exists():
-        dest.write_bytes(raw)
-        (dest.with_suffix(".bin.sha256")).write_text(f"{sha_hex}  {dest.name}\n", encoding="utf-8", newline="\n")
+        _publish_backup(dest, write)
     return dest
+
+
+def save_partition(client: WorkerClient, name: str, folder: Path, on_progress) -> dict:
+    """Copy one partition to the PC. The client compares the whole-partition hash before it returns."""
+    out_file = folder / f"{name}_{file_stamp()}.bin"
+    if out_file.exists():
+        raise FileExistsError(f"备份文件已存在，没有覆盖：{out_file}")
+    record = _publish_backup(out_file, lambda stream: client.read_partition_to_stream(name, stream, on_progress=on_progress))
+    return dict(record, local_path=str(out_file))
+
+
+def _save_p1_before_patch(raw: bytes, sha_hex: str, body_tag: str | None = None) -> Path:
+    """Name the backup after what it holds: only a recognised p1 without any known bypass is called original."""
+    try:
+        state = inspect_p1(raw)["trust_state"]
+        prefix = "p1_orig" if state in ("stock_key_gate", "user_key_gate") else "p1_patched"
+    except Exception:
+        prefix = "p1_unrecognized"  # kept all the same; the caller inspects again and refuses to write
+    return _save_p1_backup(raw, sha_hex, prefix=prefix, body_tag=body_tag)
 
 
 def _save_dat4_backup(version_str: str, body_tag: str | None = None) -> Path:
@@ -243,8 +281,8 @@ def run_oneclick(
             print("步骤 1/4：流式读取并备份完整 p1 分区（25,100,288 B）…", flush=True)
             flow_state.save(value, "READ_STARTING", camera_body_tag=body_tag)
             p1_raw, read_receipt = _stream_read_p1(client, "备份 p1")
-            p1_backup = _save_p1_backup(p1_raw, read_receipt["sha256"], prefix="p1_orig", body_tag=body_tag)
-            print(f"已保存原始 p1 备份：{p1_backup.name}（机身 {body_tag}，SHA-256: {read_receipt['sha256'][:12]}…）", flush=True)
+            p1_backup = _save_p1_before_patch(p1_raw, read_receipt["sha256"], body_tag)
+            print(f"已保存写入前的 p1 备份：{p1_backup.name}（机身 {body_tag}，SHA-256: {read_receipt['sha256'][:12]}…）", flush=True)
 
             before_info = inspect_p1(p1_raw)
             print(f"更新器兼容性检查通过：{before_info['trust_label']}", flush=True)
@@ -454,7 +492,7 @@ def run_patch_p1(
     def work(client: WorkerClient, run_dir: Path) -> dict:
         body_tag = _provider_body_tag(provider)
         p1_raw, receipt = _stream_read_p1(client, "备份 p1")
-        backup = _save_p1_backup(p1_raw, receipt["sha256"], prefix="p1_orig", body_tag=body_tag)
+        backup = _save_p1_before_patch(p1_raw, receipt["sha256"], body_tag)
         plan = plan_bypass(p1_raw, run_dir / "plan")
         if plan["no_change"]:
             print("p1 已处于四点免签放行状态，无需重复写入。", flush=True)
@@ -544,7 +582,7 @@ def run_backup_sd(
 
     def work(client: WorkerClient, _dir: Path) -> dict:
         results = []
-        for idx, name in enumerate(partitions, 1):
+        for idx, name in enumerate(resolve_partitions(partitions, client.list_partitions()), 1):
             print(f"[{idx}/{len(partitions)}] 正在板端直拷 /dev/{name} -> 相机 SD 卡…", flush=True)
 
             def on_sd_prog(done, total, stage, err):
@@ -583,20 +621,15 @@ def run_backup_pc(
         target_dir = Path(output_dir).resolve() if output_dir else _body_backup_dir(body_tag)
         target_dir.mkdir(parents=True, exist_ok=True)
         results = []
-        for idx, name in enumerate(partitions, 1):
-            out_file = target_dir / f"{name}_{file_stamp()}.bin"
-            print(f"[{idx}/{len(partitions)}] 正在经 USB 流式读回 /dev/{name} -> {out_file.name}…", flush=True)
+        for idx, name in enumerate(resolve_partitions(partitions, client.list_partitions()), 1):
+            print(f"[{idx}/{len(partitions)}] 正在经 USB 流式读回 /dev/{name}…", flush=True)
 
             def on_prog(done_b, total_b, chunks):
                 tot = max(1, (total_b + 262144 - 1) // 262144) if total_b > 0 else chunks
                 emit_progress(chunks, tot, f"USB 备份 {name} ({done_b / 1048576:.1f}/{total_b / 1048576:.1f} MiB)")
 
-            with out_file.open("xb") as stream:
-                res = client.read_partition_to_stream(name, stream, on_progress=on_prog)
-            sha_file = out_file.with_suffix(".bin.sha256")
-            sha_file.write_text(f"{res['sha256']}  {out_file.name}\n", encoding="utf-8", newline="\n")
-            res["local_path"] = str(out_file)
-            print(f"完成 {name} -> {out_file.name}（SHA-256: {res['sha256'][:12]}…）", flush=True)
+            res = save_partition(client, name, target_dir, on_prog)
+            print(f"完成 {name} -> {Path(res['local_path']).name}（SHA-256: {res['sha256'][:12]}…）", flush=True)
             results.append(res)
         return dict(camera_body_tag=body_tag, backups=results, output_dir=str(target_dir))
 

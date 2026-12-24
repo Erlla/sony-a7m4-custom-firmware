@@ -51,7 +51,7 @@ Switch to the **备份 (Backup)** tab to stream key partitions (`cnflasha1` + `n
 Switch to the **刷写 (Flash)** tab:
 
 1. **Step 1 — Set version (`dat4`)**: Keep the default target **`6.00`** (lower than `6.01+` custom packages and official `6.02`) and click **第一步：修改版本号**. Your original `dat4` is automatically backed up to `backups/body_<8hex>/dat4_*.orig` before atomic update and readback verification.
-2. **Step 2 — Updater bypass (`p1`)**: Click **第二步：写入免签补丁**. The tool streams and saves a full 25,100,288 B backup of `/dev/cnflasha1`, verifies compatibility (zero writes if incompatible), applies the 4-site signature/version bypass, and runs an independent full readback check in the same session. (A safe local-backup restore control is available on the same tab.)
+2. **Step 2 — Updater bypass (`p1`)**: Click **第二步：写入免签补丁**. The tool streams and saves a full 25,100,288 B backup of `/dev/cnflasha1` as `p1_orig_*.bin` (`p1_patched_*.bin` if p1 already carried a bypass, `p1_unrecognized_*.bin` if the tool does not know it), verifies compatibility (zero writes if incompatible), applies the 4-site signature/version bypass, and runs an independent full readback check in the same session. (A safe local-backup restore control is available on the same tab. It preselects the newest `p1_orig_*.bin` in the folder of the connected camera; if there is none, choose by folder and date.)
 
 ### Step 5: Restore USB and install on the camera
 
