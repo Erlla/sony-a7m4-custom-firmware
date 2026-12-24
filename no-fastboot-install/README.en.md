@@ -3,7 +3,9 @@
 [中文](README.md) · [Patch locations](IMPLEMENTATION.md) · [M4 Camera Tool guide (1.04)](TOOL-1.0.0.md) · [Source and build](software/README.md)
 
 > [!IMPORTANT]
-> **Before installation, confirm that the camera is a Sony ILCE-7M4 (A7 IV / A7M4) running official Sony firmware V6.02.**
+> **Before a first installation, confirm that the camera is a Sony ILCE-7M4 (A7 IV / A7M4) running official Sony firmware V6.02.** If it already runs an older custom build, see [Upgrading from an older custom build](#upgrading-from-an-older-custom-build).
+>
+> **Newly made cameras, and cameras with a replaced mainboard, may not support installation without Fastboot.** If the tool reports `Camera returned 0x10000004`, see [USB-029 (Chinese)](agent/troubleshooting/connection.md#usb-029); changing cables or computers is unlikely to help.
 >
 > **Successful flashing has been reported on mainland China, Hong Kong, Japan and Canada-market A7M4 cameras. Compatibility is not guaranteed for regional variants other than mainland China.**
 
@@ -15,11 +17,11 @@ The tool updates the `p1` updater partition (`/dev/cnflasha1`) and the reported 
 
 ## 1. Android (Recommended · No PC / No Drivers)
 
-Uses the open-source **[A7IV USB Toolbox (`v0.1-release`)](https://github.com/xcsilent/a7iv-video-extensions/releases/tag/v0.1-release)** by [@xcsilent](https://github.com/xcsilent) (source: [`tools/a7iv_android_tool`](https://github.com/xcsilent/a7iv-video-extensions/tree/main/tools/a7iv_android_tool)). Connects directly over USB-C OTG with no PC, no Android root, and no Windows USB driver setup:
+Uses the open-source **[A7IV USB Toolbox (`v0.2-release`)](https://github.com/xcsilent/a7iv-video-extensions/releases/tag/v0.2-release)** by [@xcsilent](https://github.com/xcsilent) (source: [`tools/a7iv_android_tool`](https://github.com/xcsilent/a7iv-video-extensions/tree/main/tools/a7iv_android_tool)). Connects directly over USB-C OTG with no PC, no Android root, and no Windows USB driver setup:
 
 1. Copy a compatible `BODYDATA.DAT` to the **root of the card in slot 1**.
-2. Install `A7IV-USB-Tool-v0.1-release.apk` on your Android phone, set the camera to **USB Mass Storage (MSC)**, and connect via USB-C OTG.
-3. Back up `cnflasha1` and `nflasha2` to the camera's secondary SD card (`A7IV_BACKUP/` with automatic `.sha256`) or to the phone first, then apply the updater verifier patch (and adjust the report version if needed).
+2. Install `A7IV-USB-Tool-v0.2-release.apk` on your Android phone, set the camera to **USB Mass Storage (MSC)**, and connect via USB-C OTG.
+3. Back up `cnflasha1` and `nflasha2` to the camera's secondary SD card (`A7IV_BACKUP/` with automatic `.sha256`) or to the phone first, then apply the updater verifier patch. Per the [v0.1.6 release notes](https://github.com/Erlla/sony-a7m4-custom-firmware/releases/tag/A7M4-ToolKit-v0.1.6), when installing from official `6.02` also set the version number to `6.00` first.
 4. Disconnect USB when prompted and install through **Version / Software Update** on the camera.
 
 ## 2. Windows desktop application (M4 Camera Tool 1.04)
@@ -73,6 +75,15 @@ Uses the community-maintained **[Sumu559/sony-a7m4-tool-mac](https://github.com/
 **We recommend DeepSeek V4.1 Flash or a model with comparable or stronger reasoning, coding and tool-use capabilities. The Agent also needs internet access, local file access and command execution.** [DeepSeek V4.1 Flash](https://api-docs.deepseek.com/news/news261017/)
 
 Copy the prompt from the [main README](../README.en.md#4-ai-agent-mode-windows-guided-automation--104) into a local AI Agent to download the tool package, guide you step by step through the 1.04 single-session flow (`dat4 -> 6.00` + `p1` 4-site bypass), or run standalone USB recovery. See **[Agent entry (Chinese)](agent/README.md)** · [Standalone USB recovery (Chinese)](agent/USB_RECOVERY.zh-CN.md) · [Agent source](software/README.en.md).
+
+## Upgrading from an older custom build
+
+Follow the notes of **the release you are about to install**. Check first whether they allow a direct upgrade:
+
+- **v0.1.6**: the [release notes](https://github.com/Erlla/sony-a7m4-custom-firmware/releases/tag/A7M4-ToolKit-v0.1.6) say that a camera already running an older custom build (menu shows `6.01`) needs its version number set to `6.00` and can then upgrade directly; they do not ask you to return to official 6.02 first. The notes give this under the Android tool and do not say whether the same direct upgrade applies on Windows or macOS.
+- **v0.1.4, v0.1.5, or any release or tool for which a direct upgrade is not mentioned**: return to official 6.02 first (next section), then follow the first-installation steps.
+
+Custom builds usually keep showing `6.01` in the camera menu, so **the version number does not tell you whether the new build is installed**. Look for the menus or features added in that release.
 
 ## Return to official firmware
 

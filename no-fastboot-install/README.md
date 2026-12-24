@@ -3,7 +3,9 @@
 [English](README.en.md) · [修改原理与位置](IMPLEMENTATION.md) · [M4 相机工具说明（1.04）](TOOL-1.0.0.md) · [软件源码与构建](software/README.md)
 
 > [!IMPORTANT]
-> **安装前请确认机型为 Sony ILCE-7M4（A7 IV / A7M4），固件版本为索尼官方 V6.02。**
+> **首次安装前，请确认机型为 Sony ILCE-7M4（A7 IV / A7M4），固件版本为索尼官方 V6.02。** 已安装旧版自定义固件的相机，见[从旧版自定义固件升级](#从旧版自定义固件升级)。
+>
+> **新生产或更换过主板的机身可能无法使用免 Fastboot 安装。** 如果工具报 `Camera returned 0x10000004`，见 [USB-029](agent/troubleshooting/connection.md#usb-029)，不必反复更换数据线或电脑。
 >
 > **目前已有国行、港版、日版和加拿大版 A7M4 机身刷入成功的反馈。除国行外，其他地区版本不保证兼容性。**
 
@@ -15,11 +17,11 @@
 
 ## 1. Android 手机端（推荐 · 免电脑 / 免驱动）
 
-使用 [@xcsilent](https://github.com/xcsilent) 开发的 **[A7IV USB Toolbox（`v0.1-release`）](https://github.com/xcsilent/a7iv-video-extensions/releases/tag/v0.1-release)**（源码见 [`tools/a7iv_android_tool`](https://github.com/xcsilent/a7iv-video-extensions/tree/main/tools/a7iv_android_tool)），通过 USB-C OTG 线直连安卓手机与相机，无需电脑、无需手机 Root、也无需折腾 Windows USB 驱动：
+使用 [@xcsilent](https://github.com/xcsilent) 开发的 **[A7IV USB Toolbox（`v0.2-release`）](https://github.com/xcsilent/a7iv-video-extensions/releases/tag/v0.2-release)**（源码见 [`tools/a7iv_android_tool`](https://github.com/xcsilent/a7iv-video-extensions/tree/main/tools/a7iv_android_tool)），通过 USB-C OTG 线直连安卓手机与相机，无需电脑、无需手机 Root、也无需折腾 Windows USB 驱动：
 
 1. 将适用的 `BODYDATA.DAT` 放入**卡槽 1 存储卡根目录**。
-2. 手机安装 `A7IV-USB-Tool-v0.1-release.apk`，相机进入 USB 海量存储模式（MSC）后通过 USB-C OTG 线连接。
-3. 在工具中先将 `cnflasha1` 与 `nflasha2` 备份到相机副卡 `A7IV_BACKUP/`（自动生成 `.sha256`）或手机，再执行更新器校验器补丁（并按需调整报告版本号）。
+2. 手机安装 `A7IV-USB-Tool-v0.2-release.apk`，相机进入 USB 海量存储模式（MSC）后通过 USB-C OTG 线连接。
+3. 在工具中先将 `cnflasha1` 与 `nflasha2` 备份到相机副卡 `A7IV_BACKUP/`（自动生成 `.sha256`）或手机，再执行更新器校验器补丁。按 [v0.1.6 发布说明](https://github.com/Erlla/sony-a7m4-custom-firmware/releases/tag/A7M4-ToolKit-v0.1.6)，从官方 `6.02` 安装时还要先把版本号改为 `6.00`。
 4. 按工具提示断开 USB，在相机「版本／软件更新」中完成安装。
 
 ## 2. Windows 桌面端（M4 相机工具 1.04）
@@ -79,6 +81,15 @@
 使用能联网、访问本机文件和执行命令的本地 AI Agent，复制[用户提示词](agent/USER_PROMPT.zh-CN.md)即可开始。Agent 会按[完整操作说明](agent/PROMPT.zh-CN.md)下载工具、检查环境、询问是否下载最新适用的固件包，并告知 LUT 与音频素材的在线自行下载地址，逐步提示用户操作；实际写入前等待明确同意。1.04 Agent 同步切至单会话 `dat4 -> 6.00` + `p1` 四点放行流程，不再需要 600 秒倒计时与二次菜单续接。
 
 只需恢复电脑的普通 USB 连接时，直接说明“仅恢复普通 USB”，不进入固件安装流程。详见 **[Agent 入口](agent/README.md)** · [独立恢复](agent/USB_RECOVERY.zh-CN.md) · [源码与构建](software/README.md)。
+
+## 从旧版自定义固件升级
+
+以**要安装的那一版 Release 说明**为准，先看它是否写明可以从旧版直接升级：
+
+- **v0.1.6**：[发布说明](https://github.com/Erlla/sony-a7m4-custom-firmware/releases/tag/A7M4-ToolKit-v0.1.6)写明，已安装旧版自定义固件（菜单显示 `6.01`）的相机先把版本号改为 `6.00`，再直接升级；说明中没有要求先刷回官方 6.02。这一条写在 Android 工具部分，Windows 与 macOS 端能否同样直接升级，发布说明没有单独写明。
+- **v0.1.4、v0.1.5，或没有写明可以直接升级的版本与工具**：先按下一节恢复官方 6.02，再按首次安装操作。
+
+自定义固件在相机菜单中通常一直显示 `6.01`，所以**不能用版本号判断新版是否装上**，请查看该版新增的菜单或功能。
 
 ## 恢复官方固件
 

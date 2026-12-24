@@ -31,7 +31,7 @@
 
 English · [中文](README.md)
 
-**The installation baseline is a Sony ILCE-7M4 (A7 IV / A7M4) running official Sony firmware V6.02 before installation.**
+**The installation baseline is a Sony ILCE-7M4 (A7 IV / A7M4). For a first installation, the camera must be running official Sony firmware V6.02. If it already runs an older custom build, see [Upgrading from an older custom build](no-fastboot-install/README.en.md#upgrading-from-an-older-custom-build).**
 
 **Successful flashing has been reported on mainland China, Hong Kong, Japan and Canada-market A7M4 cameras. Compatibility is not guaranteed for regional variants other than mainland China.**
 
@@ -43,16 +43,16 @@ Use a normal USB data cable from a phone or computer to prepare the updater, the
 
 ### 1. Android (Recommended · No PC / No Drivers)
 
-Uses the open-source **[A7IV USB Toolbox (`v0.1-release`)](https://github.com/xcsilent/a7iv-video-extensions/releases/tag/v0.1-release)** built by [@xcsilent](https://github.com/xcsilent). Connect the camera directly to an Android phone with a **USB-C OTG cable**—**no PC, no Android root access, and no Windows USB driver setup required**.
+Uses the open-source **[A7IV USB Toolbox (`v0.2-release`)](https://github.com/xcsilent/a7iv-video-extensions/releases/tag/v0.2-release)** built by [@xcsilent](https://github.com/xcsilent). Connect the camera directly to an Android phone with a **USB-C OTG cable**—**no PC, no Android root access, and no Windows USB driver setup required**.
 
 - **Highlights**: High-speed partition backup of `cnflasha1` / `nflasha2` straight to the camera's secondary SD card (`A7IV_BACKUP/` with automatic `.sha256`) or streamed to the phone; updater verifier & RSA-2048 public-key patching (`/dev/cnflasha1`, protected original backup, optional signature-bypass + cross-version 4-point patch, one-click restore); and report-version editing (`/setting/updater/dat4` with automatic `dat4.orig` backup).
 - **Quick steps**:
   1. Download a compatible `BODYDATA.DAT` from [Releases](https://github.com/Erlla/sony-a7m4-custom-firmware/releases) and place it in the **root of the card in slot 1**.
-  2. Install **[A7IV-USB-Tool-v0.1-release.apk](https://github.com/xcsilent/a7iv-video-extensions/releases/tag/v0.1-release)** on your Android phone, switch the camera to **USB Mass Storage (MSC)**, and connect via USB-C OTG.
-  3. Back up `cnflasha1` and `nflasha2` first, then apply the updater patch (and adjust the report version or enable cross-version patching as needed).
+  2. Install **[A7IV-USB-Tool-v0.2-release.apk](https://github.com/xcsilent/a7iv-video-extensions/releases/tag/v0.2-release)** on your Android phone, switch the camera to **USB Mass Storage (MSC)**, and connect via USB-C OTG.
+  3. Back up `cnflasha1` and `nflasha2` first, then apply the updater patch (per the [v0.1.6 release notes](https://github.com/Erlla/sony-a7m4-custom-firmware/releases/tag/A7M4-ToolKit-v0.1.6), when installing from official `6.02` also set the version number to `6.00` first).
   4. Disconnect USB when prompted and run **Version / Software Update** on the camera.
 
-**[APK release & notes](https://github.com/xcsilent/a7iv-video-extensions/releases/tag/v0.1-release)** · [Android tool source](https://github.com/xcsilent/a7iv-video-extensions/tree/main/tools/a7iv_android_tool)
+**[APK release & notes](https://github.com/xcsilent/a7iv-video-extensions/releases/tag/v0.2-release)** · [Android tool source](https://github.com/xcsilent/a7iv-video-extensions/tree/main/tools/a7iv_android_tool)
 
 ### 2. Windows desktop application (M4 Camera Tool 1.04)
 
@@ -106,7 +106,7 @@ If a problem occurs, actively investigate using this session's logs, the source 
 
 ---
 
-Download firmware packages (`BODYDATA.DAT`), the Windows M4 Camera Tool, and the Fastboot toolkit from [Releases](https://github.com/Erlla/sony-a7m4-custom-firmware/releases). None of the host tools validate the firmware package on your SD card—always verify file hashes and prerequisites before updating.
+Download firmware packages (`BODYDATA.DAT`) and the Windows M4 Camera Tool from [Releases](https://github.com/Erlla/sony-a7m4-custom-firmware/releases); they may be attached to different releases, and the version in the name of a tool release is not a firmware version. The Fastboot toolkit `A7M4-Fastboot-Windows-x64.zip` is currently attached to [v0.1.1](https://github.com/Erlla/sony-a7m4-custom-firmware/releases/tag/A7M4-ToolKit-v0.1.1). None of the host tools validate the firmware package on your SD card—always verify file hashes and prerequisites before updating.
 
 <a id="2-modification-methods"></a>
 
@@ -201,6 +201,8 @@ py -3 -m venv .venv
 Use `maintain --already-fastboot` if already connected in Fastboot. Backup and write-plan confirmation remain required.
 
 </details>
+
+<a id="risk-and-mandatory-backups"></a>
 
 <details>
 <summary>Backup scope and recovery requirements</summary>

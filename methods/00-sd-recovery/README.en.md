@@ -64,6 +64,7 @@ Only the two DAT4 bytes and up to two existing 32-byte directory slots may diffe
 | `CONNECTION_OK` | Read-only query succeeded; no recovery performed |
 | `USB_TIMEOUT` / `USB_TRANSPORT` | No valid transport response. Recheck fastboot, cable, driver and power, then run the read-only check. Error 121 alone does not identify one physical cause |
 | `MODEL` / `UPDATER_PROFILE` | Unsupported model/environment; retain logs and review compatibility, do not remove the gate |
+| `VERSION_SCOPE` | The camera's reported version is neither `0.00` nor `6.xx`. The recovery was only validated for 6.x update environments, so it stops before any write and the camera is unchanged. Do not change the version number just to pass this check. Keep the logs and open an issue with the model, the previous firmware version and what happened before |
 | `STOPPED_KEEP_FASTBOOT` | Stopped before reboot. Consult `flash_attempted` and `readback_verified`; this label does not guarantee USB remains present or the body stayed in fastboot |
 | Write/readback failure | No automatic retry, rollback or reboot. A failed write may be partial |
 | `REBOOT_OUTCOME_UNCERTAIN` | Reboot was attempted; observe the camera before taking further action |

@@ -64,6 +64,7 @@ local/recovery-resources/bin/AdbWinUsbApi.dll    （该发行包需要时）
 | `CONNECTION_OK` | 只读连接检查成功；还没有执行救砖 |
 | `USB_TIMEOUT` / `USB_TRANSPORT` | 通信未得到有效应答，不能当作机型错误；重新确认 fastboot、线缆、驱动和供电，先再做只读检查。错误 121 本身不能确定唯一原因 |
 | `MODEL` / `UPDATER_PROFILE` | 型号或更新环境不受支持；保留日志并审查，不删除门控 |
+| `VERSION_SCOPE` | 相机的报告版本号不是 `0.00` 或 `6.xx`，而救砖只在 6.x 更新环境上验证过，所以停在写入之前，相机没有被改动。不要为了通过检查而修改版本号；保留运行日志，在 Issue 中说明机型、原固件版本和操作经过后再处理 |
 | `STOPPED_KEEP_FASTBOOT` | 恢复流程在重启前停止；结合 `flash_attempted`、`readback_verified` 判断阶段，保留目录。此状态不保证 USB 仍在线或相机确实留在 fastboot |
 | 写入或读回失败 | 不自动重试、回滚或重启；不要凭错误码推断“完全没写” |
 | `REBOOT_OUTCOME_UNCERTAIN` | 已尝试发重启，结果未知；先观察相机，不能直接重刷 |

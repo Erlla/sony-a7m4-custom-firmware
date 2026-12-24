@@ -31,7 +31,7 @@
 
 [English](README.en.md) · 中文
 
-**机型与安装基线为 Sony ILCE-7M4（A7 IV / A7M4），安装前固件版本须为索尼官方 V6.02。**
+**机型与安装基线为 Sony ILCE-7M4（A7 IV / A7M4）。首次安装前，固件版本须为索尼官方 V6.02；已安装旧版自定义固件的相机，见[从旧版自定义固件升级](no-fastboot-install/README.md#从旧版自定义固件升级)。**
 
 **目前已有国行、港版、日版和加拿大版 A7M4 机身刷入成功的反馈。除国行外，其他地区版本不保证兼容性。**
 
@@ -43,16 +43,16 @@
 
 ### 1. Android 手机端（推荐 · 免电脑 / 免驱动）
 
-使用 [@xcsilent](https://github.com/xcsilent) 开发的开源工具 **[A7IV USB Toolbox（`v0.1-release`）](https://github.com/xcsilent/a7iv-video-extensions/releases/tag/v0.1-release)**，只需一根 **USB-C OTG 数据线**即可在安卓手机上直接操作，**无需电脑、无需手机 Root、也无需折腾 Windows USB 驱动**。
+使用 [@xcsilent](https://github.com/xcsilent) 开发的开源工具 **[A7IV USB Toolbox（`v0.2-release`）](https://github.com/xcsilent/a7iv-video-extensions/releases/tag/v0.2-release)**，只需一根 **USB-C OTG 数据线**即可在安卓手机上直接操作，**无需电脑、无需手机 Root、也无需折腾 Windows USB 驱动**。
 
 - **核心能力**：支持将 `cnflasha1` / `nflasha2` 高速直写备份到相机副卡 `A7IV_BACKUP/`（自动校验 `.sha256`）或流式读回手机；支持修改更新器校验器 / 签名公钥（`/dev/cnflasha1`，首次自动保存不可覆盖原备份，支持免签 + 跨版本 4 点补丁与一键还原）及固件报告版本号（`/setting/updater/dat4`）。
 - **简要步骤**：
   1. 从本项目 [Releases](https://github.com/Erlla/sony-a7m4-custom-firmware/releases) 下载适用的 `BODYDATA.DAT`，放入**卡槽 1 存储卡根目录**。
-  2. 在安卓手机上安装 **[A7IV-USB-Tool-v0.1-release.apk](https://github.com/xcsilent/a7iv-video-extensions/releases/tag/v0.1-release)**，将相机设为 **USB 海量存储模式（MSC）**并通过 USB-C OTG 线连接手机。
-  3. 先在工具中完成 `cnflasha1` 与 `nflasha2` 分区备份，再按提示执行更新器补丁（如需跳过原厂版本递增限制，可同步按需调整版本号或开启跨版本补丁）。
+  2. 在安卓手机上安装 **[A7IV-USB-Tool-v0.2-release.apk](https://github.com/xcsilent/a7iv-video-extensions/releases/tag/v0.2-release)**，将相机设为 **USB 海量存储模式（MSC）**并通过 USB-C OTG 线连接手机。
+  3. 先在工具中完成 `cnflasha1` 与 `nflasha2` 分区备份，再按提示执行更新器补丁（按 [v0.1.6 发布说明](https://github.com/Erlla/sony-a7m4-custom-firmware/releases/tag/A7M4-ToolKit-v0.1.6)，从官方 `6.02` 安装时还要先把版本号改为 `6.00`）。
   4. 按提示断开 USB，在相机「版本／软件更新」中执行安装并等待相机自动重启。
 
-**[APK 下载与发布说明](https://github.com/xcsilent/a7iv-video-extensions/releases/tag/v0.1-release)** · [Android 工具源码](https://github.com/xcsilent/a7iv-video-extensions/tree/main/tools/a7iv_android_tool)
+**[APK 下载与发布说明](https://github.com/xcsilent/a7iv-video-extensions/releases/tag/v0.2-release)** · [Android 工具源码](https://github.com/xcsilent/a7iv-video-extensions/tree/main/tools/a7iv_android_tool)
 
 ### 2. Windows 桌面端（M4 相机工具 1.04）
 
@@ -106,7 +106,7 @@ https://github.com/Erlla/sony-a7m4-custom-firmware/blob/main/no-fastboot-install
 
 ---
 
-固件安装包（`BODYDATA.DAT`）、Windows 版 M4 相机工具及 Fastboot 工具包请前往 [Releases](https://github.com/Erlla/sony-a7m4-custom-firmware/releases) 下载。各端工具均不会自动校验存储卡上的固件包内容，请务必核对文件来源、SHA-256 与安装前置条件。
+固件安装包（`BODYDATA.DAT`）和 Windows 版 M4 相机工具请前往 [Releases](https://github.com/Erlla/sony-a7m4-custom-firmware/releases) 下载，两者可能在不同的 Release 中，工具 Release 名称里的版本号也不代表固件版本。Fastboot 工具包 `A7M4-Fastboot-Windows-x64.zip` 目前附在 [v0.1.1](https://github.com/Erlla/sony-a7m4-custom-firmware/releases/tag/A7M4-ToolKit-v0.1.1)。各端工具均不会自动校验存储卡上的固件包内容，请务必核对文件来源、SHA-256 与安装前置条件。
 
 <a id="二修改方法"></a>
 
@@ -201,6 +201,8 @@ py -3 -m venv .venv
 已进入 Fastboot 时可用 `maintain --already-fastboot`，仍需完成备份与写入计划确认。
 
 </details>
+
+<a id="先读风险与备份要求"></a>
 
 <details>
 <summary>备份范围与恢复条件</summary>

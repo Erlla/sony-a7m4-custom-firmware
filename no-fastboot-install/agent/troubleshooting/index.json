@@ -406,6 +406,22 @@
       "cause_status": "source_confirmed_offline_regression_passed",
       "document": "agent.md#usb-028",
       "match_is_diagnosis": false
+    },
+    {
+      "id": "USB-029",
+      "title": "新机身或更换过主板的机身返回 0x10000004",
+      "terms": [
+        "0x10000004",
+        "Camera returned 0x10000004",
+        "not proof of file absence",
+        "Issue #22",
+        "Issue #23",
+        "Issue #51"
+      ],
+      "stage": "服务模式首次读取相机文件",
+      "cause_status": "maintainer_statement_not_source_confirmed",
+      "document": "connection.md#usb-029",
+      "match_is_diagnosis": false
     }
   ],
   "publication": "public_reference"
