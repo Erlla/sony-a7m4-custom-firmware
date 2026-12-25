@@ -24,8 +24,11 @@
 #define CDNG_WAV_BYTE_RATE         192000u
 #define CDNG_WAV_MAX_DATA_BYTES    0xFFFFE000u /* 32-bit RIFF cap: 4088 + 0xFFFFE000 < 4 GiB */
 
-#define CDNG_AUDIO_RING_BYTES      (4u * 1024u * 1024u) /* 4 MiB (~21.8 s @ 192 KB/s) */
-#define CDNG_AUDIO_DRAIN_BATCH     196608u              /* 192 KiB (~1.02 s) periodic flush */
+#define CDNG_AUDIO_RING_BYTES      (4u * 1024u * 1024u) /* 4 MiB total mmap (+0 B RAM): [0..2M) SPSC + [2M..4M) 4K-aligned RU stage */
+#define CDNG_AUDIO_SPSC_BYTES      (2u * 1024u * 1024u) /* 2 MiB SPSC PCM ring (~10.92 s @ 192 KB/s) */
+#define CDNG_AUDIO_RU_CHUNK        (2u * 1024u * 1024u) /* v6.67: exact 2,097,152 B (4-cluster PrFILE2 RU) single-call write */
+#define CDNG_AUDIO_STAGE_BATCH     262144u              /* v6.68: 256 KiB (~1.36 s) incremental RAM staging step in RU mode */
+#define CDNG_AUDIO_DRAIN_BATCH     196608u              /* 192 KiB (~1.02 s) periodic flush (non-USB/SD mode) */
 
 #define CDNG_AUDIO_STATUS_OFF      0u
 #define CDNG_AUDIO_STATUS_ACTIVE   1u
@@ -35,13 +38,16 @@
 typedef struct {
     void    *handle;
     uint32_t data_bytes;
-    uint32_t pending_trim;  /* remaining pre-roll bytes to trim across drain calls */
+    uint32_t pending_trim;     /* remaining pre-roll bytes to trim across drain calls */
+    uint32_t stage_used;       /* bytes currently staged in 2 MiB 4K-aligned RU slab [2M..4M) */
     uint8_t  sync_done;
     uint8_t  disabled;
     uint8_t  opened;
-    uint8_t  pad;
+    uint8_t  ru_align_2m;      /* 1 = USB-SSD exact 2 MiB 4K-aligned single-write mode */
+    uint8_t  stage_hdr_placed; /* 1 = 4096 B BWF header placed at stage[0..4095] */
+    uint8_t  pad[3];
     char     wav_path[64];
-    char     clip_name[12];
+    char     clip_name[32];    /* fits CDNG0001 and 16-hex SRAW clip_uid + NUL */
 } cdng_audio_writer_t;
 
 /* 4 MiB anonymous SPSC RAM ring lifecycle (allocated on REC start, freed AFTER all joins!) */
@@ -63,6 +69,7 @@ size_t cdng_build_bwf_wav_header(uint8_t *buf, size_t cap, uint32_t data_bytes, 
 
 /* Single-writer PrFILE2 WAV flusher (called strictly from cdng_writer_thread!) */
 void cdng_audio_writer_init(cdng_audio_writer_t *w, const char *wav_path, const char *clip_name);
+void cdng_audio_writer_set_ru_mode(cdng_audio_writer_t *w, uint8_t enable_2m_ru);
 void cdng_audio_writer_drain(cdng_audio_writer_t *w, const cdng_prfile_ctx_t *pctx,
                              int final_flush, int abort_fast);
 

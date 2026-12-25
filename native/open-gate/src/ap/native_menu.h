@@ -82,9 +82,10 @@ static inline uint32_t og_mode_to_alias(og_mode mode)
 #define OG_INHIBIT_CAUTION_FALLBACK    0x0395u
 #define OG_CAUTION_PROXY_ON_SID        0x0204e89bu
 #define OG_CAUTION_58K_NTSC_SID        0x0204e89eu
-#define OG_CAUTION_CDNG_NEED_RDC6_SID  0x0204e8fbu /* 此分辨率仅支持RDC6压缩模式。 */
-#define OG_CAUTION_CDNG_58K_PAL50_SID  0x0204e8fcu /* 5.8K仅支持PAL制式50p。 */
-#define OG_CAUTION_CDNG_FPS_UNSUP_SID  0x0204e8fdu /* 当前分辨率不支持此帧率。 */
+#define OG_CAUTION_CDNG_NEED_RDC6_SID   0x0204e8fbu /* 此分辨率仅支持RDC6压缩模式。 */
+#define OG_CAUTION_CDNG_58K_PAL50_SID   0x0204e8fcu /* 5.8K仅支持PAL制式50p。 */
+#define OG_CAUTION_CDNG_FPS_UNSUP_SID   0x0204e8fdu /* 当前分辨率不支持此帧率。 */
+#define OG_CAUTION_CDNG_35K_DNG_60P_SID 0x0204e8feu /* 无压缩(DNG)下3.5K OG不支持60p，请使用PAL 50p或RDC6压缩。 */
 #define OG_CAUTION_EMPTY_SID           0x0200a003u
 #define OG_LUT_PP_OFF_SID              0x0204e89au
 

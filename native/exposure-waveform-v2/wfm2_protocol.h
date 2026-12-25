@@ -5,7 +5,9 @@
  *     histogram notify packet tail (+0x10a..+0x409).
  *   - 10 aspect ratios matching A7M4 native (3:2, 4:3, 16:9, 1:1) + 6 custom aspect
  *     ratios (17:6, 65:24, 5:4, 7:6, 7:3, 47:20) + OpenGate 3:2 Movie support.
- *   - 12 B AP->CP orientation sync packet (tag 0xe8, "WFMO") on CP queue 0x90030001.
+ *   - 12 B AP->CP orientation sync packet (tag 0xe8, "WFMO", ver 1) on CP queue 0x90030001.
+ *   - 12 B AP->CP waveform-enable gate packet (tag 0xe8, "WFMO", ver 2): lets CP skip the
+ *     48x30 OPD waveform computation while 波形图显示 (apid 0x081b) is OFF.
  */
 #ifndef WFM2_PROTOCOL_H
 #define WFM2_PROTOCOL_H
@@ -53,6 +55,17 @@
 #define WFM2_IPC_ORIENT_MAGIC      0x4f4d4657u /* "WFMO" little-endian */
 #define WFM2_IPC_ORIENT_XOR        0x5au
 #define WFM2_IPC_ORIENT_LEN        12u
+
+/* AP -> CP 12-byte waveform-enable gate packet (same tag/magic/length/queue as orientation):
+ *   [0]=0xe8 [1]=2 [2]=on (0=OFF, 1=ON) [3]=on^0xa5 [4..7]="WFMO" [8..11]="WFMO"^0x454e0000^on
+ * CP gate state (boot-zeroed): 0 = unknown (legacy: compute), 1 = OFF (skip), 2 = ON (compute).
+ * AP only needs to send OFF (and ON after a previous OFF); lost packets self-heal via AP resync. */
+#define WFM2_IPC_ENABLE_VER        2u
+#define WFM2_IPC_ENABLE_XOR        0xa5u
+#define WFM2_IPC_ENABLE_SALT       0x454e0000u
+#define WFM2_CP_GATE_UNKNOWN       0u
+#define WFM2_CP_GATE_OFF           1u
+#define WFM2_CP_GATE_ON            2u
 
 /* Packed in 0x210c200d tail starting at +0x10a (only 2-byte alignment guaranteed). */
 struct __attribute__((packed)) wfm2_wire_frame {

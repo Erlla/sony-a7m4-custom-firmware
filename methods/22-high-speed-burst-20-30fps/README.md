@@ -55,6 +55,7 @@ PreAlloc 50->2 ms (0x003F3EAA) + ReleaseLock 0x80 无竞态脉宽恢复"]
 
 - **双卡槽无损压缩 RAW（S/M/L）精确识别**：直接解析未折叠双卡槽流格式（`+0x53E8/+0x53ED` 与 `+0x53F0/+0x53F5`），同步提升 `SelectStillSensorMode` 与 `SyncTask` 至原生 12-bit 模式；混插未压缩 RAW 时自动安全回退原厂 14-bit。
 - **SGC1 安全行底与硬件曝光快门声联动**：首张（Shot 1）保留原厂模式切入稳定期，第 2 张起以 `div=2` 作用域化 `Short-V`（FF `360` 对 / `4.90 ms`，APS-C `312` 对 / `4.23 ms`）杜绝底部 SGC1 条带；并配合[方法 06（自定义快门声）](../06-custom-sounds/README.md)的 CP 硬件曝光时间戳 `W(0x0143ac88)` 同步，使连拍电子快门声跟随真实物理曝光平稳触发。
+- **App / 远控连接自动暂退原厂连拍（无缝避让，零配置改动）**：`hsb_ap.c` 通过无锁 `ap_remote_app_active()`（`ap_power_opt.c` 6 个正向活跃会话标量，不含反向极性 `ptp_ip_connect_state`）监测 **Creators' App / Imaging Edge Mobile / 后台与单传模式 / USB-MFi / PC Remote** 活跃连接；连接期间自动向 CP 下发 `HSB_OP_SET_MODE(0)` 暂退原厂连拍以保证远控/传输稳定（不修改菜单开关显示或 `/setting/hsb.bin`），断开连接后即时恢复已保存的高速连拍配置，稳态零空闲 CP IPC。
 
 ---
 
@@ -75,8 +76,8 @@ PreAlloc 50->2 ms (0x003F3EAA) + ReleaseLock 0x80 无竞态脉宽恢复"]
 
 ## 验证范围与已知边界
 
-- **实机验证（ILCE-7M4）**：已实机验收原生菜单开关、全画幅 20 fps 与 APS-C 30 fps 电子快门 `Hi+` 连拍（压缩 RAW、无损压缩 S/M/L 与纯 JPEG）、无 SGC1 条带/连拍卡顿，以及与静态 HEIF 切换的完整兼容。
-- **离线验证**：CP ARMv7 Thumb-2 与 AP 2× ASLR Unicorn 全套回归测试通过。
+- **实机验证（ILCE-7M4）**：已实机验收原生菜单开关、全画幅 20 fps 与 APS-C 30 fps 电子快门 `Hi+` 连拍（压缩 RAW、无损压缩 S/M/L 与纯 JPEG）、无 SGC1 条带/连拍卡顿、与静态 HEIF 切换的完整兼容，以及连接 Creators' App / IEM / 传输 / PC Remote 时的自动暂退原厂连拍与断开恢复。
+- **离线验证**：CP ARMv7 Thumb-2 与 AP 2× ASLR Unicorn 全套回归测试（含 6 活跃标志暂退/恢复、9 防误触守卫、连接态改菜单/STR 与 CP RPC 瞬态重试）通过。
 - **限制**：
   - 仅在电子快门 `Hi+` 下生效；机械快门受物理幕帘限制维持原厂上限 `10 fps`；
   - 默认不包含 RAW+JPEG 同时连拍（避免 33 MP 编码器拖慢高速管线），切回 `高速连拍 = 关` 立即恢复 100% 原厂速度。

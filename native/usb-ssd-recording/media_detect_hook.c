@@ -4,9 +4,19 @@
  * injected into an appended RX/RW PT_LOAD pair of A7M4 6.02 libInfraMediaDetect.so.
  *
  * Zero extra threads! Reuses InfraMediaDetectThreadBase::Main()'s built-in cyclic
- * timer loop (this->m_cycle_time @ +0x70 = 100 ms -> virtual CyclicHander @ 0xc4a0),
+ * timer loop (this->m_cycle_time @ +0x70 -> virtual CyclicHander @ 0xc4a0),
  * so every attach / detach / slot-switch runs synchronously on
  * InfraMediaDetectThreadRM's own thread with zero mutex races.
+ *
+ * v6.71 idle power: Main() @ 0x00d064 reloads m_cycle_time on EVERY loop iteration
+ * (0x00d0f4: ldr w1, [x19, #0x70] right before the timed queue wait), so the cyclic
+ * period is retuned dynamically after every hook tick:
+ *   - 100 ms (10 Hz) whenever USB SSD recording is enabled, a USB SSD is online, a
+ *     takeover overlay is applied, or a 300 ms settle / open-count wait is pending;
+ *   - 1000 ms (1 Hz) when USB硬盘外录 = 关 and nothing is applied (was a constant
+ *     10 Hz). Stock (0xffffffff = infinite) is NOT used, so OFF->ON is still noticed
+ *     within <= 1 s without any cross-thread message. Settle/open-wait tick counts stay
+ *     in 100 ms units because they only run while the 100 ms period is selected.
  *
  * Hooks:
  *   - InfraMediaDetectThreadRM::ThreadInit           (0x00e9a4)
@@ -52,6 +62,9 @@
 #define USB_DET_SETTLE_TICKS        3u
 /* Max extra cyclic ticks waiting for active_open_count == 0 after pulsing OUT (50 x 100 ms = 5 s) */
 #define USB_DET_OPEN_WAIT_MAX_TICKS 50u
+/* v6.71: dynamic InfraMediaDetectThreadRM cyclic period (ms) */
+#define USB_DET_CYCLE_ACTIVE_MS     100u
+#define USB_DET_CYCLE_IDLE_MS       1000u
 
 typedef struct {
     uint32_t prev4;
@@ -377,6 +390,22 @@ static void usb_det_sync(void *self)
     g_in_usb_sync = 0u;
 }
 
+/* v6.71: pick the cyclic period for the NEXT InfraMediaDetectThreadBase::Main() wait */
+static void usb_det_retune_cycle(void *self)
+{
+    volatile const usb_ssd_state_t *st = usb_det_get_state();
+    uint32_t want = USB_DET_CYCLE_IDLE_MS;
+    if ((st && (st->enabled || st->media_online)) ||
+        g_applied_active || g_applied_online ||
+        g_settle_ticks || g_open_wait_ticks) {
+        want = USB_DET_CYCLE_ACTIVE_MS;
+    }
+    volatile uint32_t *cyc = (volatile uint32_t *)((uint8_t *)self + OFF_CYCLE_TIME);
+    if (*cyc != want) {
+        *cyc = want;
+    }
+}
+
 /* Hooked entry points */
 
 __attribute__((visibility("default")))
@@ -385,9 +414,10 @@ void usb_det_thread_init_hook(void *self)
     g_rm_thread = self;
     orig_thread_init(self);
     capture_all_phys(self);
-    /* Enable built-in 100 ms cyclic timer on InfraMediaDetectThreadRM's own thread */
-    *(uint32_t *)((uint8_t *)self + OFF_CYCLE_TIME) = 100u;
+    /* Enable built-in cyclic timer on InfraMediaDetectThreadRM's own thread (100 ms active / 1 s OFF) */
+    *(uint32_t *)((uint8_t *)self + OFF_CYCLE_TIME) = USB_DET_CYCLE_ACTIVE_MS;
     usb_det_sync(self);
+    usb_det_retune_cycle(self);
 }
 
 __attribute__((visibility("default")))
@@ -433,12 +463,8 @@ void usb_det_update_hook(void *self)
     orig_update(self);
 }
 
-__attribute__((visibility("default")))
-void usb_det_cyclic_hook(void *self)
+static void usb_det_cyclic_body(void *self)
 {
-    if (self != g_rm_thread || !self) {
-        return;
-    }
     if (g_settle_ticks > 0u) {
         g_settle_ticks--;
         if (g_settle_ticks > 0u) {
@@ -460,6 +486,16 @@ void usb_det_cyclic_hook(void *self)
     }
     g_open_wait_ticks = 0u;
     usb_det_sync(self);
+}
+
+__attribute__((visibility("default")))
+void usb_det_cyclic_hook(void *self)
+{
+    if (self != g_rm_thread || !self) {
+        return;
+    }
+    usb_det_cyclic_body(self);
+    usb_det_retune_cycle(self);
 }
 
 /* Stock entry trampolines (exact 1st stock instruction + branch to stock+4) */

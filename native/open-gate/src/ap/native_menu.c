@@ -388,6 +388,11 @@ void og_native_menu_tick_cleanup(void)
     }
 }
 
+int og_native_menu_has_staged(void)
+{
+    return (staged != 0u) ? 1 : 0;
+}
+
 int og_native_menu_commit(uint32_t alias)
 {
     og_movie_config target, ordinary;

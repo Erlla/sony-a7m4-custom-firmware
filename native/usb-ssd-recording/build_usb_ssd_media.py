@@ -329,9 +329,12 @@ def build_common(stock_path: Path, out_path: Path, zig_exe: str, work_dir: Path,
         "open64_plt": plt["open64"],
         "close_plt": plt["close"],
         "fsync_plt": plt["fsync"],
+        "pthread_mutex_lock_plt": plt["pthread_mutex_lock"],
+        "pthread_mutex_unlock_plt": plt["pthread_mutex_unlock"],
         "stock_rm_mount_cont": anchors["mcmn_drv_rm_mount"] + 4,
         "stock_rm_open_cont": anchors["mcmn_drv_rm_open"] + 4,
         "stock_rm_reject_cont": anchors["mcmn_drv_rm_reject"] + 4,
+        "stock_updatepginfo_write_cont": anchors["mcmn_drv_default_updatepginfo_write"] + 4,
     }
 
     code, bss_sz, syms = compile_payload(
@@ -358,6 +361,7 @@ def build_common(stock_path: Path, out_path: Path, zig_exe: str, work_dir: Path,
         (0x3BE50, bytes.fromhex("fd7bbaa9"), syms["usb_cmn_rm_mount_hook"], "mcmn_drv_rm_mount"),
         (0x3BA78, bytes.fromhex("014040f9"), syms["usb_cmn_rm_open_hook"], "mcmn_drv_rm_open"),
         (0x3BD10, bytes.fromhex("fd7bbba9"), syms["usb_cmn_rm_reject_hook"], "mcmn_drv_rm_reject"),
+        (0x239C0, bytes.fromhex("fd7bbaa9"), syms["usb_cmn_updatepginfo_write_hook"], "mcmn_drv_default_updatepginfo_write"),
     ]
     patched = patch_shared_library(
         stock_raw, rx_off, rx_va, rx_code_off, rw_off, rw_va, max(0x4000, bss_sz), code, hooks
@@ -388,7 +392,7 @@ def build_common(stock_path: Path, out_path: Path, zig_exe: str, work_dir: Path,
             "magic_fn_va": hex(rx_code_va + 0x0C),
             "magic_value": "0x4e495055",
         },
-        "symbols": {k: hex(v) for k, v in sorted(syms.items()) if k.startswith(("usb_cmn_", "orig_rm_", "upin_abi_"))},
+        "symbols": {k: hex(v) for k, v in sorted(syms.items()) if k.startswith(("usb_cmn_", "orig_", "upin_abi_"))},
     }
 
 

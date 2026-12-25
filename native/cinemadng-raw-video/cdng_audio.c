@@ -50,10 +50,17 @@ extern const char cdng_dev_mem[];
 #define CDNG_OSAL_DYN_ALLOC_CMD    0x2Au
 #define CDNG_OSAL_DYN_MSGQ_POOL    0x2D9u
 
-#define CDNG_AUDIO_RING_MASK       (CDNG_AUDIO_RING_BYTES - 1u)
+#define CDNG_AUDIO_SPSC_MASK       (CDNG_AUDIO_SPSC_BYTES - 1u)
 #define CDNG_AUDIO_PA_MAX_BUF      (16u * 1024u * 1024u)
 #define CDNG_AUDIO_MAX_GAP_SILENCE 96000u /* 500 ms max silence pad on single discontinuity */
 #define CDNG_AUDIO_MAX_SYNC_US     2000000u /* 2.0 s max A/V sync trim/pad clamp */
+
+_Static_assert(CDNG_AUDIO_SPSC_BYTES + CDNG_AUDIO_RU_CHUNK == CDNG_AUDIO_RING_BYTES,
+               "cdng_audio 4 MiB mmap must partition cleanly into 2 MiB SPSC + 2 MiB RU stage");
+_Static_assert((CDNG_AUDIO_SPSC_BYTES & (CDNG_AUDIO_SPSC_BYTES - 1u)) == 0u,
+               "CDNG_AUDIO_SPSC_BYTES must be power of two");
+_Static_assert((CDNG_AUDIO_RU_CHUNK & 4095u) == 0u && CDNG_AUDIO_RU_CHUNK > CDNG_WAV_HEADER_BYTES,
+               "CDNG_AUDIO_RU_CHUNK must be 4 KiB-aligned and > 4096 B");
 
 /* Linux AArch64 syscall constants (no libc dependency) */
 #define CDNG_AUD_AT_FDCWD          (-100L)
@@ -64,6 +71,7 @@ extern const char cdng_dev_mem[];
 #define CDNG_AUD_MAP_SHARED        1L
 #define CDNG_AUD_MAP_PRIVATE       2L
 #define CDNG_AUD_MAP_ANONYMOUS     0x20L
+#define CDNG_AUD_MAP_POPULATE      0x8000L
 #define CDNG_AUD_NR_OPENAT         56L
 #define CDNG_AUD_NR_CLOSE          57L
 #define CDNG_AUD_NR_CLOCK_GETTIME  113L
@@ -120,8 +128,88 @@ static inline long cdng_aud_sys6(long nr, long a0, long a1, long a2, long a3, lo
 #define aud_rd32(p)      cdng_rd32((p))
 #define aud_wr16(p, v)   cdng_wr16((p), (v))
 #define aud_wr32(p, v)   cdng_wr32((p), (v))
-#define aud_bzero(d, n)  cdng_bzero((d), (n))
-#define aud_bcopy(d,s,n) cdng_bcopy((d), (s), (n))
+
+/* Fast 64-bit GPR zero-fill & unaligned-safe bulk copy (strict-align safe, -mgeneral-regs-only,
+ * 0 FP/SIMD, 0 LSE, 0 libc builtins -> ~8x faster 256 KiB RU WAV staging on CPU 0..1!). */
+static void aud_fast_bzero(void *dst, size_t n) {
+    if (!dst || n == 0u) return;
+    uint8_t *p = (uint8_t *)dst;
+    while (n > 0u && (((uintptr_t)p) & 7u) != 0u) {
+        *p++ = 0u;
+        n--;
+    }
+    uint64_t *p64 = (uint64_t *)(void *)p;
+    size_t n64 = n >> 3;
+    size_t k = 0u;
+    for (; k + 4u <= n64; k += 4u) {
+        p64[k + 0u] = 0ULL;
+        p64[k + 1u] = 0ULL;
+        p64[k + 2u] = 0ULL;
+        p64[k + 3u] = 0ULL;
+    }
+    for (; k < n64; k++) {
+        p64[k] = 0ULL;
+    }
+    p += (n64 << 3);
+    n &= 7u;
+    while (n > 0u) {
+        *p++ = 0u;
+        n--;
+    }
+}
+
+static void aud_fast_copy(void *dst_v, const void *src_v, size_t n) {
+    if (!dst_v || !src_v || n == 0u || dst_v == src_v) return;
+    uint8_t *dst = (uint8_t *)dst_v;
+    const uint8_t *src = (const uint8_t *)src_v;
+    if (n >= 16u) {
+        while (((uintptr_t)dst & 7u) != 0u) {
+            *dst++ = *src++;
+            n--;
+        }
+        size_t n64 = n >> 3;
+        uint64_t *d64 = (uint64_t *)(void *)dst;
+        uintptr_t rem_s = (uintptr_t)src & 7u;
+        if (rem_s == 0u) {
+            const uint64_t *s64 = (const uint64_t *)(const void *)src;
+            size_t k = 0u;
+            for (; k + 4u <= n64; k += 4u) {
+                uint64_t a0 = s64[k + 0u];
+                uint64_t a1 = s64[k + 1u];
+                uint64_t a2 = s64[k + 2u];
+                uint64_t a3 = s64[k + 3u];
+                d64[k + 0u] = a0;
+                d64[k + 1u] = a1;
+                d64[k + 2u] = a2;
+                d64[k + 3u] = a3;
+            }
+            for (; k < n64; k++) {
+                d64[k] = s64[k];
+            }
+        } else if (n64 > 0u) {
+            const uint64_t *s64 = (const uint64_t *)(const void *)((uintptr_t)src & ~(uintptr_t)7u);
+            uint32_t sh  = (uint32_t)(rem_s * 8u);
+            uint32_t rsh = 64u - sh;
+            uint64_t w0  = s64[0];
+            for (size_t k = 0u; k < n64; k++) {
+                uint64_t w1 = s64[k + 1u];
+                d64[k] = (w0 >> sh) | (w1 << rsh);
+                w0 = w1;
+            }
+        }
+        size_t done = n64 << 3;
+        dst += done;
+        src += done;
+        n   -= done;
+    }
+    while (n > 0u) {
+        *dst++ = *src++;
+        n--;
+    }
+}
+
+#define aud_bzero(d, n)  aud_fast_bzero((d), (n))
+#define aud_bcopy(d,s,n) aud_fast_copy((d), (s), (n))
 
 static inline uint64_t aud_rd64(const uint8_t *p) {
     return (uint64_t)aud_rd32(p) | ((uint64_t)aud_rd32(p + 4u) << 32);
@@ -169,9 +257,20 @@ int cdng_audio_ring_alloc(void) {
         return 1;
     }
     long va = cdng_aud_sys6(CDNG_AUD_NR_MMAP, 0L, (long)CDNG_AUDIO_RING_BYTES, CDNG_AUD_PROT_RW,
-                            CDNG_AUD_MAP_PRIVATE | CDNG_AUD_MAP_ANONYMOUS, -1L, 0L);
+                            CDNG_AUD_MAP_PRIVATE | CDNG_AUD_MAP_ANONYMOUS | CDNG_AUD_MAP_POPULATE,
+                            -1L, 0L);
+    if (va < 0 && va >= -4095L) {
+        va = cdng_aud_sys6(CDNG_AUD_NR_MMAP, 0L, (long)CDNG_AUDIO_RING_BYTES, CDNG_AUD_PROT_RW,
+                           CDNG_AUD_MAP_PRIVATE | CDNG_AUD_MAP_ANONYMOUS, -1L, 0L);
+    }
     if (va < 0 && va >= -4095L) {
         return 0;
+    }
+    /* v6.68: Pre-fault all 1,024 pages (4 MiB, already budgeted in CDNG_MEM_RESERVE_USB_DNG_BYTES)
+     * BEFORE CP arm so mid-clip WAV staging suffers 0 minor page faults on CPU 0..1! */
+    volatile uint8_t *p = (volatile uint8_t *)va;
+    for (size_t off = 0u; off < (size_t)CDNG_AUDIO_RING_BYTES; off += 4096u) {
+        p[off] = 0u;
     }
     cdng_aud_ring_base = (uint8_t *)va;
     __atomic_store_n(&cdng_aud_head, 0u, __ATOMIC_RELEASE);
@@ -245,13 +344,13 @@ static void cdng_aud_ring_push(const uint8_t *src, size_t len) {
     uint32_t head = __atomic_load_n(&cdng_aud_head, __ATOMIC_RELAXED);
     uint32_t tail = __atomic_load_n(&cdng_aud_tail, __ATOMIC_ACQUIRE);
     uint32_t used = head - tail;
-    if (used >= CDNG_AUDIO_RING_BYTES || len > (size_t)(CDNG_AUDIO_RING_BYTES - used)) {
+    if (used >= CDNG_AUDIO_SPSC_BYTES || len > (size_t)(CDNG_AUDIO_SPSC_BYTES - used)) {
         __atomic_add_fetch(&cdng_aud_drops, 1u, __ATOMIC_RELAXED);
         return;
     }
 
-    uint32_t pos = head & CDNG_AUDIO_RING_MASK;
-    size_t first = CDNG_AUDIO_RING_BYTES - pos;
+    uint32_t pos = head & CDNG_AUDIO_SPSC_MASK;
+    size_t first = CDNG_AUDIO_SPSC_BYTES - pos;
     if (first > len) first = len;
     aud_bcopy(ring + pos, src, first);
     if (len > first) {
@@ -270,18 +369,18 @@ static void cdng_aud_ring_push_24to16(const uint8_t *src, size_t len24) {
     uint32_t head = __atomic_load_n(&cdng_aud_head, __ATOMIC_RELAXED);
     uint32_t tail = __atomic_load_n(&cdng_aud_tail, __ATOMIC_ACQUIRE);
     uint32_t used = head - tail;
-    if (used >= CDNG_AUDIO_RING_BYTES || out_len > (size_t)(CDNG_AUDIO_RING_BYTES - used)) {
+    if (used >= CDNG_AUDIO_SPSC_BYTES || out_len > (size_t)(CDNG_AUDIO_SPSC_BYTES - used)) {
         __atomic_add_fetch(&cdng_aud_drops, 1u, __ATOMIC_RELAXED);
         return;
     }
 
-    uint32_t pos = head & CDNG_AUDIO_RING_MASK;
+    uint32_t pos = head & CDNG_AUDIO_SPSC_MASK;
     for (size_t i = 0u; i < frames; i++) {
         const uint8_t *in6 = src + i * 6u;
-        ring[pos] = in6[1]; pos = (pos + 1u) & CDNG_AUDIO_RING_MASK;
-        ring[pos] = in6[2]; pos = (pos + 1u) & CDNG_AUDIO_RING_MASK;
-        ring[pos] = in6[4]; pos = (pos + 1u) & CDNG_AUDIO_RING_MASK;
-        ring[pos] = in6[5]; pos = (pos + 1u) & CDNG_AUDIO_RING_MASK;
+        ring[pos] = in6[1]; pos = (pos + 1u) & CDNG_AUDIO_SPSC_MASK;
+        ring[pos] = in6[2]; pos = (pos + 1u) & CDNG_AUDIO_SPSC_MASK;
+        ring[pos] = in6[4]; pos = (pos + 1u) & CDNG_AUDIO_SPSC_MASK;
+        ring[pos] = in6[5]; pos = (pos + 1u) & CDNG_AUDIO_SPSC_MASK;
     }
     __atomic_store_n(&cdng_aud_head, head + (uint32_t)out_len, __ATOMIC_RELEASE);
 }
@@ -294,13 +393,13 @@ static void cdng_aud_ring_push_zeros(size_t len) {
     uint32_t head = __atomic_load_n(&cdng_aud_head, __ATOMIC_RELAXED);
     uint32_t tail = __atomic_load_n(&cdng_aud_tail, __ATOMIC_ACQUIRE);
     uint32_t used = head - tail;
-    if (used >= CDNG_AUDIO_RING_BYTES || len > (size_t)(CDNG_AUDIO_RING_BYTES - used)) {
+    if (used >= CDNG_AUDIO_SPSC_BYTES || len > (size_t)(CDNG_AUDIO_SPSC_BYTES - used)) {
         __atomic_add_fetch(&cdng_aud_drops, 1u, __ATOMIC_RELAXED);
         return;
     }
 
-    uint32_t pos = head & CDNG_AUDIO_RING_MASK;
-    size_t first = CDNG_AUDIO_RING_BYTES - pos;
+    uint32_t pos = head & CDNG_AUDIO_SPSC_MASK;
+    size_t first = CDNG_AUDIO_SPSC_BYTES - pos;
     if (first > len) first = len;
     aud_bzero(ring + pos, first);
     if (len > first) {
@@ -719,7 +818,12 @@ void cdng_audio_writer_init(cdng_audio_writer_t *w, const char *wav_path, const 
     }
 }
 
-static int cdng_aud_writer_lazy_open(cdng_audio_writer_t *w, const cdng_prfile_ctx_t *pctx) {
+void cdng_audio_writer_set_ru_mode(cdng_audio_writer_t *w, uint8_t enable_2m_ru) {
+    if (!w) return;
+    w->ru_align_2m = enable_2m_ru ? 1u : 0u;
+}
+
+static int cdng_aud_writer_lazy_open_raw(cdng_audio_writer_t *w, const cdng_prfile_ctx_t *pctx) {
     if (w->opened) return 1;
     if (w->disabled || !w->wav_path[0] || !pctx || !pctx->open_fn || !pctx->write_fn || !pctx->close_fn) {
         w->disabled = 1u;
@@ -731,30 +835,62 @@ static int cdng_aud_writer_lazy_open(cdng_audio_writer_t *w, const cdng_prfile_c
         w->disabled = 1u;
         return 0;
     }
+    w->handle = h;
+    w->opened = 1u;
+    return 1;
+}
+
+static int cdng_aud_writer_lazy_open(cdng_audio_writer_t *w, const cdng_prfile_ctx_t *pctx) {
+    if (w->opened) return 1;
+    if (!cdng_aud_writer_lazy_open_raw(w, pctx)) return 0;
     uint8_t hdr[CDNG_WAV_HEADER_BYTES];
     (void)cdng_build_bwf_wav_header(hdr, sizeof(hdr), 0u, w->clip_name);
-    if (!aud_fsys_write_all(pctx, h, hdr, CDNG_WAV_HEADER_BYTES)) {
-        (void)pctx->close_fn(h);
+    if (!aud_fsys_write_all(pctx, w->handle, hdr, CDNG_WAV_HEADER_BYTES)) {
+        (void)pctx->close_fn(w->handle);
+        w->handle = 0;
+        w->opened = 0u;
         w->disabled = 1u;
         return 0;
     }
-    w->handle = h;
-    w->opened = 1u;
+    return 1;
+}
+
+static int aud_stage_flush_chunk(cdng_audio_writer_t *w, const cdng_prfile_ctx_t *pctx,
+                                 const uint8_t *buf, uint32_t len, uint32_t pcm_in_chunk) {
+    if (!cdng_aud_writer_lazy_open_raw(w, pctx)) return 0;
+    if (!aud_fsys_write_all(pctx, w->handle, buf, len)) {
+        w->disabled = 1u;
+        return 0;
+    }
+    if (pcm_in_chunk > 0u) {
+        __atomic_add_fetch(&cdng_aud_bytes_written, pcm_in_chunk, __ATOMIC_RELEASE);
+    }
     return 1;
 }
 
 void cdng_audio_writer_drain(cdng_audio_writer_t *w, const cdng_prfile_ctx_t *pctx,
                              int final_flush, int abort_fast) {
     if (!w || !pctx) return;
-    uint8_t *ring = cdng_aud_ring_base;
+    uint8_t *ring  = cdng_aud_ring_base;
+    uint8_t *stage = ring ? (ring + CDNG_AUDIO_SPSC_BYTES) : 0;
 
     if (!abort_fast && !w->disabled && ring) {
         uint32_t head = __atomic_load_n(&cdng_aud_head, __ATOMIC_ACQUIRE);
         uint32_t tail = __atomic_load_n(&cdng_aud_tail, __ATOMIC_RELAXED);
         uint32_t avail = (head - tail) & ~3u;
 
-        /* Wait until we have a ~1 s batch during active REC (or drain all on final_flush) */
-        if (avail > 0u && (final_flush || avail >= CDNG_AUDIO_DRAIN_BATCH)) {
+        uint32_t trig = CDNG_AUDIO_DRAIN_BATCH;
+        if (w->ru_align_2m) {
+            uint32_t room = (w->stage_used < CDNG_AUDIO_RU_CHUNK)
+                                ? (CDNG_AUDIO_RU_CHUNK - w->stage_used) : 0u;
+            if (!w->stage_hdr_placed && room > CDNG_WAV_HEADER_BYTES) {
+                room -= CDNG_WAV_HEADER_BYTES;
+            }
+            trig = (room < CDNG_AUDIO_STAGE_BATCH) ? room : CDNG_AUDIO_STAGE_BATCH;
+            if (trig == 0u) trig = 4u;
+        }
+
+        if (avail > 0u && (final_flush || avail >= trig)) {
             uint32_t lead_pad = 0u;
             /* One-time A/V sync lock: align WAV sample #0 to DNG frame #0 within < 1 ms */
             if (!w->sync_done) {
@@ -798,7 +934,68 @@ void cdng_audio_writer_drain(cdng_audio_writer_t *w, const cdng_prfile_ctx_t *pc
 
             /* Guardrail #5: Lazy .wav open ONLY when post-trim PCM bytes > 0! */
             if (avail > 0u && w->data_bytes < CDNG_WAV_MAX_DATA_BYTES) {
-                if (cdng_aud_writer_lazy_open(w, pctx)) {
+                if (w->ru_align_2m) {
+                    /* v6.67 USB-SSD exact 2 MiB (2,097,152 B) 4 KiB-aligned single-write RU staging:
+                     *   - First 4096 B placeholder header + synced PCM accumulate in page-aligned
+                     *     stage[0..2M) with 0 mid-clip small writes (0 separate 4096 B Fsys_Write!).
+                     *   - Emits ONE single Fsys_Write(h, stage, 2097152) whenever stage fills (~10.92 s),
+                     *     hitting libInfraFsys.so 0x06488c zero-copy PFDRV_lwrite (LCN % 4 == 0 forever!). */
+                    if (!w->stage_hdr_placed) {
+                        (void)cdng_build_bwf_wav_header(stage, CDNG_WAV_HEADER_BYTES, 0u, w->clip_name);
+                        w->stage_used       = CDNG_WAV_HEADER_BYTES;
+                        w->stage_hdr_placed = 1u;
+                    }
+                    if (lead_pad > 0u && !w->disabled) {
+                        uint32_t rem_cap = CDNG_WAV_MAX_DATA_BYTES - w->data_bytes;
+                        if (lead_pad > rem_cap) lead_pad = rem_cap & ~3u;
+                        while (lead_pad > 0u && !w->disabled) {
+                            uint32_t room = CDNG_AUDIO_RU_CHUNK - w->stage_used;
+                            uint32_t take = (lead_pad > room) ? room : lead_pad;
+                            aud_bzero(stage + w->stage_used, take);
+                            w->stage_used += take;
+                            w->data_bytes += take;
+                            lead_pad      -= take;
+                            if (w->stage_used == CDNG_AUDIO_RU_CHUNK) {
+                                uint32_t pcm_n = w->opened
+                                                     ? CDNG_AUDIO_RU_CHUNK
+                                                     : (CDNG_AUDIO_RU_CHUNK - CDNG_WAV_HEADER_BYTES);
+                                if (aud_stage_flush_chunk(w, pctx, stage, CDNG_AUDIO_RU_CHUNK, pcm_n)) {
+                                    w->stage_used = 0u;
+                                }
+                            }
+                        }
+                    }
+                    if (!w->disabled && w->data_bytes < CDNG_WAV_MAX_DATA_BYTES) {
+                        uint32_t rem_cap  = CDNG_WAV_MAX_DATA_BYTES - w->data_bytes;
+                        uint32_t to_wr    = (avail > rem_cap) ? (rem_cap & ~3u) : avail;
+                        uint32_t cur_tail = tail;
+                        uint32_t left     = to_wr;
+                        while (left > 0u && !w->disabled) {
+                            uint32_t room  = CDNG_AUDIO_RU_CHUNK - w->stage_used;
+                            uint32_t take  = (left > room) ? room : left;
+                            uint32_t pos   = cur_tail & CDNG_AUDIO_SPSC_MASK;
+                            uint32_t first = CDNG_AUDIO_SPSC_BYTES - pos;
+                            if (first > take) first = take;
+                            aud_bcopy(stage + w->stage_used, ring + pos, first);
+                            if (take > first) {
+                                aud_bcopy(stage + w->stage_used + first, ring, take - first);
+                            }
+                            w->stage_used += take;
+                            w->data_bytes += take;
+                            cur_tail      += take;
+                            left          -= take;
+                            if (w->stage_used == CDNG_AUDIO_RU_CHUNK) {
+                                uint32_t pcm_n = w->opened
+                                                     ? CDNG_AUDIO_RU_CHUNK
+                                                     : (CDNG_AUDIO_RU_CHUNK - CDNG_WAV_HEADER_BYTES);
+                                if (aud_stage_flush_chunk(w, pctx, stage, CDNG_AUDIO_RU_CHUNK, pcm_n)) {
+                                    w->stage_used = 0u;
+                                }
+                            }
+                        }
+                    }
+                    __atomic_store_n(&cdng_aud_tail, tail + avail, __ATOMIC_RELEASE);
+                } else if (cdng_aud_writer_lazy_open(w, pctx)) {
                     if (lead_pad > 0u) {
                         uint8_t zbuf[512];
                         aud_bzero(zbuf, sizeof(zbuf));
@@ -818,8 +1015,8 @@ void cdng_audio_writer_drain(cdng_audio_writer_t *w, const cdng_prfile_ctx_t *pc
                     if (!w->disabled && w->data_bytes < CDNG_WAV_MAX_DATA_BYTES) {
                         uint32_t rem_cap = CDNG_WAV_MAX_DATA_BYTES - w->data_bytes;
                         uint32_t to_wr = (avail > rem_cap) ? (rem_cap & ~3u) : avail;
-                        uint32_t pos = tail & CDNG_AUDIO_RING_MASK;
-                        uint32_t first = CDNG_AUDIO_RING_BYTES - pos;
+                        uint32_t pos = tail & CDNG_AUDIO_SPSC_MASK;
+                        uint32_t first = CDNG_AUDIO_SPSC_BYTES - pos;
                         if (first > to_wr) first = to_wr;
                         int wr_ok = aud_fsys_write_all(pctx, w->handle, ring + pos, first);
                         if (wr_ok && to_wr > first) {
@@ -842,19 +1039,50 @@ void cdng_audio_writer_drain(cdng_audio_writer_t *w, const cdng_prfile_ctx_t *pc
         }
     }
 
-    /* Finalize 4096 B BWF WAV header in-place via Fsys_Seek(h, 0, 0, NULL) & close handle */
-    if ((final_flush || abort_fast) && w->opened && w->handle) {
-        if (!abort_fast && !w->disabled && pctx->seek_fn && pctx->write_fn) {
-            if (pctx->seek_fn(w->handle, 0, 0, 0) == 0) {
-                uint8_t hdr[CDNG_WAV_HEADER_BYTES];
-                (void)cdng_build_bwf_wav_header(hdr, sizeof(hdr), w->data_bytes, w->clip_name);
-                (void)aud_fsys_write_all(pctx, w->handle, hdr, CDNG_WAV_HEADER_BYTES);
+    /* Finalize 4096 B BWF WAV header & close handle */
+    if (final_flush || abort_fast) {
+        if (w->ru_align_2m) {
+            if (!abort_fast && !w->disabled && stage && w->stage_hdr_placed) {
+                if (!w->opened) {
+                    /* Short clip (< 10.92 s): finalize header in-place at stage[0..4095] and write ONCE! */
+                    if (w->stage_used > CDNG_WAV_HEADER_BYTES) {
+                        (void)cdng_build_bwf_wav_header(stage, CDNG_WAV_HEADER_BYTES, w->data_bytes, w->clip_name);
+                        (void)aud_stage_flush_chunk(w, pctx, stage, w->stage_used,
+                                                    w->stage_used - CDNG_WAV_HEADER_BYTES);
+                        w->stage_used = 0u;
+                    }
+                } else {
+                    /* Long clip (>= 1 mid-clip 2 MiB flush): write remaining <2 MiB tail, seek 0, rewrite final 4096 B hdr! */
+                    if (w->stage_used > 0u) {
+                        (void)aud_stage_flush_chunk(w, pctx, stage, w->stage_used, w->stage_used);
+                        w->stage_used = 0u;
+                    }
+                    if (!w->disabled && pctx->seek_fn && pctx->write_fn && pctx->seek_fn(w->handle, 0, 0, 0) == 0) {
+                        (void)cdng_build_bwf_wav_header(stage, CDNG_WAV_HEADER_BYTES, w->data_bytes, w->clip_name);
+                        (void)aud_fsys_write_all(pctx, w->handle, stage, CDNG_WAV_HEADER_BYTES);
+                    }
+                }
             }
+            if (w->opened && w->handle) {
+                if (pctx->close_fn) {
+                    (void)pctx->close_fn(w->handle);
+                }
+                w->handle = 0;
+                w->opened = 0u;
+            }
+        } else if (w->opened && w->handle) {
+            if (!abort_fast && !w->disabled && pctx->seek_fn && pctx->write_fn) {
+                if (pctx->seek_fn(w->handle, 0, 0, 0) == 0) {
+                    uint8_t hdr[CDNG_WAV_HEADER_BYTES];
+                    (void)cdng_build_bwf_wav_header(hdr, sizeof(hdr), w->data_bytes, w->clip_name);
+                    (void)aud_fsys_write_all(pctx, w->handle, hdr, CDNG_WAV_HEADER_BYTES);
+                }
+            }
+            if (pctx->close_fn) {
+                (void)pctx->close_fn(w->handle);
+            }
+            w->handle = 0;
+            w->opened = 0u;
         }
-        if (pctx->close_fn) {
-            (void)pctx->close_fn(w->handle);
-        }
-        w->handle = 0;
-        w->opened = 0u;
     }
 }

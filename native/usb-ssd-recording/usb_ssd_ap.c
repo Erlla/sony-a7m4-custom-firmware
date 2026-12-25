@@ -49,9 +49,17 @@
 /* Linux AArch64 syscalls */
 #define SYS_openat    56L
 #define SYS_close     57L
+#define SYS_futex     98L
 #define SYS_nanosleep 101L
 #define SYS_munmap    215L
 #define SYS_mmap      222L
+
+/* v6.71: cross-process (NON-private) FUTEX_WAKE on st->cmd_seq so usb_ssd_daemon, which now blocks
+ * in FUTEX_WAIT instead of a 20/50 ms usleep mailbox poll, handles menu/lifecycle commands in < 1 ms.
+ * usb_ssd_state.bin is a MAP_SHARED tmpfs file shared with another process -> FUTEX_PRIVATE_FLAG
+ * must NOT be set. */
+#define USB_FUTEX_WAKE_VAL      1L
+#define USB_FUTEX_WAKE_ALL_VAL  0x7fffffffL
 
 #define AT_FDCWD_VAL   (-100L)
 #define O_RDWR_VAL     0x00002
@@ -85,6 +93,8 @@ extern void stock_inhibit_caution_clear(void *mgr, uint32_t id);
 extern void *native_caution_mgr_ptr; /* *(void**)0x75aabb8 */
 
 extern void main_trace_mpr_callback(const uint32_t *payload, uint32_t id); /* 0x93a0510 */
+extern void main_cp_power_suspend(void);                                   /* og_cp_power_suspend */
+extern int  ap_cdng_is_recording(void);                                    /* ap_cdng_is_recording */
 extern uint32_t stock_get_menu_value_text(void *menu_db, uint32_t mid,
                                           void *out_var_container);        /* 0x1c07fd0 */
 extern uint32_t stock_is_supported_inner(void *this_ptr, uint32_t id);     /* 0x1c03ec4 */
@@ -270,8 +280,15 @@ static int usb_ap_is_enabled(void)
 static int usb_ap_is_recording(void)
 {
     if (g_rec_busy_local) return 1;
+    if (ap_cdng_is_recording()) return 1;
     volatile usb_ssd_state_t *st = usb_ap_get_state();
     return (st && st->recording_busy != 0u) ? 1 : 0;
+}
+
+static void usb_ap_wake_daemon(volatile usb_ssd_state_t *st)
+{
+    (void)raw_syscall6(SYS_futex, (long)(uintptr_t)&st->cmd_seq, USB_FUTEX_WAKE_VAL,
+                       USB_FUTEX_WAKE_ALL_VAL, 0L, 0L, 0L);
 }
 
 static int usb_ap_send_cmd(uint32_t op, uint32_t arg)
@@ -284,6 +301,7 @@ static int usb_ap_send_cmd(uint32_t op, uint32_t arg)
     uint32_t next_seq = st->cmd_seq + 1u;
     if (next_seq == 0u) next_seq = 1u;
     __atomic_store_n(&st->cmd_seq, next_seq, __ATOMIC_RELEASE);
+    usb_ap_wake_daemon(st);
     return 0;
 }
 
@@ -304,6 +322,7 @@ static int usb_ap_send_cmd_sync(uint32_t op, uint32_t arg, uint32_t timeout_ms)
     uint32_t next_seq = st->cmd_seq + 1u;
     if (next_seq == 0u) next_seq = 1u;
     __atomic_store_n(&st->cmd_seq, next_seq, __ATOMIC_RELEASE);
+    usb_ap_wake_daemon(st);
 
     uint32_t max_ticks = (timeout_ms + 9u) / 10u;
     usb_timespec_t ts;
@@ -319,13 +338,19 @@ static int usb_ap_send_cmd_sync(uint32_t op, uint32_t arg, uint32_t timeout_ms)
 }
 
 /* Warm Suspend / Resume lifecycle hooks (vtable .rela.dyn replacements):
- *   - sequence_power_off::run (vtable 0x59cd9f8 -> 0x34b84b0): quiesce SSD/xHCI/DWC3/Beets
- *     back to 100% stock Sink/Device BEFORE Sony enters Warm Suspend-to-RAM (warm.mode=2).
+ *   - sequence_power_off::run (vtable 0x59cd9f8 -> 0x34b84b0):
+ *       1) Quiesce MAIN_704/CinemaDNG via main_cp_power_suspend() (og_cp_power_suspend(),
+ *          100% idempotent with 0x34b84dc -> port_seq_power_off_enter inside stock run)
+ *          STRICTLY FIRST so CinemaDNG stops and closes all PrFILE2/block handles cleanly.
+ *       2) Synchronously quiesce SSD/xHCI/DWC3/Beets back to 100% stock Sink/Device
+ *          BEFORE Sony enters Warm Suspend-to-RAM (warm.mode=2).
+ *       3) Chain to stock_sequence_power_off_run(self).
  *   - sequence_power_on::run (0x59cdb10) & sequence_power_off_cancel::run (0x59cdac0):
  *     re-arm Beets DRP/Host AFTER Sony's power-on USB init completes. */
 __attribute__((visibility("default")))
 void usb_power_off_run_hook(void *self)
 {
+    main_cp_power_suspend();
     if (usb_ap_is_enabled()) {
         (void)usb_ap_send_cmd_sync(USB_SSD_CMD_SUSPEND, 0u, 2000u);
     }

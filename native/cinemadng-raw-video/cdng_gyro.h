@@ -17,9 +17,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define CDNG_GYRO_RING_BYTES      (512u * 1024u) /* 512 KiB SPSC ASCII log ring (~16 s @ 31 KB/s, >= 8 s worst-case) */
-#define CDNG_GYRO_DRAIN_BATCH     16384u         /* 16 KiB periodic PrFILE2 flush */
-#define CDNG_GYRO_SLOT_READ_BYTES 832u           /* 0x340 B (64B-aligned, covers +0x00..+0x333) */
+#define CDNG_GYRO_RING_BYTES      (4u * 1024u * 1024u) /* v6.67: 4 MiB lazy-faulted double-half ring (2 x 2 MiB, +0 B RSS <= 32 s!) */
+#define CDNG_GYRO_RU_CHUNK        (2u * 1024u * 1024u) /* v6.67: exact 2,097,152 B (4-cluster PrFILE2 RU) single-call write */
+#define CDNG_GYRO_DRAIN_BATCH     16384u               /* 16 KiB periodic PrFILE2 flush (non-USB/SD mode) */
+#define CDNG_GYRO_SLOT_READ_BYTES 832u                 /* 0x340 B (64B-aligned, covers +0x00..+0x333) */
 
 typedef int (*cdng_gyro_pcidma_fn)(uint64_t cp_phys, uint32_t bytes);
 
@@ -30,11 +31,11 @@ typedef struct {
     uint8_t  opened;
     uint8_t  disabled;
     uint8_t  res_id;
-    uint8_t  pad;
+    uint8_t  ru_align_2m;   /* 1 = USB-SSD exact 2 MiB 4K-aligned single-write mode */
     char     gcsv_path[64];
 } cdng_gyro_writer_t;
 
-/* 256 KiB anonymous mmap SPSC ring lifecycle (allocated on REC start, freed AFTER joins) */
+/* 4 MiB lazy-faulted anonymous mmap SPSC double-half ring (allocated AFTER wring_alloc, freed AFTER joins) */
 int  cdng_gyro_ring_alloc(void);
 void cdng_gyro_ring_free(void);
 
@@ -54,6 +55,7 @@ size_t cdng_gyro_build_gcsv_header(char *out, size_t cap, uint32_t res_id, uint1
 
 /* Single-writer PrFILE2 .gcsv flusher (called strictly from cdng_writer_thread!) */
 void cdng_gyro_writer_init(cdng_gyro_writer_t *w, const char *gcsv_path, uint32_t res_id);
+void cdng_gyro_writer_set_ru_mode(cdng_gyro_writer_t *w, uint8_t enable_2m_ru);
 void cdng_gyro_writer_drain(cdng_gyro_writer_t *w, const cdng_prfile_ctx_t *pctx,
                             int final_flush, int abort_fast);
 

@@ -21,6 +21,10 @@
     "orient_ipc_cmd": "0xe8",
     "orient_ipc_magic": "WFMO",
     "orient_ipc_bytes": 12,
+    "orient_ipc_ver2_enable_gate": {
+      "version": 2,
+      "purpose": "Carries live Waveform Display enable flag in 0xe8 WFMO payload; CP skips 48x30 OPD waveform compute and zeroes WFM3 tail while Waveform Display is OFF while preserving stock 128-bin Y histogram, VSYNC arm, VDF clamp, Level on Histogram, and self-healing resync across STR"
+    },
     "aspect_ratios": {
       "0": "3:2 (native)",
       "1": "16:9 (native)",

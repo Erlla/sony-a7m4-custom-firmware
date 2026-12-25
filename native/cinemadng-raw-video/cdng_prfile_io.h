@@ -39,11 +39,15 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* Disassembly-verified PrFILE2 open mode bits (libInfraFsys.so 0x30824..0x30a68 & 0x35fa0) */
-#define CDNG_FSYS_O_RDONLY  0x00000001u
-#define CDNG_FSYS_O_WRONLY  0x00000002u
-#define CDNG_FSYS_O_CREAT   0x00000004u
-#define CDNG_FSYS_O_TRUNC   0x00000008u
+/* Disassembly-verified PrFILE2 open mode bits (libInfraFsys.so 0x30824..0x30a68 & 0x35fa0):
+ *   0x200 clears vol+0xf8d0 (dup_check_enable) atomically under fsysDep_LockDevice, jumping
+ *   straight to PFVOL_GetLastAllocateEntryInfo (0x8587c) on BOTH exFAT (0x914d4) & FAT32
+ *   (0x71b3c). MUST ONLY be used for unique monotonic new filenames in a freshly created empty dir! */
+#define CDNG_FSYS_O_RDONLY     0x00000001u
+#define CDNG_FSYS_O_WRONLY     0x00000002u
+#define CDNG_FSYS_O_CREAT      0x00000004u
+#define CDNG_FSYS_O_TRUNC      0x00000008u
+#define CDNG_FSYS_O_FAST_CREAT 0x00000200u
 
 /* Exact AArch64 ABI typedefs matching nflasha15:/lib/libInfraFsys.so */
 typedef int32_t (*cdng_fsys_get_drive_fn)(const char *path);
@@ -64,6 +68,7 @@ typedef struct {
     cdng_fsys_close_fn     close_fn;  /* libInfraFsys.so +0x36004 */
     volatile uint32_t     *media_mounted_flag; /* cleared on slot eject / suspend */
     int                    active_slot;        /* 0=Slot1(CFe/SD/USB-SSD), 1=Slot2(SD) */
+    uint8_t                fast_creat;         /* 1=pass 0x206 O(1) tail-cursor create (ONLY fresh empty clip dir!) */
 } cdng_prfile_ctx_t;
 
 static inline int cdng_prfile_mkdir(void *vctx, const char *path) {
@@ -129,7 +134,9 @@ static inline int cdng_prfile_write_buf(void *vctx, const char *path,
         return -1;
 
     void *handle = NULL;
-    uint32_t mode = CDNG_FSYS_O_WRONLY | CDNG_FSYS_O_CREAT | CDNG_FSYS_O_TRUNC; /* 0x0E */
+    uint32_t mode = p->fast_creat
+                        ? (CDNG_FSYS_O_WRONLY | CDNG_FSYS_O_CREAT | CDNG_FSYS_O_FAST_CREAT) /* 0x206 */
+                        : (CDNG_FSYS_O_WRONLY | CDNG_FSYS_O_CREAT | CDNG_FSYS_O_TRUNC);     /* 0x0E */
     int32_t orc = p->open_fn(path, &handle, mode);
     if (orc < 0 || handle == NULL) {
         return (orc < 0) ? (int)orc : -5;

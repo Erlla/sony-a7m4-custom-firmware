@@ -11,6 +11,9 @@
  *   - Packs 748 B "WFM3" Stars-and-Bars frame into LiveView histogram notify tail (+0x10a)
  *     at 0x001a8ce6, with seqlock + double buffer in boot-zeroed RW 0x001178c0..0x00117eb4.
  *   - Receives 12 B AP->CP orientation sync packet (tag 0xe8, "WFMO") at 0x00425efa.
+ *   - v6.71: receives 12 B AP->CP waveform-enable gate (tag 0xe8, "WFMO" ver 2). While
+ *     波形图显示 == OFF the 48x30 OPD waveform computation is skipped entirely and the notify
+ *     tail is zeroed; the stock 128-bin Y histogram copy, VSYNC arm and VDF clamp are untouched.
  */
 #include <stdint.h>
 #include "wfm2_protocol.h"
@@ -47,13 +50,22 @@ struct wfm2_cp_state {
     uint32_t stale_ticks;                /* Consumer-side consecutive unchanged ticks */
     uint8_t  reserved0;                  /* Keeps screen_orient at +25 (ABI) */
     uint8_t  screen_orient;              /* AP-synced UI screen orientation (WFM2_ORIENT_*) */
-    uint8_t  pad[2];
+    uint8_t  wfm_gate;                   /* +26: WFM2_CP_GATE_* (0 unknown=compute, 1 OFF, 2 ON) */
+    uint8_t  pad[1];
     struct wfm2_wire_frame slots[2] __attribute__((aligned(4)));
 };
 
 _Static_assert(sizeof(struct wfm2_cp_state) <= (0x00117f00u - WFM2_CP_STATE_VA),
                "CP WFM2 state must fit strictly inside 0x001178c0..0x00117f00");
 _Static_assert((sizeof(struct wfm2_wire_frame) & 1u) == 0u, "Wire frame size must be 2-byte multiple");
+_Static_assert(__builtin_offsetof(struct wfm2_cp_state, screen_orient) == 25u, "screen_orient ABI @ +25");
+_Static_assert(__builtin_offsetof(struct wfm2_cp_state, wfm_gate) == 26u, "wfm_gate ABI @ +26");
+_Static_assert(sizeof(struct wfm2_cp_state) == 0x5f4u, "CP WFM2 state must stay 1,524 B (ends @ 0x00117eb4)");
+
+/* Only an explicit AP OFF skips work; unknown (cold boot / CP-only reset) keeps legacy compute. */
+static inline uint32_t wfm2_cp_gate_off(const struct wfm2_cp_state *s) {
+    return __atomic_load_n(&s->wfm_gate, __ATOMIC_ACQUIRE) == WFM2_CP_GATE_OFF;
+}
 
 static inline struct wfm2_cp_state *wfm2_state(void) {
     return (struct wfm2_cp_state *)(uintptr_t)WFM2_CP_STATE_VA;
@@ -206,6 +218,17 @@ uint32_t wfm2_cp_on_orient_msg(const uint8_t *p, uint32_t source) {
     uint8_t orient = p[2];
     uint8_t chk = p[3];
     uint32_t token = wfm2_get32(p + 8u);
+    if (ver == WFM2_IPC_ENABLE_VER) {
+        uint8_t on = orient;
+        if (on <= 1u
+            && chk == (uint8_t)(on ^ WFM2_IPC_ENABLE_XOR)
+            && token == (WFM2_IPC_ORIENT_MAGIC ^ WFM2_IPC_ENABLE_SALT ^ (uint32_t)on)) {
+            __atomic_store_n(&wfm2_state()->wfm_gate,
+                             (uint8_t)(on != 0u ? WFM2_CP_GATE_ON : WFM2_CP_GATE_OFF),
+                             __ATOMIC_RELEASE);
+        }
+        return 1u;
+    }
     if (ver == WFM2_IPC_ORIENT_VER && orient < WFM2_ORIENT_COUNT
         && chk == (uint8_t)(orient ^ WFM2_IPC_ORIENT_XOR)
         && token == (WFM2_IPC_ORIENT_MAGIC ^ (uint32_t)orient)) {
@@ -219,8 +242,9 @@ void wfm2_cp_on_opd_publish(const uint8_t *ctrl) {
         return;
     }
     struct wfm2_cp_state *s = wfm2_state();
-    if (*(const volatile uint32_t *)(uintptr_t)VFX_HIST_CONT_VA == 0u
-        && *(const volatile uint32_t *)(uintptr_t)VFX_HIST_DONE_CB_VA == 0u) {
+    if (wfm2_cp_gate_off(s)
+        || (*(const volatile uint32_t *)(uintptr_t)VFX_HIST_CONT_VA == 0u
+            && *(const volatile uint32_t *)(uintptr_t)VFX_HIST_DONE_CB_VA == 0u)) {
         if (__atomic_load_n(&s->slot_seq[0], __ATOMIC_RELAXED) != 0u
             || __atomic_load_n(&s->slot_seq[1], __ATOMIC_RELAXED) != 0u) {
             __atomic_store_n(&s->slot_seq[0], 0u, __ATOMIC_RELEASE);
@@ -519,7 +543,7 @@ void wfm2_cp_pack_notify(const uint16_t *y_src, uint8_t *pkt_base) {
     uint8_t *tail = pkt_base + 0x10au;
     struct wfm2_cp_state *s = wfm2_state();
 
-    if (*(const volatile uint32_t *)(uintptr_t)OPD_RUN_STATE_VA != 2u) {
+    if (*(const volatile uint32_t *)(uintptr_t)OPD_RUN_STATE_VA != 2u || wfm2_cp_gate_off(s)) {
         s->stale_ticks = WFM2_STALE_MAX + 1u;
         zero_u16(tail, WFM2_NOTIFY_AUX_CAP / 2u);
         return;

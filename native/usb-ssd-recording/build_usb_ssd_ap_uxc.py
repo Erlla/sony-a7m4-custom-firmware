@@ -3,13 +3,13 @@
 
 Layers cleanly onto a unified A7M4 main appFw.so (with 28 PHDRs @ 0x5f60000 and
 MAIN_704 OpenGate / 4K60 FF / LUT / DCAL / Playback-LUT / HSB / CDNG segments)
-and extends all 34 shared string_*.uxc banks with 83 localized strings:
+and extends all 34 shared string_*.uxc banks with 84 localized strings:
   - 0x0204E8A5..0x0204E8BF (27 strings): Method 19 External USB-C SSD Recording
   - 0x0204E8C0..0x0204E8C7 ( 8 strings): Method 20 Real-Time Exposure Waveform V2 &
     Histogram Level Overlay (ported from Hearts-Ace/sony-a7r5-custom-firmware)
   - 0x0204E8C8..0x0204E8CB ( 4 strings): Method 22 High-Speed Continuous Burst (20/30 fps)
     (0x0204E8CC..0x0204E8CF spare)
-  - 0x0204E8D0..0x0204E8F0, 0x0204E8F3..0x0204E8FD (44 strings): Method 23 Internal
+  - 0x0204E8D0..0x0204E8F0, 0x0204E8F3..0x0204E8FE (45 strings): Method 23 Internal
     CinemaDNG 12-bit & Native RDC6 .SRAW v3 RAW Video 4-row menu
     (0x0204E8F1..0x0204E8F2 left sparse 0xFFFF)
 
@@ -99,7 +99,7 @@ LINK_FLAGS = [
 
 FORBIDDEN_OBJ_RELOCS = {257, 258, 259, 311, 312, 1027}  # ABS64/32/16, GOT_PAGE/LO12, RELATIVE
 
-# 83 localized shared UXC string IDs across Methods 19 (27), 20 (8), 22 (4), and 23 (44).
+# 84 localized shared UXC string IDs across Methods 19 (27), 20 (8), 22 (4), and 23 (45).
 # Slots 0x0204E8CC..0x0204E8CF and 0x0204E8F1..0x0204E8F2 stay sparse 0xFFFF.
 USB_UXC_STRINGS: dict[int, dict[str, str]] = {
     # Method 19: External USB-C SSD Recording (27 strings: 0x0204E8A5..0x0204E8BF)
@@ -245,8 +245,8 @@ USB_UXC_STRINGS: dict[int, dict[str, str]] = {
         "ja": "標準のHi+連写速度（最高10コマ/秒）に戻します。",
         "en": "Restore stock Hi+ continuous shooting speed (up to 10 fps).",
     },
-    # Method 23: Internal CinemaDNG / RDC6 .SRAW v3 4-Row Movie RAW Menu (44 strings:
-    # 0x0204E8D0..0x0204E8F0 and 0x0204E8F3..0x0204E8FD; 0x0204E8F1/0x0204E8F2 unused sparse)
+    # Method 23: Internal CinemaDNG / RDC6 .SRAW v3 4-Row Movie RAW Menu (45 strings:
+    # 0x0204E8D0..0x0204E8F0 and 0x0204E8F3..0x0204E8FE; 0x0204E8F1/0x0204E8F2 unused sparse)
     0x0204E8D0: {
         "sc": "RAW视频",
         "tc": "RAW影片",
@@ -322,10 +322,10 @@ USB_UXC_STRINGS: dict[int, dict[str, str]] = {
     },
     0x0204E8DD: {"sc": "3.5K OG 3:2", "tc": "3.5K OG 3:2", "ja": "3.5K OG 3:2", "en": "3.5K OG 3:2"},
     0x0204E8DE: {
-        "sc": "全画幅3504×2336原生3:2片门全开12-bit RAW机内录制（约11.85ms读取时间）。",
-        "tc": "全片幅3504×2336原生3:2片門全開12-bit RAW機內錄製（約11.85ms讀取時間）。",
-        "ja": "フルサイズ3504×2336 3:2オープンゲート12-bit RAW記録（読み出し約11.85ms）。",
-        "en": "Full-frame 3504x2336 native 3:2 Open Gate 12-bit RAW recording (~11.85 ms readout).",
+        "sc": "全画幅3504×2336原生3:2片门全开12-bit RAW机内录制（约11.85ms读取；无压缩DNG支持24/25/30/50p，60p需RDC6压缩）。",
+        "tc": "全片幅3504×2336原生3:2片門全開12-bit RAW機內錄製（約11.85ms讀取；無壓縮DNG支援24/25/30/50p，60p需RDC6壓縮）。",
+        "ja": "フルサイズ3504×2336 3:2オープンゲート12-bit RAW記録（読み出し約11.85ms；非圧縮DNGは24/25/30/50p、60pはRDC6圧縮専用）。",
+        "en": "Full-frame 3504x2336 3:2 Open Gate 12-bit RAW (~11.85 ms readout; DNG: 24/25/30/50p, 60p requires RDC6).",
     },
     0x0204E8DF: {"sc": "S35 4.6K 16:9", "tc": "S35 4.6K 16:9", "ja": "S35 4.6K 16:9", "en": "S35 4.6K 16:9"},
     0x0204E8E0: {
@@ -456,6 +456,12 @@ USB_UXC_STRINGS: dict[int, dict[str, str]] = {
         "tc": "目前解析度不支援此影格率。",
         "ja": "現在の解像度ではこのフレームレートは使用できません。",
         "en": "This frame rate is not supported\nfor the current RAW resolution.",
+    },
+    0x0204E8FE: {
+        "sc": "无压缩(DNG)下3.5K OG不支持60p，请使用PAL 50p或RDC6压缩。",
+        "tc": "無壓縮(DNG)下3.5K OG不支援60p，請使用PAL 50p或RDC6壓縮。",
+        "ja": "非圧縮(DNG)の3.5K OGは60p非対応です。PAL 50pまたはRDC6圧縮を使用してください。",
+        "en": "3.5K OG DNG does not support 60p.\nUse PAL 50p or RDC6 (SRAW).",
     },
 }
 
@@ -600,7 +606,7 @@ def append_uxc_strings(data: bytes, additions: dict[int, str]) -> bytes:
 
 
 def extend_usb_uxc_bank(data: bytes, filename: str) -> bytes:
-    """Append the 83 localized Methods 19/20/22/23 strings (0x0204E8A5..0x0204E8FD, sparse 0x0204E8CC..CF & 0x0204E8F1..F2)."""
+    """Append the 84 localized Methods 19/20/22/23 strings (0x0204E8A5..0x0204E8FE, sparse 0x0204E8CC..CF & 0x0204E8F1..F2)."""
     if "simplifiedchinese" in filename:
         lang = "sc"
     elif "traditionalchinese" in filename:
@@ -658,6 +664,7 @@ def discover_chain_targets(
         msyms = {k: (int(v, 16) if isinstance(v, str) else int(v)) for k, v in raw_syms.items()}
         for dst_k, src_k in (
             ("main_trace_mpr_callback", "port_trace_mpr_callback"),
+            ("main_cp_power_suspend", "og_cp_power_suspend"),
             ("ap_hsb_get_mode", "ap_hsb_get_mode"),
             ("ap_hsb_get_flags", "ap_hsb_get_flags"),
             ("ap_hsb_set_mode", "ap_hsb_set_mode"),

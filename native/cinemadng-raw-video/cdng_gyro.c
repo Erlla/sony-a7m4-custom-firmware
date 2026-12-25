@@ -104,6 +104,7 @@ static uint32_t  cdng_gyr_last_wr_idx;
 static uint32_t  cdng_gyr_has_vfc;
 static uint32_t  cdng_gyr_last_vfc;
 static uint32_t  cdng_gyr_anchored;
+static uint32_t  cdng_gyr_hdr_emitted;
 static uint32_t  cdng_gyr_pre_vsync_skips;
 static int64_t   cdng_gyr_sample_t_us;
 static uint32_t  cdng_gyr_res_id;
@@ -148,6 +149,7 @@ void cdng_gyro_reset_session(uint32_t res_id) {
     cdng_gyr_has_vfc         = 0u;
     cdng_gyr_last_vfc        = 0u;
     cdng_gyr_anchored        = 0u;
+    cdng_gyr_hdr_emitted     = 0u;
     cdng_gyr_pre_vsync_skips = 0u;
     cdng_gyr_sample_t_us     = 0LL;
     cdng_gyr_res_id          = res_id;
@@ -237,6 +239,18 @@ uint32_t cdng_gyro_process_slot(const uint8_t *slot, size_t slot_len) {
             } else {
                 /* Exact 2000 Hz (500 us/sample); ignore non-VSYNC [14..15] mod-40 index bytes! */
                 cdng_gyr_sample_t_us += CDNG_GYRO_STEP_US;
+            }
+
+            /* Emit Gyroflow v1.3 ASCII header into ring[0..hlen) exactly once right before
+             * pushing sample #0 (uses live orient_code & res_id; enables zero-copy 2 MiB RU flushes!). */
+            if (!cdng_gyr_hdr_emitted) {
+                char hdr[256];
+                uint16_t cur_oc = __atomic_load_n(&cdng_gyr_orient_code, __ATOMIC_ACQUIRE);
+                size_t hlen = cdng_gyro_build_gcsv_header(hdr, sizeof(hdr), cdng_gyr_res_id, cur_oc);
+                if (hlen == 0u || !cdng_gyr_ring_push((const uint8_t *)hdr, hlen)) {
+                    break;
+                }
+                cdng_gyr_hdr_emitted = 1u;
             }
 
             int32_t gx = (int32_t)gyr_rds16(smp + 7u)  - bx;
@@ -373,6 +387,11 @@ void cdng_gyro_writer_init(cdng_gyro_writer_t *w, const char *gcsv_path, uint32_
     }
 }
 
+void cdng_gyro_writer_set_ru_mode(cdng_gyro_writer_t *w, uint8_t enable_2m_ru) {
+    if (!w) return;
+    w->ru_align_2m = enable_2m_ru ? 1u : 0u;
+}
+
 static int cdng_gyr_writer_lazy_open(cdng_gyro_writer_t *w, const cdng_prfile_ctx_t *pctx) {
     if (w->opened) return 1;
     if (w->disabled || !w->gcsv_path[0] || !pctx || !pctx->open_fn || !pctx->write_fn || !pctx->close_fn) {
@@ -385,18 +404,8 @@ static int cdng_gyr_writer_lazy_open(cdng_gyro_writer_t *w, const cdng_prfile_ct
         w->disabled = 1u;
         return 0;
     }
-    char hdr[256];
-    uint16_t oc = __atomic_load_n(&cdng_gyr_orient_code, __ATOMIC_ACQUIRE);
-    size_t hlen = cdng_gyro_build_gcsv_header(hdr, sizeof(hdr), (uint32_t)w->res_id, oc);
-    if (hlen == 0u || !gyr_fsys_write_all(pctx, h, (const uint8_t *)hdr, (uint32_t)hlen)) {
-        (void)pctx->close_fn(h);
-        w->disabled = 1u;
-        return 0;
-    }
-    w->handle        = h;
-    w->opened        = 1u;
-    w->bytes_written = (uint32_t)hlen;
-    __atomic_store_n(&cdng_gyr_bytes_written, w->bytes_written, __ATOMIC_RELEASE);
+    w->handle = h;
+    w->opened = 1u;
     return 1;
 }
 
@@ -410,7 +419,55 @@ void cdng_gyro_writer_drain(cdng_gyro_writer_t *w, const cdng_prfile_ctx_t *pctx
         uint32_t tail  = __atomic_load_n(&cdng_gyr_tail, __ATOMIC_RELAXED);
         uint32_t avail = head - tail;
 
-        if (avail > 0u && (final_flush || avail >= CDNG_GYRO_DRAIN_BATCH)) {
+        if (w->ru_align_2m) {
+            /* v6.67 USB-SSD exact 2 MiB (2,097,152 B) 4 KiB-aligned double-half-ring mode:
+             *   - Header is already at ring[0..hlen); tail starts at 0 and advances strictly in
+             *     2 MiB steps mid-clip so pos is always 0 or 0x200000 (0 wrap split, 0 header split!).
+             *   - Clips <= ~66 s never open/write .gcsv mid-clip; longer clips emit ONE single
+             *     2,097,152 B 4 KiB-aligned Fsys_Write per ~66 s (LCN % 4 == 0 forever!). */
+            while (avail >= CDNG_GYRO_RU_CHUNK && !w->disabled) {
+                uint32_t pos = tail & CDNG_GYRO_RING_MASK;
+                if (cdng_gyr_writer_lazy_open(w, pctx)) {
+                    uint32_t first = CDNG_GYRO_RING_BYTES - pos;
+                    int ok;
+                    if (first >= CDNG_GYRO_RU_CHUNK) {
+                        ok = gyr_fsys_write_all(pctx, w->handle, ring + pos, CDNG_GYRO_RU_CHUNK);
+                    } else {
+                        ok = gyr_fsys_write_all(pctx, w->handle, ring + pos, first);
+                        if (ok) {
+                            ok = gyr_fsys_write_all(pctx, w->handle, ring, CDNG_GYRO_RU_CHUNK - first);
+                        }
+                    }
+                    if (ok) {
+                        w->bytes_written += CDNG_GYRO_RU_CHUNK;
+                        __atomic_store_n(&cdng_gyr_bytes_written, w->bytes_written, __ATOMIC_RELEASE);
+                    } else {
+                        w->disabled = 1u;
+                    }
+                }
+                tail  += CDNG_GYRO_RU_CHUNK;
+                avail -= CDNG_GYRO_RU_CHUNK;
+                __atomic_store_n(&cdng_gyr_tail, tail, __ATOMIC_RELEASE);
+            }
+            if (final_flush && avail > 0u && !w->disabled) {
+                if (cdng_gyr_writer_lazy_open(w, pctx)) {
+                    uint32_t pos   = tail & CDNG_GYRO_RING_MASK;
+                    uint32_t first = CDNG_GYRO_RING_BYTES - pos;
+                    if (first > avail) first = avail;
+                    int ok = gyr_fsys_write_all(pctx, w->handle, ring + pos, first);
+                    if (ok && avail > first) {
+                        ok = gyr_fsys_write_all(pctx, w->handle, ring, avail - first);
+                    }
+                    if (ok) {
+                        w->bytes_written += avail;
+                        __atomic_store_n(&cdng_gyr_bytes_written, w->bytes_written, __ATOMIC_RELEASE);
+                    } else {
+                        w->disabled = 1u;
+                    }
+                }
+                __atomic_store_n(&cdng_gyr_tail, tail + avail, __ATOMIC_RELEASE);
+            }
+        } else if (avail > 0u && (final_flush || avail >= CDNG_GYRO_DRAIN_BATCH)) {
             if (cdng_gyr_writer_lazy_open(w, pctx)) {
                 uint32_t pos = tail & CDNG_GYRO_RING_MASK;
                 uint32_t first = CDNG_GYRO_RING_BYTES - pos;

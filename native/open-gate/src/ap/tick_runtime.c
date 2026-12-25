@@ -1,8 +1,10 @@
-/* GPL-3.0. Lean 50 Hz AP background tick worker (zero event queue, zero file I/O, zero /tmp_wbshd dependency). */
+/* GPL-3.0. Adaptive 50 Hz active / 10 Hz idle AP background tick worker. */
 #include <stdint.h>
 
 extern void *dlsym(void *, const char *);
 extern void og_movie_adapter_tick(void);
+extern int  og_tick_is_idle(void);
+extern void ap_tick_set_dt_ms(uint32_t dt_ms);
 
 typedef struct { int64_t seconds, nanoseconds; } timespec64;
 typedef int (*pthread_create_fn)(unsigned long *, const void *, void *(*)(void *), void *);
@@ -15,10 +17,13 @@ static uint32_t tick_started;
 static void *tick_worker(void *unused)
 {
     (void)unused;
-    const timespec64 delay = { 0, 20000000 }; /* 20 ms = 50 Hz */
+    const timespec64 fast_delay = { 0, 20000000 };  /* 20 ms = 50 Hz (active) */
+    const timespec64 idle_delay = { 0, 100000000 }; /* 100 ms = 10 Hz (idle) */
     nanosleep_fn sleep_fn = __atomic_load_n(&os_sleep, __ATOMIC_ACQUIRE);
     for (;;) {
-        sleep_fn(&delay, 0);
+        int idle = og_tick_is_idle();
+        ap_tick_set_dt_ms(idle ? 100u : 20u);
+        sleep_fn(idle ? &idle_delay : &fast_delay, 0);
         og_movie_adapter_tick();
     }
     return 0;

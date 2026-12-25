@@ -209,6 +209,16 @@ typedef struct {
 #define CDNG_DMM_CMD_FREE_UNIT    0x0023u
 #define CDNG_OSAL_DYN_ALLOC_CMD   0x2Au
 #define CDNG_OSAL_DYN_MSGQ_POOL   0x2D9u
+/* Disassembly-verified UPM Auto Power Save OSAL UIPC protocols (upm.ko 0x0070/0x2180/0x11768 & appFw.so):
+ *   1) UPM_TSK_MSS async proxy QID 0x80920865 -> sync QID 0x80924220: owns Auto Power Off (OFF_BY_APO1 0x092/0x10008).
+ *   2) k_psave_api QID 0x80920572: owns Display Dim/Off & Imager sleep (psave_id 0=IMAGER, 1=DISPLAY, 3=APS, 4=APS_ILC). */
+#define CDNG_UPM_MSS_PROXY_QID    0x80920865u
+#define CDNG_UPM_MSS_CMD_START    0x00920202u /* mss_start (k_mss_del_stopper; reloads full APO1 countdown when empty!) */
+#define CDNG_UPM_MSS_CMD_STOP     0x00920203u /* mss_stop  (k_mss_stop_timer_nr + k_mss_add_stopper) */
+#define CDNG_UPM_PSAVE_QID        0x80920572u
+#define CDNG_UPM_PSAVE_CMD_NG     0x00920114u /* power_save_ng (ps_add) */
+#define CDNG_UPM_PSAVE_CMD_OK     0x00920117u /* power_save_ok (ps_del; upm.ko:0x100ec reloads full countdown on 1->2!) */
+#define CDNG_UPM_PSAVE_CLIENT_ID  0x802A0CD9u /* dedicated client_id (0 collision with stock callers) */
 #define CDNG_RTLD_LAZY            1
 
 #define CDNG_AT_FDCWD             (-100L)
@@ -326,7 +336,8 @@ typedef struct {
 #define CDNG_REC_ERR_BACKOFF_NS      5000000L   /* 5 ms backoff on transient error */
 #define CDNG_REC_RING_TIMEOUT_MS     3000u      /* 3.0 s max wait for committed CP RAW frame */
 #define CDNG_REC_MAX_CONSEC_ERR      8u         /* halt cleanly after 8 consecutive errors */
-#define CDNG_REC_STOP_WAIT_MS        500u       /* bounded teardown wait on STR / mode exit */
+#define CDNG_REC_STOP_WAIT_MS        500u       /* bounded teardown wait on mode exit / RPC stop */
+#define CDNG_REC_POWEROFF_WAIT_MS    1200u      /* bounded teardown wait on power-off suspend (before USB_SSD_CMD_SUSPEND) */
 #define CDNG_REC_WARMUP_MS           500u       /* tolerate stale-enc in-flight frames right after arm */
 #define CDNG_CARRIER_MAX_STEPS       16u        /* bounded carrier-enforce retries */
 
@@ -384,14 +395,15 @@ typedef struct {
 #define CDNG_SRAW_DLY_GYRO_US        1056
 #define CDNG_SRAW_ACRP_MAGIC         0x50524341u            /* "ACRP" @ hdr+416 optical-black active_x/y ext */
 
-/* Route B Direct /dev/sda O_DIRECT Linux AIO constants (v6.62) */
+/* Route B Direct /dev/sda O_DIRECT Linux AIO constants (v6.62 / v6.65 QD=28) */
 #define CDNG_RB_EXTENT_MAX           512u
-#define CDNG_RB_AIO_QD               16u
+#define CDNG_RB_AIO_QD               28u                    /* v6.65: match 30-stream UASP & UPIN QD=28 */
+#define CDNG_RB_AIO_SUBWAVE          4u                     /* Smooth 4 MiB sub-wave refill (0 UASP bubbles!) */
 #define CDNG_RB_AIO_CHUNK            (1024u * 1024u)        /* 1 MiB UASP-optimal chunk (1:1 max_sectors_kb=1024) */
 #define CDNG_RB_SEAM_SLOTS           32u                    /* 32 x 4 KiB = 128 KiB pre-faulted seam ring */
 #define CDNG_RB_FAT_WIN_BYTES        65536u                 /* 64 KiB O_DIRECT VBR/Dir/FAT scratch window */
 #define CDNG_RB_BM_WIN_BYTES         4096u                  /* 4 KiB dedicated 0x81 Allocation Bitmap window */
-#define CDNG_RB_CTX_BYTES            16384u                 /* 16 KiB mmap slot for cdng_route_b_ctx_t (0 .bss bloat!) */
+#define CDNG_RB_CTX_BYTES            20480u                 /* 20 KiB mmap slot for cdng_route_b_ctx_t (QD=28, 0 .bss!) */
 #define CDNG_RB_IDX_PREFIX_BYTES     8192u                  /* 8 KiB prefix before A7M4INDX entries for 4K aligned footer */
 #define CDNG_RB_IDX_TAIL_BYTES       (CDNG_SRAW_GYRO_HEADROOM + 4096u)
 #define CDNG_RB_FREE_RESERVE_BYTES   (64ULL * 1024ULL * 1024ULL)
@@ -400,9 +412,9 @@ typedef struct {
 #define CDNG_RB_PREALLOC_STEP_8G     (8ULL * 1024ULL * 1024ULL * 1024ULL)
 #define CDNG_RB_REAP_TMO_NS          50000000L              /* 50 ms bounded SYS_io_getevents timeout (NEVER NULL!) */
 #define CDNG_RB_UNPLUG_REAP_MAX_MS   1500u                  /* <= 1.5 s hot-unplug drain (< 4 s daemon quiesce) */
-#define CDNG_RB_WAV_DEFER_US         16000000ULL            /* ~3.0 MiB in 4 MiB audio ring (~16 s @ 192 KB/s) */
+#define CDNG_RB_WAV_DEFER_US         15000000ULL            /* v6.66: ~2.88 MiB in 4 MiB audio ring (~15 s @ 192 KB/s, staggered off 16 s .gcsv!) */
 #define CDNG_RB_WAV_DEFER_PKTS       500u                   /* ~3.0 MiB packet cap if mock clock runs fast */
-#define CDNG_RB_GCSV_DEFER_SAMPLES   16000u                 /* ~252 KiB typ / <= 480 KiB max (~8.0 s @ 2000 Hz) in 512 KiB gyro ring */
+#define CDNG_RB_GCSV_DEFER_SAMPLES   32000u                 /* v6.66: ~500 KiB typ / <= 992 KiB worst-case (~16.0 s @ 2000 Hz) in 1 MiB gyro ring */
 
 /* Disassembly-verified CP Movie RAW DMM physical ring depth (cpapp-b.bin @ 0x0042C74C: sb = 2
  * across ALL Movie PASSIVE_TAP RDC6 & ARM_RAW15 FORCE_SB2 Uncomp modes) */
@@ -410,8 +422,8 @@ typedef struct {
 
 /* Job kinds & work-stealing tile sizes for CPU0..2 cdng_pack_helper_thread workers */
 #define CDNG_JOB_MEMCPY_NT           1u
-#define CDNG_PACK_TILE_SY            64u                /* 64 super-rows = ~901 KiB B2R (19 tiles @ 3.5K OG) */
-#define CDNG_MEMCPY_TILE_BYTES       (1024u * 1024u)    /* 1 MiB 64B-aligned tile (19 tiles @ 5.8K SRAW) */
+#define CDNG_PACK_TILE_SY            16u                /* v6.65: 16 super-rows (~220 KiB L2-resident, 73 tiles @ 3.5K OG, 4x lower tail/IRQ jitter!) */
+#define CDNG_MEMCPY_TILE_BYTES       (256u * 1024u)     /* v6.65: 256 KiB 64B-aligned tile (132 tiles @ 7K OG, 73 @ 5.8K, automatic CPU2 IRQ load-shedding!) */
 #define CDNG_GYRO_DRAIN_MIN_US       15000ULL           /* >= 15 ms gyro poll rate-limit (200 ms CP Mlog ring!) */
 
 /* High-rate Uncompressed DNG 2 MiB RU padding (3.5K OG Uncomp >= 8 MiB -> 12 MiB) */
@@ -430,8 +442,10 @@ typedef struct {
 
 #define CDNG_SCRATCH_BYTES           16384u     /* 16 KiB L1 scratch for scalar CAPTURE_ONE */
 #define CDNG_WRING_MAX_SLOTS         28u
-#define CDNG_MEM_RESERVE_BYTES       ((60u + 4u) * 1024u * 1024u)           /* 60 MiB appFw/bcmdhd GFP_ATOMIC + 4 MiB audio */
-#define CDNG_MEM_FALLBACK_BYTES      (120u * 1024u * 1024u)
+#define CDNG_MEM_RESERVE_BYTES         ((60u + 4u) * 1024u * 1024u)         /* 60 MiB appFw/bcmdhd GFP_ATOMIC + 4 MiB audio */
+#define CDNG_MEM_RESERVE_ROUTE_B_BYTES ((40u + 4u) * 1024u * 1024u)         /* v6.65: Route B O_DIRECT (0 page-cache dirtying -> unlocks 3x 7K OG / 5x 5.8K slots!) */
+#define CDNG_MEM_RESERVE_USB_DNG_BYTES ((44u + 4u) * 1024u * 1024u)         /* v6.65: USB-SSD UPIN O_DIRECT DNG (unlocks 7-8x 3.5K OG 50p slots!) */
+#define CDNG_MEM_FALLBACK_BYTES        (120u * 1024u * 1024u)
 /* v6.54 Fix #5: Raise start beep preroll 260 ms -> 360 ms for zero tail bleed (0 ms in Silent Mode!) */
 #define CDNG_BEEP_PREROLL_US         360000u
 /* Up to 3 NEON pack/copy helper pthreads (CPU0..2, NEVER CPU3!) enabling true DMA || 3-Core NEON! */
@@ -743,8 +757,15 @@ static uint32_t cdng_clamp_res_for_comp_and_tv(uint32_t res_id, uint32_t comp_mo
     return res_id;
 }
 
-static uint32_t cdng_clamp_fps_for_res_tv(uint32_t fps_id, uint32_t res_id, int is_ntsc) {
+static uint32_t cdng_clamp_fps_for_res_comp_tv(uint32_t fps_id, uint32_t res_id,
+                                               uint32_t comp_mode, int is_ntsc) {
     fps_id = cdng_remap_fps_for_tv(fps_id, is_ntsc);
+    if (res_id == CDNG_RES_35K_OG && comp_mode != CDNG_COMPRESS_RDC6) {
+        /* v6.70: 3.5K OG Uncompressed (DNG) removes NTSC 60p (PAL 50p still allowed;
+         * RDC6 SRAW retains full 24/25/30/50/60p). */
+        if (fps_id == CDNG_FPS_60P) return CDNG_FPS_30P;
+        return fps_id;
+    }
     if (res_id == CDNG_RES_58K_12X) {
         return is_ntsc ? CDNG_FPS_30P : CDNG_FPS_50P;
     }
@@ -838,6 +859,8 @@ static uint32_t        cdng_cp_armed_memid;   /* v6.59 Fix #3a: last armed CP me
 static uint32_t        cdng_cp_armed_high_fr; /* v6.59 Fix #3a: 1 if CDNG_CFG_ARG_HIGH_FR armed */
 static uint32_t        cdng_last_live_movie;
 static uint32_t        cdng_state_lock;
+static uint32_t        cdng_psave_inhibited; /* 1 iff UPM power_save_ng (0x00920114) currently held */
+static uint32_t        cdng_psave_lock;      /* serializes NG/OK transitions across worker & power-off threads */
 
 /* Runtime DMM / PCIe Gen3 / RDC6 .SRAW v3 / Cached Async Ring / PrFILE2 / Thread state */
 typedef struct {
@@ -915,6 +938,7 @@ static uint8_t         cdng_fsys_mrec_drv;    /* drive letter if Fsys_EnterMovie
 static uint8_t         cdng_fsys_pg_drv;      /* drive letter if Fsys_PGEnter succeeded */
 static uint8_t         cdng_diag_pg_used;     /* v6.59 Fix #6b: latched 1 if PG mode active during clip */
 static uint8_t         cdng_usb_ssd_session;  /* 1 if active clip writes to live USB SSD */
+static uint8_t         cdng_clip_dir_is_fresh;/* v6.68: 1 ONLY when cdng_ensure_clip_dirs() got mkdir == 0 */
 static uint8_t         cdng_irq216_saved_ok;
 static char            cdng_irq216_saved_val[16];
 static int32_t         cdng_usb_kthread_pid;
@@ -1044,6 +1068,7 @@ typedef struct {
     uint64_t                slot_submit_us[CDNG_WRING_MAX_SLOTS];
     uint16_t                slot_inflight_cnt[CDNG_WRING_MAX_SLOTS];
     uint8_t                 slot_submitted_all[CDNG_WRING_MAX_SLOTS];
+    uint8_t                 staged_order[CDNG_RB_AIO_QD]; /* v6.65: strict FIFO order for staged AIO waves */
     uint64_t                aio_ctx;
     uint64_t                disk_bytes;
     uint64_t                fat_win_off;
@@ -1085,7 +1110,7 @@ typedef struct {
 } cdng_route_b_ctx_t;
 
 _Static_assert(sizeof(cdng_route_b_ctx_t) <= CDNG_RB_CTX_BYTES,
-               "cdng_route_b_ctx_t must fit inside 16 KiB mmap header");
+               "cdng_route_b_ctx_t must fit inside 20 KiB mmap header");
 
 static cdng_route_b_ctx_t *cdng_rb_ctx;
 static uint32_t            cdng_route_b_armed;
@@ -1232,7 +1257,7 @@ static uint32_t cdng_active_fps_id(void) {
     int is_ntsc = cdng_is_ntsc_live();
     if (f < CDNG_FPS_24P || f > CDNG_FPS_MAX)
         f = cdng_default_fps_for_tv(is_ntsc);
-    return cdng_clamp_fps_for_res_tv(f, cdng_active_res_id(), is_ntsc);
+    return cdng_clamp_fps_for_res_comp_tv(f, cdng_active_res_id(), cdng_active_comp_id(), is_ntsc);
 }
 
 static void cdng_cfg_decode_4row(const cdng_cfg_file_t *c,
@@ -1267,7 +1292,7 @@ static void cdng_cfg_decode_4row(const cdng_cfg_file_t *c,
             fps = cdng_default_fps_for_tv(is_ntsc);
         }
     }
-    fps = cdng_clamp_fps_for_res_tv(fps, res, is_ntsc);
+    fps = cdng_clamp_fps_for_res_comp_tv(fps, res, comp, is_ntsc);
     *out_en   = en;
     *out_res  = res;
     *out_fps  = fps;
@@ -1280,7 +1305,7 @@ static void cdng_cfg_apply_4row(cdng_cfg_file_t *c,
     comp_mode = (comp_mode == CDNG_COMPRESS_RDC6) ? CDNG_COMPRESS_RDC6 : CDNG_COMPRESS_NONE;
     res_id = cdng_clamp_res_for_comp_and_tv(res_id, comp_mode, is_ntsc);
     if (fps_id < CDNG_FPS_24P || fps_id > CDNG_FPS_MAX) fps_id = cdng_default_fps_for_tv(is_ntsc);
-    fps_id = cdng_clamp_fps_for_res_tv(fps_id, res_id, is_ntsc);
+    fps_id = cdng_clamp_fps_for_res_comp_tv(fps_id, res_id, comp_mode, is_ntsc);
 
     uint32_t w = CDNG_OUT_W_23K, h = CDNG_OUT_H_23K;
     cdng_res_dimensions(res_id, &w, &h);
@@ -2387,12 +2412,20 @@ static int cdng_wring_alloc(uint32_t out_w, uint32_t out_h, uint8_t comp_mode, u
     size_t frame_bytes = cdng_wring_slot_bytes_for(out_w, out_h, comp_mode);
     size_t slot_stride = (frame_bytes + 4095u) & ~(size_t)4095u;
 
-    /* Option B1: Cap slots dynamically to (MemAvailable - 64 MiB: 60 MiB appFw/bcmdhd + 4 MiB audio).
-     * For RDC6, also reserve cdng_sraw_buf_len (~1.3 MiB for Route B or 17 MiB for PrFILE2 2x8M).
-     * v6.62: Removed v6.61's double-counted 16 MiB USB AIO bounce reserve (media_common_hook is zero-copy!). */
+    /* Option B1: Cap slots dynamically to (MemAvailable - reserve):
+     *   - Default (SD/CFexpress/PrFILE2): 64 MiB reserve (60 MiB appFw/bcmdhd + 4 MiB audio).
+     *   - Route B O_DIRECT .SRAW (0 Linux page cache growth): 44 MiB reserve (unlocks 3x 7K OG & 5x 5.8K @ 143 MiB!).
+     *   - USB-SSD UPIN O_DIRECT Uncomp DNG: 48 MiB reserve (unlocks 7-8x 3.5K OG 50p slots @ 143 MiB!). */
     if (want_slots > 1u && slot_stride > 0u) {
         uint64_t mem_avail = cdng_read_mem_available_bytes();
-        uint64_t reserve   = (uint64_t)CDNG_MEM_RESERVE_BYTES + (uint64_t)CDNG_SCRATCH_BYTES;
+        uint64_t base_res  = (uint64_t)CDNG_MEM_RESERVE_BYTES;
+        if (comp_mode == CDNG_COMPRESS_RDC6 &&
+            __atomic_load_n(&cdng_route_b_armed, __ATOMIC_ACQUIRE) != 0u) {
+            base_res = (uint64_t)CDNG_MEM_RESERVE_ROUTE_B_BYTES;
+        } else if (comp_mode == CDNG_COMPRESS_NONE && cdng_usb_ssd_session != 0u) {
+            base_res = (uint64_t)CDNG_MEM_RESERVE_USB_DNG_BYTES;
+        }
+        uint64_t reserve   = base_res + (uint64_t)CDNG_SCRATCH_BYTES;
         if (comp_mode == CDNG_COMPRESS_RDC6) {
             reserve += (uint64_t)cdng_sraw_buf_len;
         }
@@ -2447,9 +2480,7 @@ static int cdng_wring_alloc(uint32_t out_w, uint32_t out_h, uint8_t comp_mode, u
             __atomic_store_n(&cdng_last_errno, (int32_t)va, __ATOMIC_RELEASE);
             return 0;
         }
-        if (try_n > 4u)       try_n = try_n - 1u;
-        else if (try_n == 4u) try_n = 2u;
-        else                  try_n = 1u;
+        try_n = try_n - 1u;
     }
     return 0;
 }
@@ -2529,6 +2560,87 @@ static void cdng_uipc_dmm_free_handle(uint32_t handle) {
     void *rep = 0;
     if (osal_rcv_msg_tmo(cdng_dmm_reply_qid, &rep, 500u) == 0 && rep) {
         (void)osal_free_msg(cdng_dmm_reply_qid, rep);
+    }
+}
+
+/* Direct OSAL UIPC UPM Auto Power Save inhibit/release covering BOTH UPM engines:
+ *   1) UPM_TSK_MSS via async proxy QID 0x80920865 (upm.ko:0x0070 -> osal_snd_sync_msg 0x80924220):
+ *      - Inhibit: {0x00920203 (MSS_CMD_STOP),  0x802A0CD9, 0, 0} -> stops OFF_BY_APO1 (0x092/0x10008).
+ *      - Release: {0x00920202 (MSS_CMD_START), 0x802A0CD9, 0, 0} -> del_stopper; auto-reloads full APO1 countdown when empty!
+ *   2) k_psave_api via QID 0x80920572 (upm.ko:0x11768, appFw.so:0x0364435c/44c0):
+ *      - Inhibit: {0x00920114 (NG), id, 0x802A0CD9, 0} for id in {0=IMAGER, 1=DISPLAY, 3=APS, 4=APS_ILC}.
+ *      - Release: {0x00920117 (OK), id, 0x802A0CD9, 0} (upm.ko:0x11798 remaps 2->3 on ILC; 0x100e8 reloads on 1->2;
+ *        0x00920204 omitted to avoid async ps_c3p:0x110b8 ps_del race on quick REC restart). */
+static int cdng_upm_send_msg16(uint32_t qid, uint32_t w0, uint32_t w1, uint32_t w2) {
+    void *msg = 0;
+    if (osal_valloc_msg_wait(qid, &msg, 16u, 1u) != 0 || !msg)
+        return 0;
+    uint8_t *m = (uint8_t *)msg;
+    cdng_wr32(m + 0x00u, w0);
+    cdng_wr32(m + 0x04u, w1);
+    cdng_wr32(m + 0x08u, w2);
+    cdng_wr32(m + 0x0cu, 0u);
+    if (osal_snd_msg(qid, msg) != 0) {
+        (void)osal_free_msg(qid, msg);
+        return 0;
+    }
+    return 1;
+}
+
+__attribute__((noinline))
+static void cdng_psave_set(int inhibit) {
+    static const uint8_t psave_ids[4] = { 0u, 1u, 3u, 4u };
+    int locked = 0;
+    for (uint32_t tries = 0u; tries < 200u; tries++) {
+        if (__atomic_exchange_n(&cdng_psave_lock, 1u, __ATOMIC_ACQUIRE) == 0u) {
+            locked = 1;
+            break;
+        }
+        cdng_sleep_ns(1000000L);
+    }
+
+    if (inhibit) {
+        if (!locked || __atomic_load_n(&cdng_suspended, __ATOMIC_ACQUIRE)) {
+            if (locked) __atomic_store_n(&cdng_psave_lock, 0u, __ATOMIC_RELEASE);
+            return;
+        }
+        if (__atomic_exchange_n(&cdng_psave_inhibited, 1u, __ATOMIC_ACQ_REL) == 0u) {
+            uint32_t sent_ok = 0u;
+            if (cdng_upm_send_msg16(CDNG_UPM_MSS_PROXY_QID, CDNG_UPM_MSS_CMD_STOP,
+                                    CDNG_UPM_PSAVE_CLIENT_ID, 0u)) {
+                sent_ok++;
+            }
+            for (uint32_t i = 0u; i < 4u; i++) {
+                if (cdng_upm_send_msg16(CDNG_UPM_PSAVE_QID, CDNG_UPM_PSAVE_CMD_NG,
+                                        (uint32_t)psave_ids[i], CDNG_UPM_PSAVE_CLIENT_ID)) {
+                    sent_ok++;
+                }
+            }
+            if (sent_ok == 0u) {
+                __atomic_store_n(&cdng_psave_inhibited, 0u, __ATOMIC_RELEASE);
+            } else if (__atomic_load_n(&cdng_suspended, __ATOMIC_ACQUIRE)) {
+                __atomic_store_n(&cdng_psave_inhibited, 0u, __ATOMIC_RELEASE);
+                for (uint32_t i = 0u; i < 4u; i++) {
+                    (void)cdng_upm_send_msg16(CDNG_UPM_PSAVE_QID, CDNG_UPM_PSAVE_CMD_OK,
+                                              (uint32_t)psave_ids[i], CDNG_UPM_PSAVE_CLIENT_ID);
+                }
+                (void)cdng_upm_send_msg16(CDNG_UPM_MSS_PROXY_QID, CDNG_UPM_MSS_CMD_START,
+                                          CDNG_UPM_PSAVE_CLIENT_ID, 0u);
+            }
+        }
+    } else {
+        if (__atomic_exchange_n(&cdng_psave_inhibited, 0u, __ATOMIC_ACQ_REL) != 0u) {
+            for (uint32_t i = 0u; i < 4u; i++) {
+                (void)cdng_upm_send_msg16(CDNG_UPM_PSAVE_QID, CDNG_UPM_PSAVE_CMD_OK,
+                                          (uint32_t)psave_ids[i], CDNG_UPM_PSAVE_CLIENT_ID);
+            }
+            (void)cdng_upm_send_msg16(CDNG_UPM_MSS_PROXY_QID, CDNG_UPM_MSS_CMD_START,
+                                      CDNG_UPM_PSAVE_CLIENT_ID, 0u);
+        }
+    }
+
+    if (locked) {
+        __atomic_store_n(&cdng_psave_lock, 0u, __ATOMIC_RELEASE);
     }
 }
 
@@ -2793,6 +2905,7 @@ static int cdng_mkdir_rc_is_fatal(int32_t rc) {
  * any ALREADY-EXISTING X:/SONY_RAW/CDNGxxxx folder (EEXIST = 0x80000022 / 0x80000042..0x80000045)
  * so reboot on an unformatted card NEVER mixes frames into an existing clip folder! */
 static int cdng_ensure_clip_dirs(uint8_t slot, uint32_t *io_clip_idx) {
+    __atomic_store_n(&cdng_clip_dir_is_fresh, 0u, __ATOMIC_RELEASE);
     if (!io_clip_idx) return 0;
     char cdir[32];
     uint32_t idx = (*io_clip_idx) % 9999u;
@@ -2805,6 +2918,7 @@ static int cdng_ensure_clip_dirs(uint8_t slot, uint32_t *io_clip_idx) {
         (void)cdng_fmt_clip_dir(cdir, slot, idx);
         int32_t rc = fsys_mkdir_plt(cdir);
         if (rc == 0) {
+            __atomic_store_n(&cdng_clip_dir_is_fresh, 1u, __ATOMIC_RELEASE);
             *io_clip_idx = idx;
             return 1;
         }
@@ -3430,17 +3544,32 @@ static void cdng_sraw_build_frm3(uint8_t *frm, uint32_t seq, uint32_t payload_le
     cdng_wr32(frm + 60u, lmb_seq);
 }
 
-/* Stamp exact 16-hex clip_uid into C0001.WAV BWF bext+288 without modifying cdng_audio.c */
+/* Stamp exact 16-hex clip_uid into C0001.WAV BWF bext+288 without splitting 2 MiB RU writes */
 static int32_t cdng_plt_write_wav_uid(void *h, const void *buf, uint32_t len) {
-    if (len == CDNG_WAV_HEADER_BYTES && cdng_sraw_clip_uid_hex[0] != '\0') {
+    if (len >= CDNG_WAV_HEADER_BYTES && cdng_sraw_clip_uid_hex[0] != '\0') {
         const uint8_t *b = (const uint8_t *)buf;
         if (b[0] == 'R' && b[1] == 'I' && b[2] == 'F' && b[3] == 'F' &&
             b[12] == 'b' && b[13] == 'e' && b[14] == 'x' && b[15] == 't') {
-            uint8_t patched[CDNG_WAV_HEADER_BYTES];
-            cdng_bcopy(patched, b, CDNG_WAV_HEADER_BYTES);
-            cdng_bzero(patched + 20u + 288u, 32u);
-            cdng_bcopy(patched + 20u + 288u, cdng_sraw_clip_uid_hex, 16u);
-            return fsys_write_plt(h, patched, len);
+            int already = 1;
+            for (uint32_t i = 0u; i < 16u; i++) {
+                if (b[20u + 288u + i] != (uint8_t)cdng_sraw_clip_uid_hex[i]) {
+                    already = 0;
+                    break;
+                }
+            }
+            if (!already) {
+                if (len == CDNG_WAV_HEADER_BYTES) {
+                    uint8_t patched[CDNG_WAV_HEADER_BYTES];
+                    cdng_bcopy(patched, b, CDNG_WAV_HEADER_BYTES);
+                    cdng_bzero(patched + 20u + 288u, 32u);
+                    cdng_bcopy(patched + 20u + 288u, cdng_sraw_clip_uid_hex, 16u);
+                    return fsys_write_plt(h, patched, len);
+                }
+                /* Initial 2 MiB RU staging flush (writable RAM): stamp in-place to keep single 2 MiB Fsys_Write! */
+                uint8_t *wb = (uint8_t *)(uintptr_t)buf;
+                cdng_bzero(wb + 20u + 288u, 32u);
+                cdng_bcopy(wb + 20u + 288u, cdng_sraw_clip_uid_hex, 16u);
+            }
         }
     }
     return fsys_write_plt(h, buf, len);
@@ -5752,8 +5881,9 @@ static int cdng_rb_flush_staged(cdng_route_b_ctx_t *rb, uint32_t submit_tail) {
     cdng_iocb_t *ptrs[CDNG_RB_AIO_QD];
     uint32_t ridxs[CDNG_RB_AIO_QD];
     uint32_t n = 0u;
-    for (uint32_t i = 0u; i < CDNG_RB_AIO_QD; i++) {
-        if (rb->reqs[i].in_use == 1u) {
+    for (uint32_t k = 0u; k < rb->staged_cnt && k < CDNG_RB_AIO_QD; k++) {
+        uint32_t i = (uint32_t)rb->staged_order[k];
+        if (i < CDNG_RB_AIO_QD && rb->reqs[i].in_use == 1u) {
             ptrs[n]  = &rb->reqs[i].iocb;
             ridxs[n] = i;
             n++;
@@ -5917,8 +6047,11 @@ static int cdng_rb_stage_io(cdng_route_b_ctx_t *rb, uint64_t disk_off,
         rq->iocb.aio_nbytes     = (uint64_t)len0;
     }
     if (sidx < CDNG_WRING_MAX_SLOTS) rb->slot_inflight_cnt[sidx]++;
-    rb->staged_cnt++;
-    if (rb->aio_inflight + rb->staged_cnt >= CDNG_RB_AIO_QD) {
+    if (rb->staged_cnt < CDNG_RB_AIO_QD) {
+        rb->staged_order[rb->staged_cnt++] = (uint8_t)ridx;
+    }
+    if (rb->staged_cnt >= CDNG_RB_AIO_SUBWAVE ||
+        rb->aio_inflight + rb->staged_cnt >= CDNG_RB_AIO_QD) {
         return (cdng_rb_flush_staged(rb, submit_tail) == 0) ? 1 : 0;
     }
     return 1;
@@ -6363,21 +6496,32 @@ static void cdng_rb_maybe_drain_sidecars(cdng_audio_writer_t *aw, const cdng_prf
                                          cdng_gyro_writer_t *gw, const cdng_prfile_ctx_t *gctx,
                                          uint64_t *last_wav_us, uint32_t *last_wav_pkts,
                                          uint32_t *last_gcsv_samp) {
-    uint64_t now = cdng_monotonic_us();
-    uint32_t ab = 0u, ap = 0u, ad = 0u, adc = 0u, ast = 0u;
-    cdng_audio_get_telemetry(&ab, &ap, &ad, &adc, &ast);
-    if ((now >= *last_wav_us && (now - *last_wav_us) >= CDNG_RB_WAV_DEFER_US) ||
-        (ap - *last_wav_pkts) >= CDNG_RB_WAV_DEFER_PKTS) {
+    /* v6.67: In USB-SSD 2 MiB RU-aligned mode (ru_align_2m == 1), invoke the O(1) drains
+     * directly: WAV stages SPSC [0..2M) -> 4K-aligned slab [2M..4M) in RAM and writes ONLY
+     * exact 2,097,152 B (~10.92 s); GCSV writes ONLY exact 2,097,152 B half-rings (~66 s)! */
+    if (aw && aw->ru_align_2m) {
         cdng_audio_writer_drain(aw, actx, 0, 0);
-        *last_wav_us   = now;
-        *last_wav_pkts = ap;
+    } else if (aw) {
+        uint64_t now = cdng_monotonic_us();
+        uint32_t ab = 0u, ap = 0u, ad = 0u, adc = 0u, ast = 0u;
+        cdng_audio_get_telemetry(&ab, &ap, &ad, &adc, &ast);
+        if ((now >= *last_wav_us && (now - *last_wav_us) >= CDNG_RB_WAV_DEFER_US) ||
+            (ap - *last_wav_pkts) >= CDNG_RB_WAV_DEFER_PKTS) {
+            cdng_audio_writer_drain(aw, actx, 0, 0);
+            *last_wav_us   = now;
+            *last_wav_pkts = ap;
+        }
     }
-    uint32_t gs = 0u, gb = 0u, gd = 0u;
-    uint16_t go = 0u;
-    cdng_gyro_get_telemetry(&gs, &gb, &gd, &go);
-    if ((gs - *last_gcsv_samp) >= CDNG_RB_GCSV_DEFER_SAMPLES) {
+    if (gw && gw->ru_align_2m) {
         cdng_gyro_writer_drain(gw, gctx, 0, 0);
-        *last_gcsv_samp = gs;
+    } else if (gw) {
+        uint32_t gs = 0u, gb = 0u, gd = 0u;
+        uint16_t go = 0u;
+        cdng_gyro_get_telemetry(&gs, &gb, &gd, &go);
+        if ((gs - *last_gcsv_samp) >= CDNG_RB_GCSV_DEFER_SAMPLES) {
+            cdng_gyro_writer_drain(gw, gctx, 0, 0);
+            *last_gcsv_samp = gs;
+        }
     }
 }
 
@@ -6494,6 +6638,11 @@ static void *cdng_writer_thread(void *arg) {
     cdng_bcopy(&gctx, &pctx, sizeof(gctx));
     gctx.open_fn = cdng_plt_open_gyro_83;
 
+    /* v6.68: Arm native stock libInfraFsys.so O(1) tail-cursor create (mode 0x206) STRICTLY on
+     * async monotonic F0000001..F9999999.DNG writes inside a freshly created empty clip dir!
+     * actx (.WAV), gctx (.gcsv), .SRAW, and sync CAPTURE_ONE stay strictly 0x0E! */
+    pctx.fast_creat = (!sraw_mode && __atomic_load_n(&cdng_clip_dir_is_fresh, __ATOMIC_ACQUIRE) != 0u) ? 1u : 0u;
+
     char wav_path[64];
     char gcsv_path[64];
     char clip_name[12];
@@ -6517,9 +6666,13 @@ static void *cdng_writer_thread(void *arg) {
         }
     }
     cdng_audio_writer_t aw;
-    cdng_audio_writer_init(&aw, wav_path, clip_name);
+    cdng_audio_writer_init(&aw, wav_path,
+                           (sraw_mode && cdng_sraw_clip_uid_hex[0] != '\0')
+                               ? cdng_sraw_clip_uid_hex : clip_name);
+    cdng_audio_writer_set_ru_mode(&aw, cdng_usb_ssd_session ? 1u : 0u);
     cdng_gyro_writer_t gw;
     cdng_gyro_writer_init(&gw, gcsv_path, (uint32_t)cdng_session_res_id);
+    cdng_gyro_writer_set_ru_mode(&gw, cdng_usb_ssd_session ? 1u : 0u);
 
     cdng_sraw_writer_t sw;
     cdng_bzero(&sw, sizeof(sw));
@@ -6822,6 +6975,7 @@ static void *cdng_rec_worker_thread(void *arg) {
     cdng_dma_next_slot    = 0u;
     cdng_dma_double_buf   = 0u;
     cdng_usb_ssd_session  = 0u;
+    __atomic_store_n(&cdng_clip_dir_is_fresh, 0u, __ATOMIC_RELEASE);
     cdng_diag_pg_used     = 0u;
     cdng_route_b_armed    = 0u;
     cdng_route_b_active   = 0u;
@@ -6871,6 +7025,10 @@ static void *cdng_rec_worker_thread(void *arg) {
     cdng_active_slot     = slot;
     cdng_usb_ssd_session = cdng_usb_ssd_active_for_slot(slot) ? 1u : 0u;
 
+    /* 1a. Inhibit UPM Auto Power Save (IMAGER/DISPLAY/APS/APS_ILC) strictly BEFORE Route B pre-open,
+     *     DMM acquire & CP arm; unconditionally released in cleanup: (and ap_cdng_rec_stop/on_power_on)! */
+    cdng_psave_set(1);
+
     /* 1b. Resolve 3-mode compression + 6-resolution state BEFORE PrFILE2 PG / Route B gate:
      *     On USB SSD .SRAW (RDC6), probe Route B FIRST with PG mode strictly OFF (so Fsys_FTruncate
      *     extend succeeds without 0x80000033 and Fsys_FlushVolume runs real fsync!). If Route B probe
@@ -6879,7 +7037,7 @@ static void *cdng_rec_worker_thread(void *arg) {
     uint32_t comp_req = cdng_active_comp_id();
     uint32_t res_id   = cdng_clamp_res_for_comp_and_tv(__atomic_load_n(&cdng_menu_res, __ATOMIC_ACQUIRE),
                                                        comp_req, is_ntsc);
-    uint32_t fps_id   = cdng_clamp_fps_for_res_tv(cdng_active_fps_id(), res_id, is_ntsc);
+    uint32_t fps_id   = cdng_clamp_fps_for_res_comp_tv(cdng_active_fps_id(), res_id, comp_req, is_ntsc);
     uint32_t out_w = CDNG_OUT_W_23K, out_h = CDNG_OUT_H_23K;
     cdng_res_dimensions(res_id, &out_w, &out_h);
     cdng_session_res_id    = (uint8_t)res_id;
@@ -7399,14 +7557,16 @@ cleanup:
     cdng_fsys_fast_exit();
     cdng_usb_ssd_perf_restore();
     cdng_usb_ssd_session = 0u;
+    __atomic_store_n(&cdng_clip_dir_is_fresh, 0u, __ATOMIC_RELEASE);
 
     cdng_wring_free();
     cdng_sraw_buf_free();
     cdng_audio_ring_free();
     cdng_gyro_ring_free();
     cdng_dma_release();
-    /* 8. UNCONDITIONALLY restore PCIe link_speed (Gen3 -> saved Gen1) */
+    /* 8. UNCONDITIONALLY restore PCIe link_speed (Gen3 -> saved Gen1) & release UPM Auto Power Save */
     cdng_pcie_restore_speed();
+    cdng_psave_set(0);
 
     if (final_state == CDNG_REC_ERROR) {
         __atomic_store_n(&cdng_last_errno, final_err, __ATOMIC_RELEASE);
@@ -7598,7 +7758,8 @@ static void cdng_menu_persist_and_sync(uint32_t prev_en, uint32_t prev_res) {
  *   0 = enabled
  *   1 = RDC6 required (MID 32 0x7c/0x7d/5652/5653 when comp != RDC6)               -> SID 0x0204e8fb
  *   2 = 5.8K PAL 50p only (MID 32 0x7d in NTSC, or MID 30 non-50p when res==5.8K)  -> SID 0x0204e8fc
- *   3 = FPS unsupported for res (7K FF: 50/60p; 7K OG: 30/50/60p)                  -> SID 0x0204e8fd */
+ *   3 = FPS unsupported for res (7K FF: 50/60p; 7K OG: 30/50/60p)                  -> SID 0x0204e8fd
+ *   4 = 3.5K OG DNG 60p unsupported (PAL 50p or RDC6 SRAW 60p required)            -> SID 0x0204e8fe */
 uint32_t ap_cdng_option_disabled_reason(uint32_t alias) {
     uint32_t comp = cdng_active_comp_id();
     int is_ntsc   = cdng_is_ntsc_live();
@@ -7622,6 +7783,10 @@ uint32_t ap_cdng_option_disabled_reason(uint32_t alias) {
         alias == CDNG_FPS_ALIAS_30P || alias == CDNG_FPS_ALIAS_50P ||
         alias == CDNG_FPS_ALIAS_60P) {
         uint32_t res = cdng_active_res_id();
+        if (res == CDNG_RES_35K_OG && comp != CDNG_COMPRESS_RDC6) {
+            if (alias == CDNG_FPS_ALIAS_60P) return 4u;
+            return 0u;
+        }
         if (res == CDNG_RES_58K_12X) {
             return (alias == CDNG_FPS_ALIAS_50P) ? 0u : 2u;
         }
@@ -7672,7 +7837,9 @@ void ap_cdng_menu_set_mode(uint32_t raw) {
         else if (raw == CDNG_MENU_MODE_23K_30P || raw == CDNG_MENU_MODE_35K_30P) lf = CDNG_FPS_30P;
         else if (raw == CDNG_MENU_MODE_23K_60P)                                  lf = CDNG_FPS_60P;
         __atomic_store_n(&cdng_menu_res, lr, __ATOMIC_RELEASE);
-        __atomic_store_n(&cdng_menu_fps, cdng_clamp_fps_for_res_tv(lf, lr, cdng_is_ntsc_live()), __ATOMIC_RELEASE);
+        __atomic_store_n(&cdng_menu_fps,
+                         cdng_clamp_fps_for_res_comp_tv(lf, lr, cdng_active_comp_id(), cdng_is_ntsc_live()),
+                         __ATOMIC_RELEASE);
     } else if (was_touched && prev_en == want_en) {
         return;
     }
@@ -7698,7 +7865,7 @@ void ap_cdng_res_set(uint32_t raw) {
     uint32_t prev_fps = __atomic_load_n(&cdng_menu_fps, __ATOMIC_ACQUIRE);
     uint32_t base_fps = (prev_fps >= CDNG_FPS_24P && prev_fps <= CDNG_FPS_MAX)
                             ? prev_fps : cdng_default_fps_for_tv(is_ntsc);
-    uint32_t want_fps = cdng_clamp_fps_for_res_tv(base_fps, want, is_ntsc);
+    uint32_t want_fps = cdng_clamp_fps_for_res_comp_tv(base_fps, want, comp, is_ntsc);
     uint32_t was_touched = __atomic_exchange_n(&cdng_menu_user_touched, 1u, __ATOMIC_ACQ_REL);
     if (was_touched && prev_res == want && prev_fps == want_fps)
         return;
@@ -7724,11 +7891,12 @@ uint32_t ap_cdng_fps_get(void) {
 }
 
 void ap_cdng_fps_set(uint32_t raw) {
-    int is_ntsc  = cdng_is_ntsc_live();
-    uint32_t res = cdng_active_res_id();
+    int is_ntsc   = cdng_is_ntsc_live();
+    uint32_t comp = cdng_active_comp_id();
+    uint32_t res  = cdng_active_res_id();
     uint32_t base = (raw >= CDNG_FPS_24P && raw <= CDNG_FPS_MAX)
                         ? raw : cdng_default_fps_for_tv(is_ntsc);
-    uint32_t want = cdng_clamp_fps_for_res_tv(base, res, is_ntsc);
+    uint32_t want = cdng_clamp_fps_for_res_comp_tv(base, res, comp, is_ntsc);
     uint32_t prev_fps = __atomic_load_n(&cdng_menu_fps, __ATOMIC_ACQUIRE);
     uint32_t was_touched = __atomic_exchange_n(&cdng_menu_user_touched, 1u, __ATOMIC_ACQ_REL);
     if (was_touched && prev_fps == want)
@@ -7748,8 +7916,10 @@ void ap_cdng_fps_commit(uint32_t alias) {
 }
 
 /* Row 4: MID 72 (0x048) RAW压缩比 (0=无压缩 DNG, 2=RDC6压缩 SRAW; legacy 1 HW LLC removed in v6.64)
- * Auto-clamp rule (#382): switching RDC6 -> Uncomp while res >= 2 immediately clamps
- * res -> CDNG_RES_35K_OG (1), persists cdng_cfg.bin, and triggers carrier sync! */
+ * Auto-clamp rules (#382 / v6.70):
+ *   - Switching RDC6 -> Uncomp while res >= 2 immediately clamps res -> CDNG_RES_35K_OG (1);
+ *   - Switching RDC6 -> Uncomp while effective res == 3.5K OG and fps == 60p immediately clamps
+ *     fps -> 30p (CDNG_FPS_30P), persists cdng_cfg.bin, and triggers carrier sync! */
 uint32_t ap_cdng_comp_get(void) {
     return cdng_active_comp_id();
 }
@@ -7758,25 +7928,26 @@ void ap_cdng_comp_set(uint32_t raw) {
     uint32_t want     = (raw == CDNG_COMPRESS_RDC6) ? CDNG_COMPRESS_RDC6 : CDNG_COMPRESS_NONE;
     uint32_t prev     = __atomic_load_n(&cdng_menu_comp, __ATOMIC_ACQUIRE);
     uint32_t prev_res = __atomic_load_n(&cdng_menu_res, __ATOMIC_ACQUIRE);
+    uint32_t prev_fps = __atomic_load_n(&cdng_menu_fps, __ATOMIC_ACQUIRE);
     int is_ntsc       = cdng_is_ntsc_live();
     uint32_t next_res = cdng_clamp_res_for_comp_and_tv(prev_res, want, is_ntsc);
+    uint32_t base_fps = (prev_fps >= CDNG_FPS_24P && prev_fps <= CDNG_FPS_MAX)
+                            ? prev_fps : cdng_default_fps_for_tv(is_ntsc);
+    uint32_t next_fps = cdng_clamp_fps_for_res_comp_tv(base_fps, next_res, want, is_ntsc);
     uint32_t was_touched = __atomic_exchange_n(&cdng_menu_user_touched, 1u, __ATOMIC_ACQ_REL);
-    if (was_touched && prev == want && next_res == prev_res)
+    if (was_touched && prev == want && next_res == prev_res && next_fps == prev_fps)
         return;
     __atomic_store_n(&cdng_menu_comp, want, __ATOMIC_RELEASE);
     uint32_t en = __atomic_load_n(&cdng_menu_enabled, __ATOMIC_ACQUIRE);
-    if (next_res != prev_res) {
+    if (next_res != prev_res || next_fps != prev_fps) {
         __atomic_store_n(&cdng_menu_res, next_res, __ATOMIC_RELEASE);
-        uint32_t cur_fps = __atomic_load_n(&cdng_menu_fps, __ATOMIC_ACQUIRE);
-        if (cur_fps < CDNG_FPS_24P || cur_fps > CDNG_FPS_MAX) cur_fps = cdng_default_fps_for_tv(is_ntsc);
-        __atomic_store_n(&cdng_menu_fps, cdng_clamp_fps_for_res_tv(cur_fps, next_res, is_ntsc), __ATOMIC_RELEASE);
+        __atomic_store_n(&cdng_menu_fps, next_fps, __ATOMIC_RELEASE);
         cdng_menu_persist_and_sync(en, prev_res);
         return;
     }
     if (cdng_cfg.magic != CDNG_CFG_MAGIC)
         cdng_cfg_defaults(&cdng_cfg);
-    uint32_t fps = cdng_active_fps_id();
-    cdng_cfg_apply_4row(&cdng_cfg, en, next_res, fps, want);
+    cdng_cfg_apply_4row(&cdng_cfg, en, next_res, next_fps, want);
     cdng_cfg.crc32 = cdng_crc32((const uint8_t *)&cdng_cfg + 16u, sizeof(cdng_cfg) - 16u);
     (void)cdng_write_atomic(cdng_cfg_tmp, cdng_cfg_path, cdng_setting_dir, &cdng_cfg, sizeof(cdng_cfg));
     cdng_publish_state();
@@ -8145,12 +8316,13 @@ void ap_cdng_on_power_on(void) {
         cdng_ap_phys || cdng_wring_base || cdng_sraw_buf_base ||
         cdng_pcie_boosted || cdng_fsys_pg_drv || cdng_fsys_mrec_drv ||
         cdng_irq216_saved_ok || cdng_usb_kthread_pid) {
-        cdng_stop_worker_bounded(0, CDNG_REC_STOP_WAIT_MS);
+        cdng_stop_worker_bounded(0, CDNG_REC_POWEROFF_WAIT_MS);
         __atomic_store_n(&cdng_rec_active, 0u, __ATOMIC_RELEASE);
         if (!__atomic_load_n(&cdng_rec_thread_alive, __ATOMIC_ACQUIRE)) {
             cdng_fsys_fast_exit();
             cdng_usb_ssd_perf_restore();
             cdng_usb_ssd_session = 0u;
+            __atomic_store_n(&cdng_clip_dir_is_fresh, 0u, __ATOMIC_RELEASE);
             cdng_wring_free();
             cdng_sraw_buf_free();
             cdng_audio_ring_free();
@@ -8159,6 +8331,7 @@ void ap_cdng_on_power_on(void) {
             cdng_pcie_restore_speed();
         }
     }
+    cdng_psave_set(0);
 }
 
 void ap_cdng_on_cp_ready(void) {
@@ -8173,6 +8346,34 @@ void ap_cdng_on_cp_alive(void) {
         !__atomic_load_n(&cdng_suspended, __ATOMIC_ACQUIRE)) {
         ap_cdng_on_cp_ready();
     }
+}
+
+extern int  ap_tmpfs_req_should_probe(void);
+extern void ap_tmpfs_req_mark_handled(void);
+
+int ap_cdng_is_enabled(void) {
+    return (__atomic_load_n(&cdng_ap_enabled, __ATOMIC_ACQUIRE) != 0u) ? 1 : 0;
+}
+
+int ap_cdng_is_idle(void) {
+    if (!__atomic_load_n(&cdng_ap_enabled, __ATOMIC_ACQUIRE))
+        return 1;
+    if (__atomic_load_n(&cdng_suspended, __ATOMIC_ACQUIRE))
+        return 1;
+    if (ap_cdng_is_recording())
+        return 0;
+    if (!__atomic_load_n(&cdng_cp_ready, __ATOMIC_ACQUIRE))
+        return 0;
+    if (!cdng_boot_synced ||
+        __atomic_load_n(&cdng_reapply_pending, __ATOMIC_ACQUIRE) != 0u ||
+        __atomic_load_n(&cdng_reapply_delay, __ATOMIC_ACQUIRE) != 0u ||
+        __atomic_load_n(&cdng_ui_notify_pending, __ATOMIC_ACQUIRE) != 0u ||
+        __atomic_load_n(&cdng_beep_pending, __ATOMIC_ACQUIRE) != 0u ||
+        __atomic_load_n(&cdng_disarm_pending, __ATOMIC_ACQUIRE) != 0u ||
+        __atomic_load_n(&cdng_exit_og_pending, __ATOMIC_ACQUIRE) != 0u ||
+        __atomic_load_n(&cdng_carrier_sync_pending, __ATOMIC_ACQUIRE) != 0u)
+        return 0;
+    return 1;
 }
 
 int ap_cdng_set_mode(uint32_t mode, uint32_t memid_override) {
@@ -8216,8 +8417,10 @@ int ap_cdng_rec_start(uint32_t slot, uint32_t bit_shift, uint32_t passive_only) 
     cdng_cfg.bit_shift   = (uint8_t)bit_shift;
     cdng_cfg.flags      |= CDNG_CFG_FLAG_V2_SHIFT;
     cdng_session_compress = CDNG_COMPRESS_NONE;
+    cdng_psave_set(1);
     uint32_t want_mode   = passive_only ? CDNG_MODE_PASSIVE_TAP : CDNG_MODE_ARM_RAW15;
     if (!ap_cdng_set_mode(want_mode, cdng_cfg.memid_override)) {
+        cdng_psave_set(0);
         cdng_wring_free();
         cdng_dma_release();
         return 0;
@@ -8258,12 +8461,14 @@ int ap_cdng_rec_stop(void) {
         cdng_fsys_fast_exit();
         cdng_usb_ssd_perf_restore();
         cdng_usb_ssd_session = 0u;
+        __atomic_store_n(&cdng_clip_dir_is_fresh, 0u, __ATOMIC_RELEASE);
         cdng_wring_free();
         cdng_sraw_buf_free();
         cdng_gyro_ring_free();
         cdng_dma_release();
         cdng_pcie_restore_speed();
     }
+    cdng_psave_set(0);
     __atomic_store_n(&cdng_rec_state_val, CDNG_REC_IDLE, __ATOMIC_RELEASE);
     if (!had_worker && fw > 0u) {
         cdng_last_finished_clip_idx = cdng_clip_idx;
@@ -8356,7 +8561,7 @@ void ap_cdng_poll(void) {
                 }
                 uint32_t d_en = 0u, d_res = 0u, d_fps = 0u, d_comp = 0u;
                 cdng_cfg_decode_4row(&disk, &d_en, &d_res, &d_fps, &d_comp);
-                uint32_t remapped_fps = cdng_clamp_fps_for_res_tv(d_fps, d_res, cdng_is_ntsc_live());
+                uint32_t remapped_fps = cdng_clamp_fps_for_res_comp_tv(d_fps, d_res, d_comp, cdng_is_ntsc_live());
                 if (d_res != (uint32_t)disk.res_id || remapped_fps != (uint32_t)disk.fps_id ||
                     d_comp != (uint32_t)disk.compress_mode) {
                     need_persist = 1;
@@ -8463,7 +8668,9 @@ void ap_cdng_poll(void) {
 
     /* 2. Live SSH tmpfs RPC (/tmp_wbshd/cdng.req -> /tmp_wbshd/cdng.rsp) */
     cdng_tmp_req_t req;
-    if (cdng_read_exact(cdng_req_path, &req, sizeof(req)) && req.magic == CDNG_TMP_REQ_MAGIC) {
+    if (ap_tmpfs_req_should_probe() &&
+        cdng_read_exact(cdng_req_path, &req, sizeof(req)) && req.magic == CDNG_TMP_REQ_MAGIC) {
+        ap_tmpfs_req_mark_handled();
         (void)cdng_sys3(CDNG_NR_UNLINKAT, CDNG_AT_FDCWD, (long)cdng_req_path, 0);
         cdng_tmp_rsp_t rsp;
         rsp.magic  = CDNG_TMP_RSP_MAGIC;
@@ -8493,6 +8700,7 @@ void ap_cdng_poll(void) {
                 cdng_wring_free();
                 cdng_gyro_ring_free();
                 cdng_dma_release();
+                cdng_psave_set(0);
             }
             cdng_publish_state();
             rsp.status = CDNG_IPC_OK;

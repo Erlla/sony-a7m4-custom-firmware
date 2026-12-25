@@ -112,8 +112,10 @@ DWC3 f10c0000.usb 主从角色切换 & xHCI 枚举
 
 ---
 
-## UASP 32 流加速、零拷贝 AIO 与热拔盘保护
+## UASP 32 流加速、零拷贝 AIO、VPG 保活与事件驱动待机
 
-- **UASP 32 流内核模块（`uas.ko`）与自动调优（已实机验收）**：配套 [`build_uas_kmod.py`](../../native/usb-ssd-recording/build_uas_kmod.py) 构建精准匹配 A7M4 `4.9.337-scel` 内核 54/54 符号 ABI 的 `/usr/kmod/uas.ko`，连接支持 UASP 的硬盘盒时自动启用 32 流并发队列（不支持时回退 BOT `4096 KiB` 优化），同步配置 `max_sectors_kb = 1024`、`nr_requests = 128` 与 `rq_affinity = 1`，并在初次降速 `480 Mbps` 时执行 1 次链路重训练。
-- **零拷贝 Linux AIO 与 `UPIN 0x80200` 异步写环**：`media_common_hook.c` 采用 1 MiB UASP 对齐零拷贝 Linux AIO（0 `mmap` / 0 `memcpy`，16 MiB 单次上限，`pg_mode == 0` 真实 `fsync`），并暴露固定偏移 **`UPIN 0x80200`** 跨文件异步写环（滑窗并发维持 `QD = 24..28`），与 Route B exFAT 直写共同支撑[方法 23：机内 RAW 视频录制](../23-internal-raw-video-cinemadng-sraw/README.md)（其中 UASP / 零拷贝 AIO / `UPIN` 核心链路已实机验收，最新 `QD = 24..28` 平滑子波补充已通过离线 Unicorn 回归、待实机复测）。
-- **三层热拔盘快退保护（已实机验收）**：`usb_ssd_daemon.c`、`media_detect_hook.c` 与 `media_common_hook.c` 协同在意外断盘时立即向在途 I/O 返回 `-ENODEV` 并安全收尾，防止录制卡死或阻塞关机。
+- **UASP 32 流内核模块（`uas.ko`）与防竞态队列调优（已实机验收）**：配套 [`build_uas_kmod.py`](../../native/usb-ssd-recording/build_uas_kmod.py) 构建精准匹配 A7M4 `4.9.337-scel` 内核 54/54 符号 ABI 的 `/usr/kmod/uas.ko`，连接支持 UASP 的硬盘盒时自动启用 32 流并发队列（不支持时回退 BOT `4096 KiB` 优化）；`usb_ssd_daemon.c` 在写 sysfs 队列参数前通过可取消的 `wait_sda_queue_ready_cancelable()` 消除 Linux 4.9 `blk_register_queue()` 竞态（拔盘掉 VBUS 时立即中止挂载并清理），同步配置 `max_sectors_kb = 1024`、`nr_requests = 128`、`rq_affinity = 1` 与 `noop` 调度器，并在初次降速 `480 Mbps` 时执行 1 次链路重训练。
+- **零拷贝 Linux AIO、`UPIN 0x80200` RU 分片直通与 `0x0239c0` VPG `pgMode` 保活**：`media_common_hook.c` 采用 1 MiB UASP 对齐零拷贝 Linux AIO（0 `mmap` / 0 `memcpy`，16 MiB 单次上限，`pg_mode == 0` 真实 `fsync`），暴露固定偏移 **`UPIN 0x80200`** 跨文件异步写环（滑窗并发维持 `QD = 24..28`，`USB_PIN_AIO_MIN_BYTES = 4 KiB` 使 PrFILE2 RU 非对齐分片如 `1.5 MiB + 10 MiB + 0.5 MiB` 全程保持零拷贝异步写入），并挂钩 `mcmn_drv_default_updatepginfo_write`（`0x0239c0`）在更新目录槽/写范围时保持 `dev+0x67c`（`pgMode`）不被原厂清零，与 Route B exFAT 直写共同支撑[方法 23：机内 RAW 视频录制](../23-internal-raw-video-cinemadng-sraw/README.md)。
+- **三层热拔盘快退、关机停录排序与跨进程 `FUTEX` 待机节能（已实机验收）**：
+  - `usb_ssd_daemon.c`、`media_detect_hook.c` 与 `media_common_hook.c` 协同在意外断盘时立即向在途 I/O 返回 `-ENODEV`；Stage 1C `usb_power_off_run_hook` 在执行 `USB_SSD_CMD_SUSPEND` 前严格先调用 `main_cp_power_suspend`（`og_cp_power_suspend`）并结合 `ap_cdng_is_recording()` 锁定菜单，确保 RAW 录制期间关机先安全落盘停录再卸载 USB；
+  - `usb_ssd_daemon.c` 改用跨进程共享 `FUTEX_WAIT`/`FUTEX_WAKE`（关闭态 `1/60 Hz` 零 `fusb` I/O、等待态 `25 Hz`、就绪态 `5 Hz`、命令唤醒 `< 1 ms`），`media_detect_hook.c` 动态切换 `1,000 ms` 空闲 / `100 ms` 活跃检测周期（详见[方法 24：待机功耗优化](../24-standby-power-optimization/README.md)）。

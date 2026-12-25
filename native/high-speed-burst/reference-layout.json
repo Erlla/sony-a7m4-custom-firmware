@@ -89,10 +89,23 @@
       "count": 4,
       "spare_range": "0x0204e8cc..0x0204e8cf",
       "banks": 34
+    },
+    "app_connected_auto_suppression": {
+      "state_var": "hsb_remote_suppressed",
+      "detector": "ap_remote_app_active() in native/open-gate/src/ap/ap_power_opt.c",
+      "active_scalars": [
+        "ptp_session_num (0x0291c424, u8 != 0)",
+        "state_remote_app_connection (0x028ed410, u32 != 0)",
+        "pc_remote_connection_state (0x02909430, u32 == 5 CONNECTED)",
+        "background_transfer_content_transfer_state (0x0292e8ac, u32 != 0)",
+        "send_to_smartphone_by_transfer_only_mode_state (0x0292e99c, u32 != 0)",
+        "usb_mfi_connection_state (0x02930f6c, u32 != 0)"
+      ],
+      "behavior": "Auto-sends HSB_OP_SET_MODE(0) to CP on active Creators' App / IEM / Smartphone Transfer / USB-MFi / PC Remote connection (falling back to stock burst without modifying hsb_cfg, /setting/hsb.bin, or ap_hsb_get_mode()), and immediately restores saved HSB mode/intervals/flags on disconnect with hsb_reapply_pending retry and 0 idle CP IPC."
     }
   },
   "verification": {
-    "offline_emulation": "CP Unicorn verification across all 20 hooks (Short-V Hook 8 div=2, SGC1 Fix A/B/C, uncollapsed Lossless S/M/L slot detection, APS-C 30 fps Stage_EndRead0) + 2x-ASLR AP MenuDB & persistent /setting/hsb.bin CRC32 verification.",
+    "offline_emulation": "CP Unicorn verification across all 20 hooks (Short-V Hook 8 div=2, SGC1 Fix A/B/C, uncollapsed Lossless S/M/L slot detection, APS-C 30 fps Stage_EndRead0) + 2x-ASLR AP MenuDB, persistent /setting/hsb.bin CRC32, and App-connected HSB auto-suppression state machine verification.",
     "on_camera_verified": true
   }
 }

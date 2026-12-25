@@ -66,8 +66,9 @@ LCD @ 0x02195FE4 (8-col table, w1==5)"]
   - Reads OpenGate state (`0x00117100`) in Movie mode so [OpenGate 3:2](../11-open-gate/README.en.md) (`4K / 5.7K / 3.5K OG`) automatically matches the 3:2 active frame;
   - Scales the waveform plot proportionally inside the `217×101` histogram container (`< 0.37%` aspect error).
 - **Orientation & Flip-Screen Sync**: Monitors camera orientation and flip-screen mirror state (`mapping == 4`) and sends `0xe8 "WFMO"` updates to CP so landscape, CW90/CCW90 portrait, and selfie flip views stay left-to-right aligned.
-- **Instant Hot Toggle & 100% Stock Playback**:
+- **Instant Hot Toggle, Zero-OPD OFF Gate & 100% Stock Playback**:
   - Toggling `Waveform Display` immediately switches between Waveform V2 and the restored factory histogram without rebooting;
+  - `0xe8 "WFMO"` ver 2 conveys the live `Waveform Display` enable bit to CP: when OFF, CP skips the 48×30 OPD grid computation and zeroes the `WFM3` tail to save CP standby/shooting power while preserving the stock 128-bin Y histogram, `Level on Histogram`, and STR resync (see [Method 24: Standby Power Optimization](../24-standby-power-optimization/README.en.md));
   - **Playback Y/R/G/B histograms (`geom_idx 5..8`) bypass the hook completely** and remain 100% stock.
 
 ### 2. "Level on Histogram" Overlay Switch (`Setup → Display Option → Level on Histogram`)

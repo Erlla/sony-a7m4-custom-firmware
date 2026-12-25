@@ -225,12 +225,20 @@ struct wfm2_ap_shared {
     uint32_t palette_ready;
     uint8_t last_sent_orient_plus1; /* 0 = unsent, 1..3 = sent orient + 1 */
     uint8_t orient_mismatch_cnt;
-    uint8_t orient_pad[2];
+    uint8_t last_sent_enable_plus1; /* 0 = unsent (CP default computes), 1 = OFF sent, 2 = ON sent */
+    uint8_t enable_resync_cnt;      /* OFF: WFM3 tails seen; ON: invalid snapshots seen */
     struct stella_ccolor palette[WFM2_COLOR_COUNT];
     struct wfm2_ap_widget_cache widgets[WFM2_WIDGET_SLOTS];
 };
 
 _Static_assert(__builtin_offsetof(struct wfm2_ap_shared, slots) == 8u, "AP triple-slot offset contract");
+_Static_assert(__builtin_offsetof(struct wfm2_ap_shared, palette) == 2264u, "AP palette offset unchanged (no BSS growth)");
+
+/* Enable-gate self-heal thresholds (lost IPC, CP-only reset after STR, AP restart):
+ *   - OFF: CP still packing WFM3 tails after N notifies -> resend OFF.
+ *   - ON:  N consecutive invalid snapshots in LiveView -> resend ON (CP may hold a stale OFF). */
+#define WFM2_ENABLE_RESYNC_BUSY    16u
+#define WFM2_ENABLE_RESYNC_INVALID 30u
 
 __attribute__((section(".bss.wfm2_ap_state")))
 struct wfm2_ap_shared g_wfm2_ap_state;
@@ -297,20 +305,51 @@ static inline uint8_t wfm2_current_screen_orient(void) {
         : (uint8_t)WFM2_ORIENT_PORTRAIT_CCW90;
 }
 
-static void wfm2_send_orient_to_cp(uint8_t orient) {
+static void wfm2_send_ctl_to_cp(uint8_t ver, uint8_t value, uint8_t chk, uint32_t token) {
     uint8_t *msg = NULL;
     if (ap_plt_osal_alloc(WFM2_IPC_CP_QUEUE, (void **)&msg, WFM2_IPC_ORIENT_LEN, 0u) != 0 || msg == NULL) {
         return;
     }
     ap_plt_osal_set_src(msg, WFM2_IPC_AP_SRC);
     msg[0] = (uint8_t)WFM2_IPC_ORIENT_TAG;
-    msg[1] = (uint8_t)WFM2_IPC_ORIENT_VER;
-    msg[2] = orient;
-    msg[3] = (uint8_t)(orient ^ WFM2_IPC_ORIENT_XOR);
+    msg[1] = ver;
+    msg[2] = value;
+    msg[3] = chk;
     wfm2_wr32_le(msg + 4u, WFM2_IPC_ORIENT_MAGIC);
-    wfm2_wr32_le(msg + 8u, WFM2_IPC_ORIENT_MAGIC ^ (uint32_t)orient);
+    wfm2_wr32_le(msg + 8u, token);
     if (ap_plt_osal_send(WFM2_IPC_CP_QUEUE, msg) != 0) {
         (void)ap_plt_osal_free(WFM2_IPC_CP_QUEUE, msg);
+    }
+}
+
+static void wfm2_send_orient_to_cp(uint8_t orient) {
+    wfm2_send_ctl_to_cp((uint8_t)WFM2_IPC_ORIENT_VER, orient,
+                        (uint8_t)(orient ^ WFM2_IPC_ORIENT_XOR),
+                        WFM2_IPC_ORIENT_MAGIC ^ (uint32_t)orient);
+}
+
+/* v6.71: gate CP 48x30 OPD waveform computation on 波形图显示 (apid 0x081b).
+ * CP boot default (gate unknown) already computes, so an initial ON needs no packet. */
+static void wfm2_sync_enable_if_needed(uint8_t on, uint32_t force) {
+    uint8_t tag = (uint8_t)(on + 1u);
+    uint8_t prev = g_wfm2_ap_state.last_sent_enable_plus1;
+    if (force == 0u && prev == 0u && on != 0u) {
+        g_wfm2_ap_state.last_sent_enable_plus1 = tag;
+        return;
+    }
+    if (force != 0u || prev != tag) {
+        wfm2_send_ctl_to_cp((uint8_t)WFM2_IPC_ENABLE_VER, on,
+                            (uint8_t)(on ^ WFM2_IPC_ENABLE_XOR),
+                            WFM2_IPC_ORIENT_MAGIC ^ WFM2_IPC_ENABLE_SALT ^ (uint32_t)on);
+        g_wfm2_ap_state.last_sent_enable_plus1 = tag;
+        g_wfm2_ap_state.enable_resync_cnt = 0u;
+    }
+}
+
+static inline void wfm2_bump_enable_resync(void) {
+    uint8_t cnt = g_wfm2_ap_state.enable_resync_cnt;
+    if (cnt != 0xffu) {
+        g_wfm2_ap_state.enable_resync_cnt = (uint8_t)(cnt + 1u);
     }
 }
 
@@ -333,15 +372,21 @@ static inline uint32_t wfm2_mask_bit(const uint8_t mask[WFM2_MASK_BYTES], uint32
 
 void *wfm2_ap_on_notify(void *dst, const uint8_t *src_hist, size_t len) {
     void *ret = ap_plt_memcpy(dst, src_hist, len);
+    const uint8_t *pkt = src_hist - 0x0au;
+    uint16_t pkt_len = wfm2_rd16_le(pkt + 4u);
+    uint16_t mode = wfm2_rd16_le(pkt + 8u);
     if (!wfm2_is_enabled()) {
         if (__atomic_load_n(&g_wfm2_ap_state.active, __ATOMIC_RELAXED) != 0u) {
             __atomic_store_n(&g_wfm2_ap_state.active, 0u, __ATOMIC_SEQ_CST);
         }
+        /* CP still packing WFM3 while OFF -> gate packet lost / CP reset: count for resync. */
+        if (pkt_len == 0x040au && mode == 0u
+            && wfm2_rd16_le(pkt + 0x10au) == (uint16_t)WFM2_MAGIC
+            && wfm2_rd16_le(pkt + 0x10cu) == (uint16_t)(WFM2_MAGIC >> 16u)) {
+            wfm2_bump_enable_resync();
+        }
         return ret;
     }
-    const uint8_t *pkt = src_hist - 0x0au;
-    uint16_t pkt_len = wfm2_rd16_le(pkt + 4u);
-    uint16_t mode = wfm2_rd16_le(pkt + 8u);
 
     if (pkt_len == 0x040au && mode == 0u) {
         const struct wfm2_wire_frame *wf = (const struct wfm2_wire_frame *)(pkt + 0x10au);
@@ -1012,6 +1057,10 @@ static void wfm2_ap_update_liveview(uint8_t *this_data) {
 
     uint16_t static_end = entry->static_end;
     if (snap == WFM2_SNAP_INVALID || !wfm2_wire_valid(&wf)) {
+        wfm2_bump_enable_resync();
+        if (g_wfm2_ap_state.enable_resync_cnt >= WFM2_ENABLE_RESYNC_INVALID) {
+            wfm2_sync_enable_if_needed(1u, 1u);
+        }
         if (entry->draw_state == 1u) {
             return;
         }
@@ -1023,6 +1072,7 @@ static void wfm2_ap_update_liveview(uint8_t *this_data) {
         entry->draw_state = 1u;
         return;
     }
+    g_wfm2_ap_state.enable_resync_cnt = 0u;
 
     if (wf.orient != cur_orient) {
         if (++g_wfm2_ap_state.orient_mismatch_cnt >= 4u) {
@@ -1198,20 +1248,26 @@ static void wfm2_ap_update_liveview(uint8_t *this_data) {
 __attribute__((visibility("hidden")))
 void wfm2_ap_setup_dispatch(uint8_t *this_data) {
     if (!wfm2_is_enabled()) {
+        wfm2_sync_enable_if_needed(0u,
+            g_wfm2_ap_state.enable_resync_cnt >= WFM2_ENABLE_RESYNC_BUSY);
         if (!wfm2_restore_stock_if_needed(this_data)) {
             wfm2_native_setup_trampoline(this_data);
         }
         return;
     }
+    wfm2_sync_enable_if_needed(1u, 0u);
     wfm2_ap_setup_liveview(this_data);
 }
 
 __attribute__((visibility("hidden")))
 void wfm2_ap_update_dispatch(uint8_t *this_data) {
     if (!wfm2_is_enabled()) {
+        wfm2_sync_enable_if_needed(0u,
+            g_wfm2_ap_state.enable_resync_cnt >= WFM2_ENABLE_RESYNC_BUSY);
         (void)wfm2_restore_stock_if_needed(this_data);
         wfm2_native_update_trampoline(this_data);
         return;
     }
+    wfm2_sync_enable_if_needed(1u, 0u);
     wfm2_ap_update_liveview(this_data);
 }

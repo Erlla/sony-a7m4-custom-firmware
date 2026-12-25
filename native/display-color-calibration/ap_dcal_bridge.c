@@ -33,6 +33,7 @@ extern int32_t fsys_close_plt(void *handle);
 extern int32_t fsys_remove_plt(const char *path);
 extern int32_t fsys_rename_plt(const char *old_path, const char *new_name_only);
 extern void    ap_dcal_ui_on_sd_probe_done(void);
+extern uint32_t ap_dcal_ui_is_open(void);
 
 typedef struct {
     uint32_t op;
@@ -73,6 +74,10 @@ static uint32_t dcal_busy;
 static uint32_t dcal_seq;
 static uint32_t dcal_boot_loaded;
 static uint32_t dcal_sd_tick;
+static uint32_t dcal_sd_acc_ms;
+static uint32_t dcal_sd_inited;
+static char     dcal_sd_last_d0;
+static char     dcal_sd_last_d1;
 static uint32_t dcal_cp_ready;
 static uint32_t dcal_suspended;
 static uint32_t dcal_reapply_pending;
@@ -667,6 +672,28 @@ void ap_dcal_on_cp_ready(void) {
     __atomic_store_n(&dcal_cp_ready, 1u, __ATOMIC_RELEASE);
     __atomic_store_n(&dcal_reapply_pending, 1u, __ATOMIC_RELEASE);
     __atomic_store_n(&dcal_reapply_delay, 10u, __ATOMIC_RELEASE); /* 200 ms settle at 50 Hz */
+    dcal_sd_inited = 0u;
+    dcal_sd_acc_ms = 0u;
+}
+
+int ap_dcal_is_enabled(void) {
+    return (__atomic_load_n(&dcal_enabled, __ATOMIC_ACQUIRE) != 0u) ? 1 : 0;
+}
+
+int ap_dcal_is_idle(void) {
+    if (!__atomic_load_n(&dcal_enabled, __ATOMIC_ACQUIRE))
+        return 1;
+    if (__atomic_load_n(&dcal_suspended, __ATOMIC_ACQUIRE))
+        return 1;
+    if (!__atomic_load_n(&dcal_cp_ready, __ATOMIC_ACQUIRE))
+        return 0;
+    if (!dcal_boot_loaded ||
+        __atomic_load_n(&dcal_reapply_pending, __ATOMIC_ACQUIRE) != 0u ||
+        __atomic_load_n(&dcal_reapply_delay, __ATOMIC_ACQUIRE) != 0u ||
+        __atomic_load_n(&dcal_sd_probe_req, __ATOMIC_ACQUIRE) != 0u ||
+        __atomic_load_n(&dcal_ui_mb_cmd, __ATOMIC_ACQUIRE) != DCAL_MB_NONE)
+        return 0;
+    return 1;
 }
 
 void ap_dcal_on_cp_alive(void) {
@@ -695,6 +722,12 @@ void ap_dcal_stage0_poll(void) {
                 dcal_boot_loaded = 1u;
                 __atomic_store_n(&dcal_reapply_pending, 0u, __ATOMIC_RELEASE);
                 dcal_sd_tick = 0u;
+                dcal_sd_acc_ms = 0u;
+                if (ap_tmpfs_gate_is_armed()) {
+                    dcal_sd_inited = 1u;
+                    dcal_sd_last_d0 = ap_util_slot_drive(0u);
+                    dcal_sd_last_d1 = ap_util_slot_drive(1u);
+                }
                 dcal_poll_sd_import(0);
             } else {
                 __atomic_store_n(&dcal_reapply_delay, 25u, __ATOMIC_RELEASE);
@@ -719,24 +752,39 @@ void ap_dcal_stage0_poll(void) {
     if (!suspended)
         dcal_drain_ui_mailbox();
 
-    /* 2. Immediate UI-requested SD probe OR periodic SD auto-import (~every 3 s at 50 Hz),
-     *    strictly gated on cp_ready && !suspended && delay == 0 (Main 6.19 STR safety). */
+    /* 2. Immediate UI-requested SD probe OR gated SD auto-import (instant on boot/STR/drive-change,
+     *    3 s while DCAL UI is open, 30 s conservative fallback in standby; legacy 150-tick when ungated). */
     if (cp_ready && !suspended && __atomic_load_n(&dcal_reapply_delay, __ATOMIC_ACQUIRE) == 0u) {
         uint32_t probe_req = __atomic_exchange_n(&dcal_sd_probe_req, 0u, __ATOMIC_ACQ_REL);
         if (probe_req) {
             dcal_sd_tick = 0u;
+            dcal_sd_acc_ms = 0u;
+            if (ap_tmpfs_gate_is_armed()) {
+                dcal_sd_inited = 1u;
+                dcal_sd_last_d0 = ap_util_slot_drive(0u);
+                dcal_sd_last_d1 = ap_util_slot_drive(1u);
+            }
             dcal_poll_sd_import(1);
+        } else if (ap_tmpfs_gate_is_armed()) {
+            if (ap_sd_poll_should_scan(&dcal_sd_acc_ms, &dcal_sd_inited,
+                                       &dcal_sd_last_d0, &dcal_sd_last_d1,
+                                       ap_dcal_ui_is_open() != 0u)) {
+                dcal_poll_sd_import(0);
+            }
         } else if (++dcal_sd_tick >= 150u) {
             dcal_sd_tick = 0u;
             dcal_poll_sd_import(0);
         }
     } else {
         dcal_sd_tick = 0u;
+        dcal_sd_acc_ms = 0u;
     }
 
     /* 3. Fast tmpfs SSH bridge poll (/tmp_wbshd/dcal.req -> /tmp_wbshd/dcal.rsp) */
-    long fd = suspended ? -1L : og_openat(dcal_req_path, OG_O_RDONLY | OG_O_CLOEXEC, 0);
+    long fd = (!suspended && ap_tmpfs_req_should_probe())
+        ? og_openat(dcal_req_path, OG_O_RDONLY | OG_O_CLOEXEC, 0) : -1L;
     if (fd >= 0) {
+        ap_tmpfs_req_mark_handled();
         long n = og_read(fd, &dcal_req_buf, sizeof(dcal_req_buf));
         (void)og_close(fd);
         (void)ap_util_unlink(dcal_req_path);

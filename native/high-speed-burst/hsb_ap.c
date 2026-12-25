@@ -69,8 +69,21 @@ static uint32_t          hsb_reapply_pending;
 static uint32_t          hsb_reapply_delay;
 static uint32_t          hsb_boot_synced;
 static uint32_t          hsb_sd_tick;
+static uint32_t          hsb_sd_acc_ms;
+static uint32_t          hsb_sd_inited;
+static char              hsb_sd_last_d0;
+static char              hsb_sd_last_d1;
 static uint32_t          hsb_last_cp_status;
+static uint32_t          hsb_remote_suppressed;
 static hsb_config_file_t hsb_cfg;
+
+static uint32_t hsb_want_suppress(const hsb_config_file_t *cfg) {
+    if (cfg->magic != HSB_FILE_MAGIC || cfg->mode == HSB_MODE_OFF)
+        return 0u;
+    if (!ap_tmpfs_gate_is_armed())
+        return 0u;
+    return (ap_remote_app_active() != 0u) ? 1u : 0u;
+}
 
 static void hsb_cfg_defaults(hsb_config_file_t *f) {
     uint8_t *p = (uint8_t *)f;
@@ -135,14 +148,16 @@ static int hsb_cp_rpc(uint8_t op, uint32_t arg, uint32_t *out_val) {
 }
 
 static int hsb_push_cfg_to_cp(const hsb_config_file_t *cfg) {
+    uint32_t suppress = hsb_want_suppress(cfg);
     uint32_t v1 = 0u, v2 = 0u;
     uint32_t iv_arg = (uint32_t)cfg->ff_interval_ms | ((uint32_t)cfg->apsc_interval_ms << 16);
-    uint32_t md_arg = (uint32_t)cfg->mode | ((uint32_t)cfg->flags << 8);
+    uint32_t md_arg = suppress ? 0u : ((uint32_t)cfg->mode | ((uint32_t)cfg->flags << 8));
 
     if (!hsb_cp_rpc(HSB_OP_SET_INTERVALS, iv_arg, &v1) || v1 != HSB_STATUS_OK)
         return 0;
     if (!hsb_cp_rpc(HSB_OP_SET_MODE, md_arg, &v2) || v2 != HSB_STATUS_OK)
         return 0;
+    hsb_remote_suppressed = suppress;
     return 1;
 }
 
@@ -201,6 +216,27 @@ void ap_hsb_on_cp_ready(void) {
     __atomic_store_n(&hsb_cp_ready, 1u, __ATOMIC_RELEASE);
     __atomic_store_n(&hsb_reapply_pending, 1u, __ATOMIC_RELEASE);
     __atomic_store_n(&hsb_reapply_delay, 10u, __ATOMIC_RELEASE); /* 200 ms settle at 50 Hz */
+    hsb_sd_inited = 0u;
+    hsb_sd_acc_ms = 0u;
+}
+
+int ap_hsb_is_enabled(void) {
+    return (__atomic_load_n(&hsb_ap_enabled, __ATOMIC_ACQUIRE) != 0u) ? 1 : 0;
+}
+
+int ap_hsb_is_idle(void) {
+    if (!__atomic_load_n(&hsb_ap_enabled, __ATOMIC_ACQUIRE))
+        return 1;
+    if (__atomic_load_n(&hsb_suspended, __ATOMIC_ACQUIRE))
+        return 1;
+    if (!__atomic_load_n(&hsb_cp_ready, __ATOMIC_ACQUIRE))
+        return 0;
+    if (!hsb_boot_synced ||
+        __atomic_load_n(&hsb_reapply_pending, __ATOMIC_ACQUIRE) != 0u ||
+        __atomic_load_n(&hsb_reapply_delay, __ATOMIC_ACQUIRE) != 0u ||
+        hsb_want_suppress(&hsb_cfg) != hsb_remote_suppressed)
+        return 0;
+    return 1;
 }
 
 void ap_hsb_on_cp_alive(void) {
@@ -272,6 +308,7 @@ int ap_hsb_reset(void) {
     if (!hsb_cp_rpc(HSB_OP_RESET, 0u, &val) || val != HSB_STATUS_OK)
         return 0;
     hsb_cfg = def;
+    hsb_remote_suppressed = 0u;
     (void)ap_util_unlink(hsb_setting_path);
     return 1;
 }
@@ -315,25 +352,51 @@ void ap_hsb_poll(void) {
             __atomic_store_n(&hsb_reapply_pending, 0u, __ATOMIC_RELEASE);
         }
     } else if (__atomic_exchange_n(&hsb_reapply_pending, 0u, __ATOMIC_ACQ_REL)) {
-        /* STR wake: CP RW @ 0x00117EC0 may have been zeroed; re-push active config if needed */
-        if (hsb_cfg.magic == HSB_FILE_MAGIC && hsb_cfg.mode != HSB_MODE_OFF) {
+        /* STR wake or RPC retry: ensure CP matches effective (possibly App-suppressed) mode/flags */
+        if (hsb_cfg.magic == HSB_FILE_MAGIC && (hsb_cfg.mode != HSB_MODE_OFF || hsb_remote_suppressed)) {
+            uint32_t want_sup  = hsb_want_suppress(&hsb_cfg);
+            uint32_t eff_mode  = want_sup ? HSB_MODE_OFF : (uint32_t)hsb_cfg.mode;
+            uint32_t eff_flags = want_sup ? 0u : (uint32_t)hsb_cfg.flags;
             uint32_t st0 = 0u;
             if (!hsb_cp_rpc(HSB_OP_GET_STATUS, 0u, &st0)) {
                 __atomic_store_n(&hsb_reapply_pending, 1u, __ATOMIC_RELEASE);
                 __atomic_store_n(&hsb_reapply_delay, 25u, __ATOMIC_RELEASE);
-            } else if ((st0 & 0xFFu) != (uint32_t)hsb_cfg.mode ||
-                       ((st0 >> 8) & 0xFFu) != (uint32_t)hsb_cfg.flags) {
+            } else if ((st0 & 0xFFu) != eff_mode || ((st0 >> 8) & 0xFFu) != eff_flags) {
                 if (!hsb_push_cfg_to_cp(&hsb_cfg)) {
                     __atomic_store_n(&hsb_reapply_pending, 1u, __ATOMIC_RELEASE);
                     __atomic_store_n(&hsb_reapply_delay, 25u, __ATOMIC_RELEASE);
                 }
+            } else {
+                hsb_remote_suppressed = want_sup;
+            }
+        }
+    } else if (hsb_cfg.magic == HSB_FILE_MAGIC) {
+        /* Auto-suppress HSB on CP while Creators' App / IEM / Transfer / PC Remote is connected
+         * (falls back to stock continuous burst speed without altering hsb_cfg or /setting/hsb.bin),
+         * and restore saved HSB config immediately on disconnect. */
+        uint32_t want_sup = hsb_want_suppress(&hsb_cfg);
+        if (want_sup != hsb_remote_suppressed) {
+            int ok;
+            if (want_sup) {
+                uint32_t v = 0u;
+                ok = (hsb_cp_rpc(HSB_OP_SET_MODE, 0u, &v) && v == HSB_STATUS_OK);
+                if (ok)
+                    hsb_remote_suppressed = 1u;
+            } else {
+                ok = hsb_push_cfg_to_cp(&hsb_cfg);
+            }
+            if (!ok) {
+                __atomic_store_n(&hsb_reapply_pending, 1u, __ATOMIC_RELEASE);
+                __atomic_store_n(&hsb_reapply_delay, 25u, __ATOMIC_RELEASE);
             }
         }
     }
 
     /* 2. Live SSH tmpfs control bridge (/tmp_wbshd/hsb.req -> /tmp_wbshd/hsb.rsp) */
     hsb_tmp_req_t req;
-    if (ap_util_read_exact_file(hsb_req_path, &req, sizeof(req)) && req.magic == HSB_REQ_MAGIC) {
+    if (ap_tmpfs_req_should_probe() &&
+        ap_util_read_exact_file(hsb_req_path, &req, sizeof(req)) && req.magic == HSB_REQ_MAGIC) {
+        ap_tmpfs_req_mark_handled();
         (void)ap_util_unlink(hsb_req_path);
         hsb_tmp_rsp_t rsp;
         rsp.magic  = HSB_RSP_MAGIC;
@@ -366,9 +429,17 @@ void ap_hsb_poll(void) {
         (void)ap_util_write_atomic_file(hsb_rsp_tmp, hsb_rsp_path, 0, &rsp, sizeof(rsp), 0600, 1);
     }
 
-    /* 3. Periodic SD card trigger poll (~3 s at 50 Hz tick) using dynamic PrFILE2 drive letters */
-    if (++hsb_sd_tick >= 150u) {
+    /* 3. SD card trigger poll: instant on boot/STR/drive-change + 30 s fallback when gated,
+     *    preserving legacy 150-tick counter for isolated standalone unit harnesses. */
+    int do_sd_scan = 0;
+    if (ap_tmpfs_gate_is_armed()) {
+        do_sd_scan = ap_sd_poll_should_scan(&hsb_sd_acc_ms, &hsb_sd_inited,
+                                            &hsb_sd_last_d0, &hsb_sd_last_d1, 0);
+    } else if (++hsb_sd_tick >= 150u) {
         hsb_sd_tick = 0u;
+        do_sd_scan = 1;
+    }
+    if (do_sd_scan) {
         char d0 = ap_util_slot_drive(0u);
         char d1 = ap_util_slot_drive(1u);
         if (d1 == d0) d1 = '\0';

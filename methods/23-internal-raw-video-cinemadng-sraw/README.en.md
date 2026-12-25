@@ -31,14 +31,15 @@ Cleans 2000 Hz CP Mlog gyro ring (0x01A6167C) + two-stage DMM overwrite fence"]
 96 MiB AP DMM (unit 0x81123) 2-slot pipelined DMA || NEON Pack overlap
 64 B fast poll + phase-predictive sleep + immediate pack-commit futex wake"]
         PACK["2. Two-Mode High-Throughput Engine (CPU 0..2 Pinned)
-Uncompressed DNG: non-temporal stnp q,q 12-bit NEON + 64-super-row work-stealing + 4 KiB DNG 1.4 hdr
-RDC6 SRAW: 3-core NEON copy -> FRM3 framing + inline gyro LMB + A7M4INDX tail index"]
-        SIDE["3. Synchronized Companion Streams (Single-Writer Safe)
-ADT flow[5] -> 48 kHz 16-bit stereo BWF .WAV (4 MiB ring, CPU 0..1)
-CP Mlog -> 2000 Hz Gyroflow v1.3 .gcsv (512 KiB ring, 15 ms rate-limit + VSYNC-locked)"]
-        WRITE["4. High-Speed Storage Output (X:/SONY_RAW/CDNGxxxx/)
-Path A (PrFILE2 + UPIN 0x80200): Pinned-wring zero-copy cross-file async DNG (sliding QD=24..28)
-Path B (Route B exFAT): Direct /dev/sda O_DIRECT Linux AIO (QD=12..16) for .SRAW"]
+Uncompressed DNG: non-temporal stnp q,q 12-bit NEON + 16-super-row L2 work-stealing + 4 KiB DNG 1.4 hdr
+RDC6 SRAW: 3-core NEON 256 KiB tile copy -> FRM3 framing + inline gyro LMB + A7M4INDX tail index"]
+        SIDE["3. Synchronized Companion Streams (Single-Writer + 2 MiB RU-Aligned)
+ADT flow[5] -> 48 kHz 16-bit stereo BWF .WAV (MAP_POPULATE 4 MiB ring + 256 KiB 64-bit GPR / USB 2 MiB RU)
+CP Mlog -> 2000 Hz Gyroflow v1.3 .gcsv (1 MiB/16 s defer + USB 4 MiB double-half 2 MiB RU ring)"]
+        WRITE["4. High-Speed Storage & Power Guards (X:/SONY_RAW/CDNGxxxx/)
+Path A (PrFILE2 + UPIN 0x80200): Pinned-wring async DNG (QD=24..28 + 4 KiB RU-split + O(1) 0x206 fast-create)
+Path B (Route B exFAT): Direct /dev/sda O_DIRECT Linux AIO (QD=28, 4-chunk FIFO sub-waves, 44 MiB reserve)
+Inhibits UPM MSS/PSAVE auto power-off during rec; stops rec before USB suspend on power-off"]
         DMA --> PACK --> WRITE
         SIDE --> WRITE
     end
@@ -55,7 +56,7 @@ or batch-transcode .SRAW to 12/16-bit CinemaDNG via sraw_to_cdng.py"]
 
 | `RAW Compression` Mode | Format & Footprint | Supported Resolutions (Dynamically Gated in Menu) | Supported Frame Rates (NTSC/PAL) | Post Workflow |
 |---|---|---|---|---|
-| **`Uncompressed (DNG)`** (`compress_mode = 0`) | 12-bit MSB-first packed linear CinemaDNG 1.4 (`1.5 B/px` + 4 KiB header, `Software = "ILCE-7M4 CDNG"`) | **`2.3K 16:9`** (`2334×1314`, FF, ~`9.29 ms` readout)<br>**`3.5K OG 3:2`** (`3504×2336`, FF, ~`11.85 ms` readout) | `24p` / `25p` / `30p` / `50p` / `60p` | **Native DaVinci Resolve import** (zero transcode, with synced `.WAV` + `.gcsv`) |
+| **`Uncompressed (DNG)`** (`compress_mode = 0`) | 12-bit MSB-first packed linear CinemaDNG 1.4 (`1.5 B/px` + 4 KiB header, `Software = "ILCE-7M4 CDNG"`) | **`2.3K 16:9`** (`2334×1314`, FF, ~`9.29 ms` readout)<br>**`3.5K OG 3:2`** (`3504×2336`, FF, ~`11.85 ms` readout) | `2.3K 16:9`: `24/25/30/50/60p`<br>`3.5K OG 3:2`: `24/25/30/50p` (NTSC `60p` disabled under DNG -> caution `0x0204E8FE`; use `RDC6 (SRAW)` for `60p`) | **Native DaVinci Resolve import** (zero transcode, with synced `.WAV` + `.gcsv`) |
 | **`RDC6 (SRAW)`** (`compress_mode = 2`) | Sony hardware RDC6 compressed `.SRAW v3` container (~`1 B/px`, compatible with `xcsilent/a7iv-video-extensions`) | **`2.3K 16:9`** (`2334×1314`)<br>**`3.5K OG 3:2`** (`3504×2336`)<br>**`S35 4.6K 16:9`** (`4672×2628`, ~`13.42 ms`)<br>**`5.8K 1.2x`** (`5760×3240`, ~`16.20 ms`)<br>**`7K FF 16:9`** (`7008×3942`, ~`26.80 ms`)<br>**`7K 3:2 OG`** (`7008×4672`, ~`26.80 ms`) | `2.3K / 3.5K OG / S35 4.6K`: `24/25/30/50/60p`<br>`5.8K 1.2x`: **PAL `50p` only**<br>`7K FF 16:9`: `24/25/30p`<br>`7K 3:2 OG`: `24/25p` | Transcode to 12-bit or 16-bit CinemaDNG with [`sraw_to_cdng.py`](../../native/cinemadng-raw-video/sraw_to_cdng.py) |
 
 ---
@@ -108,11 +109,12 @@ python native/cinemadng-raw-video/sraw_to_cdng.py X:\SONY_RAW --bits 12 --worker
 ## Validation Scope & Boundaries
 
 - **On-camera verified (Sony ILCE-7M4)**:
-  - Uncompressed 12-bit CinemaDNG (`2.3K 16:9` / `3.5K OG 3:2`, `ENC_TYPE=16` B2R=ON clean Live View, DNG 1.4 color & per-frame EXIF/RTC/Lens metadata) and hardware `RDC6` `.SRAW v3` across all 6 resolutions (`2.3K` through `7K 3:2 OG`);
-  - USB-C SSD Route B zero-copy direct `/dev/sda` exFAT `O_DIRECT` AIO (`QD=12..16`), `UPIN 0x80200` cross-file async DNG (`3.5K OG 50p`), synced 48 kHz 16-bit stereo BWF `.WAV`, 2000 Hz Gyroflow `.gcsv`, `sraw_to_cdng.py` transcoding, and `RemotePresenter 0x024506b8` Still HEIF coexistence.
-- **Offline Unicorn & static verified (pending live re-verification)**:
-  - Streamlined 2-mode `RAW Compression` menu (`Uncompressed (DNG)` and `RDC6 (SRAW)`), `X:/SONY_RAW/CDNGxxxx/` root layout, versionless `"ILCE-7M4 CDNG"` / `"ILCE-7M4 SRAW-to-CDNG"` TIFF Software tags, and non-temporal `stnp q,q` NEON packing, 64-super-row work-stealing, zero-skip padding, 64 B fast poll / 15 ms gyro rate-limit, phase-predictive sleep, and `UPIN` `QD=24..28` sliding-window optimizations.
+  - Uncompressed 12-bit CinemaDNG (`2.3K 16:9` 24–60p & `3.5K OG 3:2` locked PAL `50p` and 24/25/30p, `ENC_TYPE=16` B2R=ON clean Live View, DNG 1.4 color & per-frame EXIF/RTC/Lens metadata) and hardware `RDC6` `.SRAW v3` across all 6 resolutions (`2.3K` through `7K 3:2 OG`, including `3.5K OG 60p`);
+  - Streamlined 2-mode `RAW Compression` menu (`Uncompressed (DNG)` / `RDC6 (SRAW)` with `0x0204E8FE` caution for 3.5K OG DNG 60p), `X:/SONY_RAW/CDNGxxxx/` root layout, and versionless `"ILCE-7M4 CDNG"` / `"ILCE-7M4 SRAW-to-CDNG"` Software tags;
+  - USB-C SSD Route B zero-copy direct `/dev/sda` exFAT `O_DIRECT` AIO (`QD=28` 4-chunk FIFO sub-waves, `44 MiB` reserve unlocking 3-slot 7K OG / 5-slot 5.8K 50p), `UPIN 0x80200` async DNG (`48 MiB` reserve for 7–8 slots, `4 KiB` `USB_PIN_AIO_MIN_BYTES` eliminating post-`t=8s` RU-split drops, `0x0239c0` VPG `pgMode` preservation, `O(1)` `Fsys_Open 0x206` fast-create in fresh clip dirs), 16-super-row L2 work-stealing + `256 KiB` memcpy tiles, 2 MiB RU-aligned BWF `.WAV` (`MAP_POPULATE` pre-fault + 256 KiB 64-bit GPR staging) & 2000 Hz Gyroflow `.gcsv` (`1 MiB` / 16 s defer + 4 MiB USB double-half ring), UPM `UPM_TSK_MSS` / `k_psave_api` APO inhibit + power-off quiesce ordering, `sraw_to_cdng.py` transcoding, and `RemotePresenter 0x024506b8` Still HEIF coexistence.
+- **Offline emulation & static regression**: Full 2× ASLR Unicorn suites (Stage 1B/1C, 19-case real-exFAT 10-point fsck suite, 65,536-value bit-exact NEON `stnp q,q` parity, and 0-LSE scan) pass.
 - **Boundaries**:
   - Active in standard Movie mode only (disabled in S&Q and Timelapse).
+  - Under `Uncompressed (DNG)`, `3.5K OG 3:2` supports `24/25/30/50p` only (NTSC `60p` requires `RDC6 (SRAW)`).
   - High-resolution / high-frame-rate RAW bitrates far exceed XAVC MP4—test your CFexpress Type A card or 10 Gbps USB-C SSD sustained write speed before critical shoots.
   - Bound to the verified ILCE-7M4 `6.02`-derived unified main layout.

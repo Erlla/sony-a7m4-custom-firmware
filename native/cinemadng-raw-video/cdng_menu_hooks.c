@@ -193,7 +193,10 @@ uint32_t cdng_menu_001e_get(void) {
 __attribute__((visibility("default")))
 void cdng_menu_001e_set(uint32_t raw) {
     uint32_t res = cdng_menu_0020_get();
-    if (res == 3u) {
+    if (res == 1u && ap_cdng_comp_get() != 2u && raw == 5u) {
+        /* v6.70: 3.5K OG Uncompressed (DNG) removes NTSC 60p -> clamp to 30p (PAL 50p & RDC6 SRAW 60p kept) */
+        raw = 3u;
+    } else if (res == 3u) {
         /* 5.8K 1.2x: PAL 50p ONLY */
         raw = 4u;
     } else if (res == 4u) {
@@ -213,6 +216,7 @@ void cdng_menu_001e_commit(uint32_t alias) {
     if (alias < 0x71u || alias > 0x75u) return;
     if (ap_cdng_option_disabled_reason(alias) != 0u) return;
     uint32_t res = cdng_menu_0020_get();
+    if (res == 1u && ap_cdng_comp_get() != 2u && alias == 0x75u) return;
     if (res == 3u && alias != 0x74u) return;
     if (res == 4u && (alias == 0x74u || alias == 0x75u)) return;
     if (res == 5u && (alias == 0x73u || alias == 0x74u || alias == 0x75u)) return;

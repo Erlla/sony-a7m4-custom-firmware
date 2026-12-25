@@ -31,14 +31,15 @@ Hook 3 (0x0043B54C StartL2): 发布 64B 描述符至 0x01566580 (8 槽 + 双提�
 96 MiB AP DMM (unit 0x81123) 双槽流水 DMA || NEON 打包重叠
 64 B 快速轮询 + 相位预测休眠 + 打包提交即时 futex 唤醒"]
         PACK["2. 双模式高性能处理引擎 (CPU 0..2 绑核)
-无压缩 DNG: 非临时 stnp q,q 12-bit NEON 打包 + 64 超行动态窃取 + 4096 B DNG 1.4 头
-RDC6 SRAW: 3 核 NEON 对齐拷贝 -> FRM3 帧封装 + 内联陀螺仪 LMB + A7M4INDX 尾索引"]
-        SIDE["3. 同步伴生流 (独立单写者安全落盘)
-ADT flow[5] -> 48 kHz 16-bit 立体声 BWF .WAV (4 MiB 环形缓冲, CPU 0..1)
-CP Mlog -> 2000 Hz Gyroflow v1.3 .gcsv (512 KiB 缓冲, 15 ms 限频 + VSYNC 锁帧)"]
-        WRITE["4. 高速写入路径 (X:/SONY_RAW/CDNGxxxx/)
-路径 A (PrFILE2 + UPIN 0x80200): 固定写环跨文件零拷贝异步 DNG (滑窗 QD=24..28)
-路径 B (Route B exFAT): 直连 /dev/sda O_DIRECT Linux AIO (QD=12..16) 写入 .SRAW"]
+无压缩 DNG: 非临时 stnp q,q 12-bit NEON 打包 + 16 超行 L2 动态窃取 + 4096 B DNG 1.4 头
+RDC6 SRAW: 3 核 NEON 256 KiB 分块拷贝 -> FRM3 帧封装 + 内联陀螺仪 LMB + A7M4INDX 尾索引"]
+        SIDE["3. 同步伴生流 (独立单写者 + 2 MiB RU 对齐落盘)
+ADT flow[5] -> 48 kHz 16-bit 立体声 BWF .WAV (MAP_POPULATE 4 MiB 环 + 256 KiB 64-bit 暂存 / USB 2 MiB RU)
+CP Mlog -> 2000 Hz Gyroflow v1.3 .gcsv (1 MiB/16 s 缓写 + USB 4 MiB 双半环 2 MiB RU 对齐)"]
+        WRITE["4. 高速写入与电源保护路径 (X:/SONY_RAW/CDNGxxxx/)
+路径 A (PrFILE2 + UPIN 0x80200): 固定写环零拷贝异步 DNG (QD=24..28 + 4 KiB RU 分片直通 + O(1) 0x206 建文件)
+路径 B (Route B exFAT): 直连 /dev/sda O_DIRECT Linux AIO (QD=28, 4 块 FIFO 子波, 44 MiB 预留) 写入 .SRAW
+录制期抑制 UPM MSS/PSAVE 自动省电 (APO)，关机先停录再卸载 USB"]
         DMA --> PACK --> WRITE
         SIDE --> WRITE
     end
@@ -55,7 +56,7 @@ CP Mlog -> 2000 Hz Gyroflow v1.3 .gcsv (512 KiB 缓冲, 15 ms 限频 + VSYNC 锁
 
 | `RAW压缩比` 档位 | 输出格式与每像素开销 | 可用分辨率（菜单自动动态过滤与提示） | 可用帧率（随 NTSC/PAL 制式切换） | 后期工作流 |
 |---|---|---|---|---|
-| **`无压缩 (DNG)`**（`compress_mode = 0`） | 12-bit 紧凑打包 linear CinemaDNG 1.4（`1.5 B/px` + 4 KiB 头，`Software = "ILCE-7M4 CDNG"`） | **`2.3K 16:9`**（`2334×1314`，全幅，约 `9.29 ms`）<br>**`3.5K OG 3:2`**（`3504×2336`，全幅，约 `11.85 ms`） | `24p` / `25p` / `30p` / `50p` / `60p` | **DaVinci Resolve 直接导入剪辑**（免转码，配套 `.WAV` + `.gcsv`） |
+| **`无压缩 (DNG)`**（`compress_mode = 0`） | 12-bit 紧凑打包 linear CinemaDNG 1.4（`1.5 B/px` + 4 KiB 头，`Software = "ILCE-7M4 CDNG"`） | **`2.3K 16:9`**（`2334×1314`，全幅，约 `9.29 ms`）<br>**`3.5K OG 3:2`**（`3504×2336`，全幅，约 `11.85 ms`） | `2.3K 16:9`: `24/25/30/50/60p`<br>`3.5K OG 3:2`: `24/25/30/50p`（无压缩下移除 NTSC `60p`，提示 `0x0204E8FE`；`60p` 请选 `RDC6压缩 (SRAW)`） | **DaVinci Resolve 直接导入剪辑**（免转码，配套 `.WAV` + `.gcsv`） |
 | **`RDC6压缩 (SRAW)`**（`compress_mode = 2`） | Sony 硬件 RDC6 压缩 `.SRAW v3` 容器（约 `1 B/px`，兼容 `xcsilent/a7iv-video-extensions` 规范） | **`2.3K 16:9`**（`2334×1314`）<br>**`3.5K OG 3:2`**（`3504×2336`）<br>**`S35 4.6K 16:9`**（`4672×2628`，约 `13.42 ms`）<br>**`5.8K 1.2x`**（`5760×3240`，约 `16.20 ms`）<br>**`7K FF 16:9`**（`7008×3942`，约 `26.80 ms`）<br>**`7K 3:2 OG`**（`7008×4672`，约 `26.80 ms`） | `2.3K / 3.5K OG / S35 4.6K`: `24/25/30/50/60p`<br>`5.8K 1.2x`: 仅 **PAL `50p`**<br>`7K FF 16:9`: `24/25/30p`<br>`7K 3:2 OG`: `24/25p` | 使用配套 [`sraw_to_cdng.py`](../../native/cinemadng-raw-video/sraw_to_cdng.py) 多核批量转为 12-bit 或 16-bit CinemaDNG |
 
 ---
@@ -108,11 +109,12 @@ python native/cinemadng-raw-video/sraw_to_cdng.py X:\SONY_RAW --bits 12 --worker
 ## 验证范围与已知边界
 
 - **已在 Sony ILCE-7M4 实机验收通过**：
-  - 12-bit 无压缩 CinemaDNG（`2.3K 16:9` / `3.5K OG 3:2`，`ENC_TYPE=16` B2R=ON 干净取景、DNG 1.4 色彩与逐帧 EXIF/RTC/镜头元数据）与 Sony 硬件 `RDC6` `.SRAW v3`（`2.3K–7K 3:2 OG` 全 6 档分辨率）；
-  - USB-C SSD Route B 零拷贝直连 `/dev/sda` exFAT `O_DIRECT` AIO（`QD=12..16`）、`UPIN 0x80200` 跨文件异步 DNG（锁定 `3.5K OG 50p`）、同步 48 kHz 16-bit 立体声 BWF `.WAV` 与 2000 Hz Gyroflow `.gcsv`，以及配套 `sraw_to_cdng.py` PC 端转码与静态 HEIF `RemotePresenter 0x024506b8` 兼容保护。
-- **已通过离线 Unicorn / 静态回归验证（待刷机实机复测）**：
-  - 精简两档压缩菜单（`无压缩 (DNG)` 与 `RDC6压缩 (SRAW)`）、独立 `X:/SONY_RAW/CDNGxxxx/` 目录输出、无版本号 `ILCE-7M4 CDNG` / `ILCE-7M4 SRAW-to-CDNG` 标签，以及非临时 `stnp q,q` NEON 打包、64 超行动态窃取分块、零跳过填充、64 B 快速轮询 / 15 ms 陀螺仪限频、相位预测休眠与 `UPIN` `QD=24..28` 平滑子波补充优化。
+  - 12-bit 无压缩 CinemaDNG（`2.3K 16:9` 24–60p / `3.5K OG 3:2` 锁定 PAL `50p` 与 24/25/30p，`ENC_TYPE=16` B2R=ON 干净取景、DNG 1.4 色彩与逐帧 EXIF/RTC/镜头元数据）与 Sony 硬件 `RDC6` `.SRAW v3`（`2.3K–7K 3:2 OG` 全 6 档分辨率，含 `3.5K OG 60p`）；
+  - 精简两档压缩菜单（`无压缩 (DNG)` / `RDC6压缩 (SRAW)`，含 `3.5K OG` 无压缩禁用 NTSC 60p 提示 `0x0204E8FE`）、独立 `X:/SONY_RAW/CDNGxxxx/` 根目录与无版本号 `ILCE-7M4 CDNG` / `ILCE-7M4 SRAW-to-CDNG` 标签；
+  - USB-C SSD Route B 零拷贝直连 `/dev/sda` exFAT `O_DIRECT` AIO（`QD=28` 4 块 FIFO 子波，`44 MiB` 预留解锁 3 槽 7K OG / 5 槽 5.8K 50p）、`UPIN 0x80200` 异步 DNG（`48 MiB` 预留 7–8 槽、`4 KiB` `USB_PIN_AIO_MIN_BYTES` 消除 `t=8s` 后 RU 分片掉帧、`0x0239c0` VPG `pgMode` 保活与新鲜目录 `O(1)` `Fsys_Open 0x206` 建文件）、16 超行 L2 动态窃取 + `256 KiB` 拷贝分块、2 MiB RU 对齐 BWF `.WAV`（`MAP_POPULATE` 预缺页 + 256 KiB 64-bit 暂存）与 2000 Hz Gyroflow `.gcsv`（1 MiB/16 s 缓写 + USB 4 MiB 双半环）、UPM `UPM_TSK_MSS` / `k_psave_api` 录制防自动省电（APO）及关机先停录后卸载 USB 排序，以及 `sraw_to_cdng.py` PC 端转码与静态 HEIF `RemotePresenter 0x024506b8` 兼容保护。
+- **离线仿真与静态回归**：全套 2× ASLR Unicorn（含 Stage 1B/1C、Route B 19 项真 exFAT 10 点 fsck 套件、65,536 值 bit-exact NEON `stnp q,q` 与 0-LSE 扫描）全部通过。
 - **限制**：
   - 仅在标准视频模式（Movie）下可用，S&Q 与缩时模式自动置灰；
+  - `3.5K OG 3:2` 在无压缩 DNG 模式下仅支持 `24/25/30/50p`（NTSC `60p` 受存储持续带宽限制仅在 `RDC6压缩 (SRAW)` 下开放）；
   - 极高分辨率/高帧率 RAW 持续码率远高于普通 MP4，正式拍摄前请务必实测所用 CFexpress Type A 卡或 10 Gbps USB-C SSD 的持续写入余量；
   - 仅适用于已核对的 ILCE-7M4 `6.02` 衍生统一主线布局。

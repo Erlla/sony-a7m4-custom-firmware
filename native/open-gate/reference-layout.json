@@ -1,7 +1,7 @@
 {
   "schema": 3,
   "feature": "open-gate-and-35k-pure-firmware-branch",
-  "target": "Sony ILCE-7M4 (A7 IV) 6.02-derived unified layout (OpenGate + 3.5K/5.8K + Native 17^3 VFX MLUT 3D-LUT + Album Playback 3D-LUT + LCD Color Calibration + 4KFF Log Split + Dual-Path SD/CFexpress Media + RemotePresenter MenuDB Filter + Exposure Waveform V2)",
+  "target": "Sony ILCE-7M4 (A7 IV) 6.02-derived unified layout (OpenGate + 3.5K/5.8K + Native 17^3 VFX MLUT 3D-LUT + Album Playback 3D-LUT + LCD Color Calibration + 4KFF Log Split + Dual-Path SD/CFexpress Media + RemotePresenter MenuDB Filter + Exposure Waveform V2 + Standby Power Optimization & RemotePresenter 0.5 Hz Throttle)",
   "pure_firmware_branch": true,
   "runtime_injection_eliminated": true,
   "ap": {
@@ -10,6 +10,8 @@
     "slim_runtime": {
       "tick_worker_source": "native/open-gate/src/ap/tick_runtime.c",
       "tick_hz": 50,
+      "adaptive_idle_hz": 10,
+      "power_opt_source": "native/open-gate/src/ap/ap_power_opt.c",
       "dlsym_imports": ["pthread_create", "nanosleep"],
       "event_log_writer_removed": true,
       "gc_sections": true,
@@ -90,6 +92,40 @@
       "filtered_pub_ids": ["0x01e", "0x020", "0x048", "0x09a", "0x122", "0x41a", "0x430", "0x433", "0x448", "0x449", "0x44a", "0x44b"],
       "purpose": "Filter all 12 custom-repurposed MenuDB leaves out of Sony PTP RemotePresenter::is_menu_supported (0x024506b8; zero in-camera MenuDB UI callers), preventing PTP 0xD203/0xD252 set_data_enum<u8, 4u> overflow when switching Still Format to HEIF"
     },
+    "standby_power_opt": {
+      "source": "native/open-gate/src/ap/ap_power_opt.c",
+      "on_camera_verified": true,
+      "binary_patches": {
+        "0x09061ed4": {"original": "2cfdff97", "new": "00008052", "purpose": "Skip dead legacy Uncropped video thread uw_start (mov w0,#0)"},
+        "0x09049238": {"original": "e8050054", "new": "2f000014", "purpose": "Disable 2 Hz periodic advisory R_QUERY CP-IPC inside CSND idle_tick (cold-boot & STR-wake R_QUERY preserved)"}
+      },
+      "hooks": {
+        "0x08fb0410": {"original": "c0035fd6", "entry": "port_csnd_admit_wake", "branch": "B", "purpose": "Wake CSND worker futex immediately on shutter/focus sound admit()"},
+        "0x08fb096c": {"original": "60023fd6", "entry": "port_csnd_worker_sleep", "branch": "BL", "purpose": "Replace 500 Hz CSNDSysnd idle polling with Dekker-ordered FUTEX_WAIT_PRIVATE (100 ms fallback, <0.1 ms wake)"},
+        "0x09032abc": {"original": "72f9ff97", "entry": "port_m4_io_step", "branch": "BL", "purpose": "Skip idle 2,400 B M4 JSON IO snapshot() rebuild when LUT UI closed and settled"},
+        "0x09032acc": {"original": "71030094", "entry": "port_m4_sleep", "branch": "BL", "purpose": "Drop M4 JSON IO worker 100 Hz -> 10 Hz when settled idle"},
+        "0x09007a68": {"original": "48020094", "entry": "port_n6_worker_sleep", "branch": "BL", "purpose": "Drop Native DCP ctl worker 100 Hz -> 10 Hz when settled idle"},
+        "0x01f06418": {"original": "9be2e497", "entry": "port_rp_interval_hook", "branch": "B", "resume_va": "0x01f0643c", "purpose": "Throttle inactive RemotePresenter (tid=818) 92 ms (10.9 Hz) -> 2,000 ms (0.5 Hz) inside model lock with 3x cold / 2x STR warmup, 0-latency wake, and 1-update disconnect flush"}
+      },
+      "remote_app_active_scalars": {
+        "function": "ap_remote_app_active",
+        "used_by": ["ap_rp_compute_interval_us (RemotePresenter 0-latency wake)", "hsb_ap.c (auto-suppress HSB while App/Transfer/PC-Remote connected)"],
+        "positive_getters": {
+          "0x0291c424": "ptp_session_num (pid 0x1dd3, u8 != 0)",
+          "0x028ed410": "state_remote_app_connection (pid 0x01b4, u32 != 0)",
+          "0x02909430": "pc_remote_connection_state (pid 0x10a0, u32 == 5 CONNECTED)",
+          "0x0292e8ac": "background_transfer_content_transfer_state (pid 0x3500, u32 != 0)",
+          "0x0292e99c": "send_to_smartphone_by_transfer_only_mode_state (pid 0x3506, u32 != 0)",
+          "0x02930f6c": "usb_mfi_connection_state (pid 0x363e, u32 != 0)"
+        },
+        "excluded_inverted_getter": "0x0292f5cc (ptp_ip_connect_state pid 0x3554: 0=connected, 1=disconnected, 2=init; intentionally uncalled)"
+      },
+      "tick_and_polling_gates": {
+        "tick_worker": "Adaptive 20 ms active / 100 ms idle sleep guarding all active countdowns",
+        "tmpfs_gate": "2 Hz /tmp_wbshd dir mtime/ctime newfstatat gate with 3-tick same-jiffy followup (0 idle *.req opens)",
+        "sd_poll_gate": "Instant on boot/STR/drive-change + 30 s fallback (3 s while DCAL UI open)"
+      }
+    },
     "media_dual_paths": {
       "on_camera_verified": true,
       "sources": [
@@ -131,7 +167,8 @@
       "caution_uxc_ids": {
         "need_rdc6": "0x0204e8fb",
         "58k_pal50_only": "0x0204e8fc",
-        "fps_unsupported": "0x0204e8fd"
+        "fps_unsupported": "0x0204e8fd",
+        "dng_35k_og_60p_unsupported": "0x0204e8fe"
       }
     },
     "album_playback_3d_lut_hooks": {
@@ -442,7 +479,28 @@
       "csnd_native_manager_get_sym": "0x3241cf0",
       "csnd_maintenance_after_exec_sym": "0x8f97bcc",
       "csnd_ap_state_sym": "0x8fc8008",
-      "mp_clook_import_path_cont": "0x09034ed8"
+      "mp_clook_import_path_cont": "0x09034ed8",
+      "osal_usleep_plt": "0x1716960",
+      "csnd_vol_pending_sym": "0x8fff00c",
+      "m4_owner_sym": "0x9050000",
+      "previous_m4_io_step": "0x9031084",
+      "previous_m4_sleep": "0x9033890",
+      "n6_control_sym": "0x8f773e0",
+      "n6_ui_state_sym": "0x8f7304c",
+      "p4_control_sym": "0x8f79790",
+      "p4_cold_perf_active_sym": "0x8f7ab18",
+      "p4_desired_seq_sym": "0x9031018",
+      "previous_n6_worker_sleep": "0x9008388",
+      "stock_rp_interval_cont": "0x1f0643c",
+      "rp_product_tier_sym": "0x183ee84",
+      "rp_state_remote_app_conn_sym": "0x28ed410",
+      "rp_ptp_session_num_sym": "0x291c424",
+      "rp_pc_remote_conn_state_sym": "0x2909430",
+      "rp_is_pc_remote_started_sym": "0x28f0a90",
+      "rp_debug_force_update_sym": "0x28f04cc",
+      "rp_bg_transfer_state_sym": "0x292e8ac",
+      "rp_transfer_only_mode_state_sym": "0x292e99c",
+      "rp_usb_mfi_conn_state_sym": "0x2930f6c"
     }
   },
   "mpr": {

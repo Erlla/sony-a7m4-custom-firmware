@@ -55,6 +55,7 @@ Pairs with hardware exposure-synced shutter sound (Method 06)"]
 
 - **Uncollapsed Lossless RAW (S/M/L) Detection**: Reads the uncollapsed per-slot stream headers (`+0x53E8/+0x53ED` and `+0x53F0/+0x53F5`) and promotes both `SelectStillSensorMode` and `SyncTask` to native 12-bit modes while safely keeping mixed dual-slot Uncompressed+Lossless configurations on stock 14-bit.
 - **SGC1-Safe Short-V & Hardware Exposure Sound Sync**: Shot 1 always preserves stock mode-switch settling, while Shot 2..N uses scoped `div=2` Short-V (`360` pairs / `4.90 ms` FF, `312` pairs / `4.23 ms` APS-C) above SGC1 kick latency to prevent bottom banding, pairing cleanly with [Method 06 (Custom Shutter Sound)](../06-custom-sounds/README.en.md) CP hardware exposure-timestamp (`W(0x0143ac88)`) pacing.
+- **Automatic Fallback to Stock Burst While Connected to Apps / PC Remote**: `hsb_ap.c` queries lock-free `ap_remote_app_active()` (6 verified positive session scalars in `ap_power_opt.c`, excluding inverted `ptp_ip_connect_state`) and automatically sends `HSB_OP_SET_MODE(0)` to CP while **Creators' App, Imaging Edge Mobile, Background/Transfer-Only Mode, wired USB-MFi, or PC Remote** is actively connected—without modifying the menu switch or `/setting/hsb.bin`—then immediately restores the saved HSB intervals/mode/flags on disconnect with zero idle CP IPC.
 
 ---
 
@@ -75,8 +76,8 @@ Pairs with hardware exposure-synced shutter sound (Method 06)"]
 
 ## Validation Scope & Boundaries
 
-- **On-camera verified (ILCE-7M4)**: Confirmed native menu toggle, 20 fps FF & 30 fps APS-C electronic-shutter `Hi+` bursts across cRAW, Lossless S/M/L, and Pure JPEG, zero SGC1 banding/stutter, and clean coexistence with Still HEIF switching.
-- **Offline verified**: All CP ARMv7 Thumb-2 and AP 2× ASLR Unicorn regression suites pass.
+- **On-camera verified (ILCE-7M4)**: Confirmed native menu toggle, 20 fps FF & 30 fps APS-C electronic-shutter `Hi+` bursts across cRAW, Lossless S/M/L, and Pure JPEG, zero SGC1 banding/stutter, clean coexistence with Still HEIF switching, and automatic fallback/restore during active Creators' App / IEM / Transfer / PC Remote sessions.
+- **Offline verified**: All CP ARMv7 Thumb-2 and AP 2× ASLR Unicorn regression suites (including all 6 active flags, 9 false-positive guards, STR/menu edits while connected, and transient CP RPC retry) pass.
 - **Boundaries**:
   - Applies strictly to Electronic Shutter `Hi+`; mechanical shutter remains hardware-limited to `10 fps`.
   - RAW+JPEG burst is excluded by default to avoid 33 MP JPEG encoder stalls; switching `High-Speed Burst` to `Off` restores 100% stock cadence immediately.

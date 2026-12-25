@@ -15,9 +15,10 @@
  *   +0x14 (0x80214): ret                     (0xd65f03c0)
  *
  * Hooks:
- *   - mcmn_drv_rm_mount  (0x3be50)
- *   - mcmn_drv_rm_open   (0x3ba78)
- *   - mcmn_drv_rm_reject (0x3bd10)
+ *   - mcmn_drv_rm_mount                   (0x3be50)
+ *   - mcmn_drv_rm_open                    (0x3ba78)
+ *   - mcmn_drv_rm_reject                  (0x3bd10)
+ *   - mcmn_drv_default_updatepginfo_write (0x239c0)
  *
  * Per-devctrl vtable hooks installed on owned USB-SSD slots:
  *   - dev + 0x6c4 : 16 MiB max_io_bytes (0x1000000, unsplit 12 MiB DNG & 16 MiB writes)
@@ -68,9 +69,10 @@
 #define USB_PIN_SUBWAVE_MIN 4u           /* P1-3 smooth sliding-window refill floor (pins QD=24..28!) */
 #define USB_PIN_REAP_TMO_NS 50000000LL   /* 50 ms bounded SYS_io_getevents timeout (NEVER NULL!) */
 #define USB_PIN_UNPLUG_TICKS 30u         /* 30 x 50 ms = 1,500 ms max hot-unplug / hung-bridge drain budget */
-#define USB_MAX_IO_BYTES    0x1000000u   /* 16 MiB dev+0x6c4 single-call cap (unsplit 12M DNG / 16M writes) */
-#define USB_AIO_MIN_BYTES   0x200000ULL  /* 2 MiB threshold for zero-copy batched AIO fast path */
-#define USB_AIO_CHUNK_BYTES 0x100000ULL  /* 1 MiB UASP-aligned chunk (1:1 with uas.ko max_sectors_kb=1024) */
+#define USB_MAX_IO_BYTES      0x1000000u   /* 16 MiB dev+0x6c4 single-call cap (unsplit 12M DNG / 16M writes) */
+#define USB_AIO_MIN_BYTES     0x200000ULL  /* 2 MiB threshold for non-pinned Tier-2 sync batched AIO */
+#define USB_PIN_AIO_MIN_BYTES 0x1000ULL    /* v6.66: 4 KiB floor for Tier-1 pinned wring RU/cluster splits (1.5M/512K!) */
+#define USB_AIO_CHUNK_BYTES   0x100000ULL  /* 1 MiB UASP-aligned chunk (1:1 with uas.ko max_sectors_kb=1024) */
 
 typedef struct {
     void    *iov_base;
@@ -175,11 +177,14 @@ extern uint32_t mcmn_drv_default_aflush(void *devctrl, void **async_out);
 extern int      open64_plt(const char *path, int flags, int mode);
 extern int      close_plt(int fd);
 extern int      fsync_plt(int fd);
+extern int      pthread_mutex_lock_plt(void *mutex);
+extern int      pthread_mutex_unlock_plt(void *mutex);
 
 /* Stock entry trampolines defined in inline asm at bottom of file */
 extern uint32_t orig_rm_mount(void *rootdevctrl, uint32_t flag);
 extern uint32_t orig_rm_open(void *devctrl);
 extern uint32_t orig_rm_reject(const char *dev_name, uint8_t flag);
+extern void     orig_updatepginfo_write(void *devctrl, uint64_t lba, uint64_t sector_cnt);
 
 /* Zero-initialized .bss state in our appended RW segment (0 dynamic mmap RAM) */
 static volatile usb_ssd_state_t *g_state;
@@ -690,8 +695,8 @@ static int32_t usb_cmn_drain_slot(uint32_t rm_idx,
         ret = -1;
     }
     if (clear_pin) {
-        ring->pin_base = 0ULL;
-        ring->pin_end  = 0ULL;
+        __atomic_store_n(&ring->pin_base, 0ULL, __ATOMIC_RELEASE);
+        __atomic_store_n(&ring->pin_end,  0ULL, __ATOMIC_RELEASE);
     }
     usb_aio_unlock(rm_idx);
     return ret;
@@ -748,8 +753,8 @@ int32_t usb_cmn_dng_pin_ctl(uint32_t rm_idx, const void *base, uint64_t size)
         if (ring->inflight > 0u) {
             drc = usb_pin_drain_all_locked(rm_idx, st);
         }
-        ring->pin_base = 0ULL;
-        ring->pin_end  = 0ULL;
+        __atomic_store_n(&ring->pin_base, 0ULL, __ATOMIC_RELEASE);
+        __atomic_store_n(&ring->pin_end,  0ULL, __ATOMIC_RELEASE);
         int32_t err = ring->latched_err;
         ring->latched_err = 0;
         usb_aio_unlock(rm_idx);
@@ -785,8 +790,8 @@ int32_t usb_cmn_dng_pin_ctl(uint32_t rm_idx, const void *base, uint64_t size)
         usb_aio_unlock(rm_idx);
         return -USB_ERRNO_EBUSY;
     }
-    ring->pin_base    = b;
-    ring->pin_end     = b + size;
+    __atomic_store_n(&ring->pin_end,  b + size, __ATOMIC_RELEASE);
+    __atomic_store_n(&ring->pin_base, b,        __ATOMIC_RELEASE);
     ring->latched_err = 0;
     usb_aio_unlock(rm_idx);
     return 0;
@@ -1086,7 +1091,7 @@ static uint32_t usb_cmn_writev(void *devctrl,
 
     uint64_t total_bytes = sector_cnt * sec_sz;
     uint64_t byte_off    = lba * sec_sz;
-    if (total_bytes < USB_AIO_MIN_BYTES || (byte_off & 0xfffULL) != 0ULL) {
+    if (total_bytes < USB_PIN_AIO_MIN_BYTES || (byte_off & 0xfffULL) != 0ULL) {
         return usb_cmn_fallback_writev(devctrl, iov, iovcnt, lba, sector_cnt, st);
     }
 
@@ -1103,6 +1108,25 @@ static uint32_t usb_cmn_writev(void *devctrl,
     }
     if (iov_sum != total_bytes) {
         return usb_cmn_fallback_writev(devctrl, iov, iovcnt, lba, sector_cnt, st);
+    }
+
+    /* v6.66: Sub-2 MiB writes (< USB_AIO_MIN_BYTES) may ONLY enter the AIO fast path when
+     * pg_mode == 1 AND every iov lies inside the active pinned wring [pin_base, pin_end).
+     * Reject non-pinned metadata/sidecar writes BEFORE updatepginfo_write (0 double VPG update!). */
+    if (total_bytes < USB_AIO_MIN_BYTES) {
+        usb_pin_ring_t *r_pre = &g_usb_pin_ring[rm_idx];
+        uint64_t pb = __atomic_load_n(&r_pre->pin_base, __ATOMIC_ACQUIRE);
+        uint64_t pe = __atomic_load_n(&r_pre->pin_end,  __ATOMIC_ACQUIRE);
+        if (*(uint32_t *)(dev + 0x67c) == 0u || pb == 0ULL || pe <= pb) {
+            return usb_cmn_fallback_writev(devctrl, iov, iovcnt, lba, sector_cnt, st);
+        }
+        for (uint32_t i = 0u; i < iovcnt; i++) {
+            uint64_t b = (uint64_t)(uintptr_t)iov[i].iov_base;
+            uint64_t l = iov[i].iov_len;
+            if (b < pb || b >= pe || l > (pe - b)) {
+                return usb_cmn_fallback_writev(devctrl, iov, iovcnt, lba, sector_cnt, st);
+            }
+        }
     }
 
     /* Stock status check & VPG accounting (executed unlocked so g_usb_aio_lock
@@ -1775,8 +1799,8 @@ static uint32_t usb_cmn_release(void *devctrl)
          * Serialized via leaf-ordered usb_aio_lock so SYS_io_destroy never races writev. */
         usb_aio_lock(rm_idx);
         uint64_t ctx = __atomic_exchange_n(&g_usb_aio_ctx[rm_idx], 0ULL, __ATOMIC_ACQ_REL);
-        g_usb_pin_ring[rm_idx].pin_base    = 0ULL;
-        g_usb_pin_ring[rm_idx].pin_end     = 0ULL;
+        __atomic_store_n(&g_usb_pin_ring[rm_idx].pin_base, 0ULL, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_usb_pin_ring[rm_idx].pin_end,  0ULL, __ATOMIC_RELEASE);
         g_usb_pin_ring[rm_idx].slot_mask   = 0u;
         g_usb_pin_ring[rm_idx].inflight    = 0u;
         g_usb_pin_ring[rm_idx].latched_err = 0;
@@ -1976,6 +2000,99 @@ uint32_t usb_cmn_rm_reject_hook(const char *dev_name, uint8_t flag)
     return orig_rm_reject(dev_name, flag);
 }
 
+/* Hooked mcmn_drv_default_updatepginfo_write (0x239c0):
+ * Stock Sony VPG accounting calls sub_22604 (str wzr, [dev, #0x67c] + wipe writeRangeInfo /
+ * dirEntrySlot) on ANY non-RU-multiple (sector_cnt % 4096 != 0) or overlapping/non-sequential
+ * write inside an active 128 MiB VPG stream — which on a virtual USB-SSD slot silently kills
+ * UPIN Tier-1 async & re-enables blocking fsync_plt(fd) on every frame.
+ *
+ * Non-USB slots (physical CFexpress/SD) forward 100% untouched to orig_updatepginfo_write.
+ * Owned USB-SSD slots safely record dirEntrySlot & advance/retire matching writeRangeInfo
+ * entries under dev+0x188 without EVER calling 0x22604 or clearing dev+0x67c. */
+__attribute__((visibility("default")))
+void usb_cmn_updatepginfo_write_hook(void *devctrl, uint64_t lba, uint64_t sector_cnt)
+{
+    if (!devctrl) {
+        orig_updatepginfo_write(devctrl, lba, sector_cnt);
+        return;
+    }
+    uint8_t *dev = (uint8_t *)devctrl;
+    uint32_t rm_idx = usb_cmn_dev_rm_idx(devctrl);
+    int owned_usb = (rm_idx <= 2u &&
+                     *(void **)(dev + 0x708) == (void *)&usb_cmn_writev &&
+                     (g_usb_mounted[rm_idx] != 0u ||
+                      __atomic_load_n(&g_usb_open_cnt[rm_idx], __ATOMIC_ACQUIRE) > 0u));
+    if (!owned_usb) {
+        orig_updatepginfo_write(devctrl, lba, sector_cnt);
+        return;
+    }
+
+    if (*(uint32_t *)(dev + 0x138) == 0u) {
+        return;
+    }
+
+    (void)pthread_mutex_lock_plt(dev + 0x188);
+
+    /* Record pending dirEntrySlot if armed (matches stock 0x239fc..0x23a64) */
+    uint32_t dir_slot = *(uint32_t *)(dev + 0x678);
+    if (dir_slot < 8u) {
+        uint8_t *de = dev + 0x5b8 + (uint64_t)dir_slot * 0x18u;
+        *(uint32_t *)(de + 0x00) = 2u;
+        *(uint64_t *)(de + 0x08) = lba;
+        *(uint64_t *)(de + 0x10) = sector_cnt;
+        *(uint32_t *)(dev + 0x678) = 8u;
+    }
+
+    /* Clamp against info.min_lba (dev + 0x158, matches stock 0x23a68..0x23a84) */
+    uint64_t min_lba = *(uint64_t *)(dev + 0x158);
+    if (lba < min_lba) {
+        uint64_t skip = min_lba - lba;
+        if (sector_cnt <= skip) {
+            (void)pthread_mutex_unlock_plt(dev + 0x188);
+            return;
+        }
+        sector_cnt -= skip;
+        lba = min_lba;
+    }
+    if (sector_cnt == 0ULL) {
+        (void)pthread_mutex_unlock_plt(dev + 0x188);
+        return;
+    }
+
+    uint64_t wr_end = (sector_cnt > (UINT64_MAX - lba)) ? UINT64_MAX : (lba + sector_cnt);
+    uint32_t max_streams = *(uint32_t *)(dev + 0x168);
+    if (max_streams > 8u) max_streams = 8u;
+
+    for (uint32_t i = 0u; i < max_streams; i++) {
+        uint8_t *slot = dev + 0x1b8 + (uint64_t)i * 0x20u;
+        if (*(uint32_t *)(slot + 0x00) != 2u) {
+            continue;
+        }
+        uint64_t s_start = *(uint64_t *)(slot + 0x08);
+        uint64_t s_cnt   = *(uint64_t *)(slot + 0x10);
+        if (s_cnt == 0ULL) {
+            continue;
+        }
+        uint64_t s_end = (s_cnt > (UINT64_MAX - s_start)) ? UINT64_MAX : (s_start + s_cnt);
+        if (lba < s_end && wr_end > s_start) {
+            if (wr_end >= s_end) {
+                /* Retire completed 128 MiB VPG stream so AllocWriteRange never returns BUSY */
+                *(uint32_t *)(slot + 0x00) = 0u;
+                *(uint64_t *)(slot + 0x08) = 0ULL;
+                *(uint64_t *)(slot + 0x10) = 0ULL;
+                *(uint64_t *)(slot + 0x18) = 0ULL;
+            } else {
+                uint64_t s_cur = *(uint64_t *)(slot + 0x18);
+                if (wr_end > s_cur) {
+                    *(uint64_t *)(slot + 0x18) = wr_end;
+                }
+            }
+        }
+    }
+
+    (void)pthread_mutex_unlock_plt(dev + 0x188);
+}
+
 /* Fixed-offset .text.upin_abi dispatch table placed FIRST at VA 0x80200 by build_stage1b.py.
  * Resolved from appFw.so via dlsym("mcmn_drv_rm_open") - 0x3ba78 + ELF e_phoff==0x70000 guard.
  * Pure ARMv8.0 executable instructions (0 relocs in final .so, 0 LSE, 0 non-insn words in .text). */
@@ -2016,4 +2133,10 @@ __asm__(
     "  stp x29, x30, [sp, #-0x50]!\n"
     "  b stock_rm_reject_cont\n"
     ".size orig_rm_reject, . - orig_rm_reject\n"
+    ".globl orig_updatepginfo_write\n"
+    ".type orig_updatepginfo_write, %function\n"
+    "orig_updatepginfo_write:\n"
+    "  stp x29, x30, [sp, #-0x60]!\n"
+    "  b stock_updatepginfo_write_cont\n"
+    ".size orig_updatepginfo_write, . - orig_updatepginfo_write\n"
 );

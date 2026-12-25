@@ -16,7 +16,7 @@ See:
     - *Fix A*: NextCapExclusion AfterView margin trim (`0x00421092`, `10.0 ms -> 3.5 ms`), Timer 3 VD extend bypass (`0x00420B50`), native `SetBWLimit` OFF (`0x003F2CD8 -> 0x003F2D67`), and race-free DoubleEncode bypass (`0x004053F8` & `0x004050CA`);
     - *Fix B*: PreAlloc DMM retry `OS_Sleep(50 -> 2 ms)` (`0x003F3EAA`) and atomic `ReleaseLock(0x80)` missed-pulse recovery across `0x003F374E` / `0x00A0548C` / `0x003F19F6` / `0x00A05C96`;
     - *Fix C + APS-C 30 fps sleep skip*: Short-V floor tuned above worst-case SGC1 kick latency (`360` pairs = `4.90 ms` FF 12-bit, `312` pairs = `4.23 ms` APS-C 12-bit, `170` pairs = `4.92 ms` 14-bit) plus `Stage_EndRead0` `OS_Sleep(1)` skip (`0x00A0B356`).
-- `hsb_ap.c`: Freestanding AArch64 AP bridge (in `appFw.so` `PH[26]`) managing `/setting/hsb.bin` persistence, STR wake reapply (`ap_hsb_on_power_on` / `ap_hsb_on_cp_ready`), tmpfs control (`/tmp_wbshd/hsb.req`), and SD trigger files (`PRIVATE/HSB/hsb_{on,bol2g,off}.txt`).
+- `hsb_ap.c`: Freestanding AArch64 AP bridge (in `appFw.so` `PH[26]`) managing `/setting/hsb.bin` persistence, STR wake reapply (`ap_hsb_on_power_on` / `ap_hsb_on_cp_ready`), App-connected auto-suppression (`hsb_remote_suppressed` polling lock-free `ap_remote_app_active()` in `ap_power_opt.c` to temporarily send `HSB_OP_SET_MODE(0)` while Creators' App / IEM / Smartphone Transfer / USB-MFi / PC Remote is connected without altering `/setting/hsb.bin`, and immediately restoring full config on disconnect), idle power gating (`ap_hsb_is_idle()`), tmpfs control (`/tmp_wbshd/hsb.req`), and SD trigger files (`PRIVATE/HSB/hsb_{on,bol2g,off}.txt`).
 - `hsb_menu_hooks.c`: Freestanding AArch64 native `Shooting -> Drive Mode` menu integration compiled by [`native/usb-ssd-recording/build_usb_ssd_ap_uxc.py`](../usb-ssd-recording/build_usb_ssd_ap_uxc.py) into `PH[28]`:
   - Activates `MID 0x0123` (`High-Speed Burst`, directly below `Drive Mode` in Group `0x05 @ 0x050FCE18`, exclusive option array `0x04019C70`, zero group-array edits or RELA moves, commit bypass at `0x050BBEC4`) with 4 localized UXC strings (`0x0204E8C8..0x0204E8CB`).
 
@@ -26,6 +26,6 @@ See:
 
 ## Verification
 
-- Verified on-camera on ILCE-7M4 across 20 fps Full-Frame and ~29–30 fps APS-C in 12-bit cRAW, Lossless S/M/L, and Pure JPEG, including HW-exposure burst shutter sync and HEIF mode switching (`RemotePresenter 0x024506b8` safeguard).
+- Verified on-camera on ILCE-7M4 across 20 fps Full-Frame and ~29–30 fps APS-C in 12-bit cRAW, Lossless S/M/L, and Pure JPEG, including HW-exposure burst shutter sync, HEIF mode switching (`RemotePresenter 0x024506b8` safeguard), and automatic fallback to stock burst during active Creators' App / IEM / Transfer / PC Remote connections.
 
 No Sony firmware binaries are bundled in this repository.

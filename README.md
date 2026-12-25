@@ -113,19 +113,19 @@ https://github.com/Erlla/sony-a7m4-custom-firmware/blob/main/no-fastboot-install
 ## 二、新增功能
 
 > [!NOTE]
-> 以下为本项目面向 Sony ILCE-7M4（A7 IV）整理的 **24 项固件新增功能与底层扩展**，按使用场景分类排列。各功能源码与安装方式在独立文档中分别说明，组合集成请查看对应文档。
+> 以下为本项目面向 Sony ILCE-7M4（A7 IV）整理的 **25 项固件新增功能与底层扩展**，按使用场景分类排列。各功能源码与安装方式在独立文档中分别说明，组合集成请查看对应文档。
 > 若需走 Fastboot 底层维护/救砖路线（需 **Multi 接口刷机线 + RP2040-Zero 启动桥**，普通 USB 线不可替代），请先完成[接线](docs/wiring.md)、[环境配置](docs/setup.md)与本机备份；更易焊接的 PCB 方案见 [Sony-Fastboot 工具板](https://oshwhub.com/erlla/project_qivjuwle?jlc_vid=QwIMXwUAR1VfBAEET1VYV1EER1VfBQZfQgVbBFUFT1YxVlNfQVBZVFJXT1lbVTtWKAkaExQVTU5BCBcOAAkbBUoFGAxRDQlbHxQMSQMF)。
 
 ### 🎬 视频拍摄与录制增强
 
 | 功能 | 核心特性 | 详细文档 |
 |---|---|---|
-| **机内 RAW 视频录制（CinemaDNG & `.SRAW v3`）** | 原生 4 行菜单支持两档压缩：**12-bit 无压缩 CinemaDNG**（`2.3K 16:9` / `3.5K OG 3:2`，直导 DaVinci Resolve）与 **Sony 硬件 RDC6 `.SRAW v3`**（`2.3K–7K 3:2 OG` 全 6 档分辨率，附多核 PC 转码器 `sraw_to_cdng.py`，格式兼容 `xcsilent/a7iv-video-extensions`）；支持 `X:/SONY_RAW/CDNGxxxx/` 根目录、Route B exFAT AIO / UPIN 异步 DNG、同步 16-bit BWF `.WAV` 与 2000 Hz Gyroflow `.gcsv`。 | [查看指南](methods/23-internal-raw-video-cinemadng-sraw/README.md) |
+| **机内 RAW 视频录制（CinemaDNG & `.SRAW v3`）** | 原生 4 行菜单支持两档压缩：**12-bit 无压缩 CinemaDNG**（`2.3K 16:9` 24–60p / `3.5K OG 3:2` 24/25/30/50p，直导 DaVinci Resolve）与 **Sony 硬件 RDC6 `.SRAW v3`**（`2.3K–7K 3:2 OG` 全 6 档分辨率，含 `3.5K OG 60p`，附多核 PC 转码器 `sraw_to_cdng.py`，格式兼容 `xcsilent/a7iv-video-extensions`）；支持 `X:/SONY_RAW/CDNGxxxx/` 根目录、Route B exFAT `QD=28` AIO / `UPIN` 异步 DNG + `O(1)` `0x206` 建文件、2 MiB RU 对齐 BWF `.WAV` 与 2000 Hz Gyroflow `.gcsv` 及录制防自动省电（APO）抑制。 | [查看指南](methods/23-internal-raw-video-cinemadng-sraw/README.md) |
 | **OpenGate 3:2 片门全开** | 原厂菜单直切 **4K (`3840×2560` 24/25p)**、**5.7K (`5760×3840` 24/25p)** 与 **3.5K (`3456×2304` 24–60p H.264/H.265 全码率)**；四核纯固件分支、统一硬件 DDX、独立 `MR1–3`/卡槽 `M1–4` 记忆、统一 6 项精简命名、`RemotePresenter` 静态 HEIF 崩溃修复与 5.7K 回放保护。 | [查看指南](methods/11-open-gate/README.md) |
 | **无裁切全画幅 4K 60P / 50P** | 待机与录制统一 `0x5002`（`3504×2336`）全画幅读出（`XAVC S / HS 4K FF` 共 10 档码率）；支持 Log 拍摄 S-Log3 录制与 `显示 LUT` 监看分离、5.8K 后切回 Gate 8 保真、原生 720p/1080p 真代理、慢快门保护与 DDX 坏点校正。 | [查看指南](methods/12-uncropped-4k60-ff/README.md) |
 | **5.8K 超采 PAL 50P 视频** | 启用 `0x0882`（`5760×3240`）SplitEE 双 EE 管线（移植自 `xcsilent/a7iv-video-extensions`），在 PAL 50P 下新增 `XAVC HS 5.8K->4K` 与 `XAVC S-I 5.8K->HD`（All-Intra），支持代理与原生回放。 | [查看指南](methods/17-oversampled-58k-pal50p/README.md) |
 | **3.5K 超采全画幅 1080P** | 复用全画幅真 `0x5002`（`3504×1972 → 1920×1080`）超采管线，新增 `XAVC S / HS 3.5K->HD`（24–60P，10-bit 4:2:2），支持拍照预选、代理录制、原生回放与专属 `XAVC HS HD` 相册角标。 | [查看指南](methods/15-oversampled-35k-1080p/README.md) |
-| **USB-C 外置固态硬盘录制** | 启用机身 **USB-C 10 Gbps 主机模式**直连外置 SSD，支持 **UASP 32 流 `uas.ko`** 与 1 MiB 零拷贝 Linux AIO / `UPIN 0x80200` 跨文件异步 DNG，透明接管插槽 1 或插槽 2，含三层热拔盘保护、单口 PC MSC 修复、实时型号/速率内联菜单与暖休眠联动。 | [查看指南](methods/19-usb-ssd-recording/README.md) |
+| **USB-C 外置固态硬盘录制** | 启用机身 **USB-C 10 Gbps 主机模式**直连外置 SSD，支持 **UASP 32 流 `uas.ko`**、`noop` 队列调优与 1 MiB 零拷贝 Linux AIO / `UPIN 0x80200` 跨文件异步 DNG（含 `4 KiB` RU 分片直通与 `0x0239c0` VPG `pgMode` 保活），透明接管插槽 1 或插槽 2，含三层热拔盘保护、跨进程 `FUTEX` 低功耗守护、单口 PC MSC 修复、实时型号/速率内联菜单与暖休眠联动。 | [查看指南](methods/19-usb-ssd-recording/README.md) |
 | **解除视频 SD 卡速限制** | 单条 4 字节指令解除原厂、自定义与 S&Q 全格式卡速等级拦截，完整保留无卡、写保护、卡满与未格式化安全检测。 | [查看指南](methods/14-bypass-media-speed-check/README.md) |
 
 ### 🎨 色彩、LUT 与画面显示
@@ -138,13 +138,13 @@ https://github.com/Erlla/sony-a7m4-custom-firmware/blob/main/no-fastboot-install
 | **FL2 / FL3 创意外观移植** | 移植 FX2 的 FL2、FL3 创意外观及色彩配置，RAW 内置两组备选参数供 Sony Edit 直接重选。 | [查看指南](methods/03-fl2-fl3/README.md) |
 | **白平衡优先优化** | 沿用原有 AWB 优先入口，优化为：氛围优先 `−1`、标准 `0`、白色优先 `97`。 | [查看指南](methods/10-awb-priority/README.md) |
 | **机内 LCD 屏幕校色** | 挂接 CP VPH P1 硬件色彩引擎（RGB 增益 + 列主序 3×3 `MTX2` + 49 点 Gamma），仅校准 LCD 且保持 EVF 原厂色、零 NV 写入；集成 60 fps 实拍对比调色工作台（支持 SD 配置文件开关、纯整数反分解微调与 `−50..+50` 滑块，布局参考 `nolan2628/ZVE10-Plugin`）。 | [查看指南](methods/18-display-color-calibration/README.md) |
-| **实时曝光波形图 V2 与直方图水平线** | 移植自 `Hearts-Ace/sony-a7r5-custom-firmware`；在 `设置 → 显示选项` 原生新增「波形图显示」与「直方图水平线」开关，基于 CP 1200+ 分区 OPD 测光实时绘制波形图（适配全部 10 种拍照纵横比、OpenGate 3:2、横竖屏与翻转屏镜像，支持热切换且保持回放 Y/R/G/B 原厂直方图），并支持在 EVF/LCD 直方图与波形图页叠加原厂双轴电子水平仪。 | [查看指南](methods/20-exposure-waveform-v2/README.md) |
+| **实时曝光波形图 V2 与直方图水平线** | 移植自 `Hearts-Ace/sony-a7r5-custom-firmware`；在 `设置 → 显示选项` 原生新增「波形图显示」与「直方图水平线」开关，基于 CP 1200+ 分区 OPD 测光实时绘制波形图（适配全部 10 种拍照纵横比、OpenGate 3:2、横竖屏与翻转屏镜像，支持热切换、关闭时 CP 零 OPD 计算门控且保持回放 Y/R/G/B 原厂直方图），并支持在 EVF/LCD 直方图与波形图页叠加原厂双轴电子水平仪。 | [查看指南](methods/20-exposure-waveform-v2/README.md) |
 
 ### 📸 静态拍摄、声音与菜单交互
 
 | 功能 | 核心特性 | 详细文档 |
 |---|---|---|
-| **高速连拍（全画幅 20 fps / APS-C 30 fps）** | 在 `拍摄 → 拍摄模式` 新增原生「高速连拍」开关，基于 IMX710 出厂 12-bit 读出模式（`0xA100` / `0xA130`，不超频传感器）解锁电子快门 `Hi+` **全画幅 20 fps / APS-C 30 fps**，支持压缩 RAW、无损压缩 S/M/L 与纯 JPEG，零 NVRAM 写入且关闭即 100% 还原原厂。 | [查看指南](methods/22-high-speed-burst-20-30fps/README.md) |
+| **高速连拍（全画幅 20 fps / APS-C 30 fps）** | 在 `拍摄 → 拍摄模式` 新增原生「高速连拍」开关，基于 IMX710 出厂 12-bit 读出模式（`0xA100` / `0xA130`，不超频传感器）解锁电子快门 `Hi+` **全画幅 20 fps / APS-C 30 fps**，支持压缩 RAW、无损压缩 S/M/L 与纯 JPEG，连接 Creators' App / IEM / 传输 / PC Remote 时自动暂退原厂连拍并在断开后自动恢复，零 NVRAM 写入且关闭即 100% 还原原厂。 | [查看指南](methods/22-high-speed-burst-20-30fps/README.md) |
 | **自定义纵横比** | 新增 `17:6`、`65:24`、`5:4`、`7:6`、`21:9`、`2.35:1` 及对应菜单图标；JPEG / HEIF 按比例裁切，RAW 保留原始幅面，自动检视保持成片比例。 | [查看指南](methods/07-custom-aspect-ratios/README.md) |
 | **自定义快门与对焦声音** | 支持根目录 `SOUND/` 与 `PRIVATE/M4ROOT/GENERAL/SOUNDS/` 双路径导入 WAV，机械/电子快门均可播放；快门声与对焦声独立音频/音量且最后触发优先，支持自定义键、Fn 菜单与基于 CP 硬件曝光时间戳同步的无吞音连拍重触发。 | [查看指南](methods/06-custom-sounds/README.md) |
 | **去除常用提示弹窗** | 原地屏蔽开机「运行于 NTSC / PAL」提示（2 处）与 H.265 `4:2:2 10bit` 播放环境提示（31 处），可按需单独或合并启用。 | [查看指南](methods/13-suppress-ntsc-pal-popup/README.md) |
@@ -164,6 +164,7 @@ https://github.com/Erlla/sony-a7m4-custom-firmware/blob/main/no-fastboot-install
 | **自定义更新签名（去验签补丁）** | 替换更新公钥并修改验签逻辑以支持自签固件包；附 `BODYDATA.DAT` 内置更新器直接补丁与 12 项深度校验工具。 | [查看指南](methods/01-custom-signing/README.md) |
 | **固件版本显示** | 自定义相机报告的固件版本号，方便管理更新版本门。 | [查看指南](methods/02-firmware-version/README.md) |
 | **Shell / SSH 调试终端** | 开启与集成网络 Telnet、USB Shell、SSH / SFTP（8 文件 RAM 有界日志升级）与 Multi UART root 终端。 | [查看指南](methods/09-shell-access/README.md) |
+| **待机功耗优化与 RemotePresenter 待机降频** | 全链路事件驱动待机降功耗：AP 5 个自定义后台线程（移除废弃线程、CSND `FUTEX`、M4/DCP 10 Hz、自适应 `tick_worker` + 目录/SD 门控）、原厂 `RemotePresenter` 待机 `0.5 Hz` 降频（0 延迟唤醒 + STR 预热）、CP 波形图关闭门控及 USB-SSD `FUTEX` 守护与动态媒体检测周期。 | [查看指南](methods/24-standby-power-optimization/README.md) |
 
 ### 文档导航
 

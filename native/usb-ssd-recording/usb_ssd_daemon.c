@@ -68,6 +68,32 @@
 #define UAS_SAFE_MAX_SECTORS_KB    1024u
 #define QUEUE_TARGET_NR_REQUESTS   128u
 
+/* v6.71 idle power: event-driven mailbox wakeups via a cross-process (NON-private) futex on
+ * st->cmd_seq. usb_ssd_state_t lives in the MAP_SHARED file /tmp_wbshd/usb_ssd_state.bin shared by
+ * im.elf (usb_ssd_ap.c), this daemon and the CLI client, so FUTEX_WAIT/FUTEX_WAKE MUST NOT carry
+ * FUTEX_PRIVATE_FLAG (the futex key is the shmem inode+offset, not the per-process mm). */
+#ifndef SYS_futex
+#define SYS_futex                  98
+#endif
+#define USB_SSD_FUTEX_WAIT         0L          /* FUTEX_WAIT (shared) */
+#define USB_SSD_FUTEX_WAKE         1L          /* FUTEX_WAKE (shared) */
+#define USB_SSD_FUTEX_WAKE_ALL     0x7fffffffL /* INT_MAX waiters */
+#ifndef ETIMEDOUT
+#define ETIMEDOUT                  110
+#endif
+
+/* Hardware poll cadence (non-mock). Commands never wait for these: they wake the futex in < 1 ms.
+ *   OFF (enabled=0)     : nothing to poll -> FUTEX_WAIT with a 60 s safety cap (~0 Hz; the cap only
+ *                         bounds a SIGTERM that races the futex entry and refreshes heartbeat_sec).
+ *   WAITING             : /proc/udm/fusb VBUS poll every 40 ms (UNCHANGED on purpose: the CC1 path
+ *                         needs ~205 ms VBUS-seen -> drd=1 incl. the 150 ms orientation flip, so 40 ms
+ *                         keeps worst-case VBUS -> drd=1 < 250 ms before enclosures fall back to
+ *                         USB 2.0). The old extra 20 ms mailbox tick is gone: 50 Hz -> 25 Hz wakeups.
+ *   READY / other states: health poll every 200 ms (UNCHANGED): 20 Hz -> 5 Hz wakeups. */
+#define USB_SSD_OFF_SAFETY_WAIT_MS 60000u
+#define USB_SSD_WAITING_POLL_MS    40u
+#define USB_SSD_HEALTH_POLL_MS     200u
+
 static volatile sig_atomic_t g_stop = 0;
 static const char *g_mock_root = NULL;
 static const char *g_cfg_override = NULL;
@@ -77,10 +103,30 @@ static uint64_t g_suspend_boot_delta_ms = 0;
 static uint64_t g_suspend_start_mono_ms = 0;
 static int g_auto_retrain_done = 0;
 
+static int g_futex_unsupported = 0;
+
 static void on_signal(int sig)
 {
     (void)sig;
     g_stop = 1;
+}
+
+/* Install SIGINT/SIGTERM WITHOUT SA_RESTART so a blocking FUTEX_WAIT returns -EINTR immediately
+ * (musl/glibc signal() would set SA_RESTART). */
+static void install_signal_handlers(void)
+{
+#if defined(__linux__)
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = on_signal;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0;
+    (void)sigaction(SIGINT, &sa, NULL);
+    (void)sigaction(SIGTERM, &sa, NULL);
+#else
+    signal(SIGINT, on_signal);
+    signal(SIGTERM, on_signal);
+#endif
 }
 
 static uint32_t mono_sec(void)
@@ -1245,9 +1291,39 @@ static int try_upgrade_to_uasp(usb_ssd_state_t *st)
     return -ETIMEDOUT;
 }
 
-static void tune_sda_queue(usb_ssd_state_t *st, int uasp_active)
+static int wait_sda_queue_ready_cancelable(usb_ssd_state_t *st, uint32_t timeout_ms)
 {
-    if (!st) return;
+    /* Linux 4.9 sd_probe_async() -> device_add_disk() exposes /sys/block/sda/size and
+     * /dev/sda BEFORE partition scan finishes and blk_register_queue() creates
+     * /sys/block/sda/queue/{max_sectors_kb,nr_requests,...}. Wait cleanly so every
+     * UASP/BOT queue tuning write actually lands on real hardware instead of -ENOENT! */
+    uint64_t deadline = mono_ms() + (uint64_t)timeout_ms;
+    for (;;) {
+        if (read_sda_max_sectors_kb() > 0u && read_sda_nr_requests() > 0u) {
+            return 1;
+        }
+        if (g_stop || (st && pending_cancel_cmd(st))) {
+            return -EINTR;
+        }
+        fusb_info_t fi;
+        if (read_fusb(&fi) == 0 && fi.vbus_port1 == 0) {
+            return -ENODEV;
+        }
+        if (mono_ms() >= deadline) {
+            return 0;
+        }
+        usleep(g_mock_root ? 10000 : 20000);
+    }
+}
+
+static int tune_sda_queue(usb_ssd_state_t *st, int uasp_active)
+{
+    if (!st) return 0;
+
+    int q_ready = wait_sda_queue_ready_cancelable(st, g_mock_root ? 80u : 1500u);
+    if (q_ready < 0) {
+        return q_ready; /* -EINTR (canceled) or -ENODEV (VBUS dropped before queue sysfs appeared) */
+    }
 
     char iface_id[64];
     char dev_id[64];
@@ -1325,6 +1401,15 @@ static void tune_sda_queue(usb_ssd_state_t *st, int uasp_active)
     (void)write_text_file("/sys/block/sda/queue/rq_affinity", "1\n");
     (void)write_text_file("/sys/block/sda/queue/read_ahead_kb", "256\n");
 
+    /* Switch legacy SCSI block scheduler from CFQ/deadline -> noop when available
+     * (eliminates CFQ rotational idle-slice stalls on 10 Gbps UASP NVMe SSDs). */
+    char sched_buf[128];
+    if (read_text_file("/sys/block/sda/queue/scheduler", sched_buf, sizeof(sched_buf)) >= 0) {
+        if (strstr(sched_buf, "noop") != NULL && strstr(sched_buf, "[noop]") == NULL) {
+            (void)write_text_file("/sys/block/sda/queue/scheduler", "noop\n");
+        }
+    }
+
     uint32_t proto = usb_iface_read_protocol(dev_id, iface_id);
     if (proto == 0u) {
         proto = uasp_active ? 0x62u : 0x50u;
@@ -1345,6 +1430,7 @@ static void tune_sda_queue(usb_ssd_state_t *st, int uasp_active)
         log_msg("BOT queue tuned: %s (proto=%02x, queue_depth=%u, max_sectors_kb=%u, max_hw_sectors_kb=%u, nr_requests=%u)",
                 iface_id, proto, qd, st->max_sectors_kb, hw_kb, nr_req);
     }
+    return 0;
 }
 
 static int bringup_host_for_cc(usb_ssd_state_t *st, uint8_t cc_lane, uint64_t vbus_t0_ms)
@@ -1473,6 +1559,7 @@ static int bringup_host_for_cc(usb_ssd_state_t *st, uint8_t cc_lane, uint64_t vb
              * or tune BOT max_sectors (8192 -> 4096 KiB, fallback 4096 -> 2048 KiB). */
             int uasp_active = 0;
             int uas_canceled = 0;
+            int vbus_lost = 0;
             if (st->speed_mbps >= 5000u &&
                 !st->media_online &&
                 !g_stop &&
@@ -1483,14 +1570,7 @@ static int bringup_host_for_cc(usb_ssd_state_t *st, uint8_t cc_lane, uint64_t vb
                 } else if (uas_rc == -EINTR) {
                     uas_canceled = 1;
                 } else if (uas_rc == -ENODEV) {
-                    log_msg("UASP upgrade aborted: VBUS lost (physical disconnect)");
-                    teardown_xhci_ex(3000u, 0u, /*restore_pm_auto=*/0);
-                    g_auto_retrain_done = 0;
-                    clear_dev_info(st);
-                    st->usb_state = USB_SSD_STATE_WAITING;
-                    st->last_errno = 0;
-                    publish_state(st);
-                    return -ENODEV;
+                    vbus_lost = 1;
                 } else if (uas_rc < 0) {
                     log_msg("ERROR: /dev/sda lost during UASP upgrade & BOT fallback (rc=%d)", uas_rc);
                     teardown_xhci_ex(3000u, 0u, /*restore_pm_auto=*/0);
@@ -1502,8 +1582,24 @@ static int bringup_host_for_cc(usb_ssd_state_t *st, uint8_t cc_lane, uint64_t vb
                 }
             }
 
-            if (!uas_canceled && !g_stop && !pending_cancel_cmd(st)) {
-                tune_sda_queue(st, uasp_active);
+            if (!vbus_lost && !uas_canceled && !g_stop && !pending_cancel_cmd(st)) {
+                int tune_rc = tune_sda_queue(st, uasp_active);
+                if (tune_rc == -ENODEV) {
+                    vbus_lost = 1;
+                } else if (tune_rc == -EINTR) {
+                    uas_canceled = 1;
+                }
+            }
+
+            if (vbus_lost) {
+                log_msg("Bringup aborted: VBUS lost during UASP/queue setup (physical disconnect)");
+                teardown_xhci_ex(3000u, 0u, /*restore_pm_auto=*/0);
+                g_auto_retrain_done = 0;
+                clear_dev_info(st);
+                st->usb_state = USB_SSD_STATE_WAITING;
+                st->last_errno = 0;
+                publish_state(st);
+                return -ENODEV;
             }
 
             if (uas_canceled || g_stop || pending_cancel_cmd(st)) {
@@ -1870,10 +1966,128 @@ static void daemon_poll_once(usb_ssd_state_t *st, uint64_t now)
     }
 }
 
+/* ---------- v6.71 Event-Driven Main Loop (cross-process futex on st->cmd_seq) ---------- */
+
+static uint64_t daemon_poll_interval_ms(const usb_ssd_state_t *st)
+{
+    if (st->enabled && st->usb_state == USB_SSD_STATE_WAITING) {
+        return g_mock_root ? 20ULL : (uint64_t)USB_SSD_WAITING_POLL_MS;
+    }
+    return g_mock_root ? 50ULL : (uint64_t)USB_SSD_HEALTH_POLL_MS;
+}
+
+/* Legacy fixed loop tick (pre-v6.71), still used for --mock-root runs and as the ENOSYS fallback */
+static uint32_t daemon_legacy_loop_sleep_us(const usb_ssd_state_t *st)
+{
+    if (st->enabled && st->usb_state == USB_SSD_STATE_WAITING) {
+        return g_mock_root ? 10000u : 20000u;
+    }
+    return g_mock_root ? 20000u : 50000u;
+}
+
+/* Wake the daemon blocked in daemon_wait_for_cmd() (call AFTER the release-store of cmd_seq) */
+static void daemon_futex_wake(usb_ssd_state_t *st)
+{
+    (void)syscall(SYS_futex, (void *)&st->cmd_seq, USB_SSD_FUTEX_WAKE, USB_SSD_FUTEX_WAKE_ALL,
+                  (void *)0, (void *)0, 0L);
+}
+
+/* Post a mailbox command (CLI client) and wake the daemon; returns the new cmd_seq */
+static uint32_t daemon_post_cmd(usb_ssd_state_t *st, uint32_t op, uint32_t arg)
+{
+    uint32_t next_seq = __atomic_load_n(&st->cmd_seq, __ATOMIC_ACQUIRE) + 1u;
+    if (next_seq == 0u) next_seq = 1u;
+    st->cmd_op = op;
+    st->cmd_arg = arg;
+    __atomic_store_n(&st->cmd_seq, next_seq, __ATOMIC_RELEASE);
+    daemon_futex_wake(st);
+    return next_seq;
+}
+
+/* Block until cmd_seq != seen_seq (FUTEX_WAKE from AP/CLI), timeout_ms elapses, or a signal arrives.
+ * The kernel re-checks *cmd_seq == seen_seq atomically, so a command posted after the caller sampled
+ * seen_seq returns -EAGAIN immediately (no lost wakeup). */
+static void daemon_wait_for_cmd(usb_ssd_state_t *st, uint32_t seen_seq, uint32_t timeout_ms)
+{
+    if (g_mock_root || g_futex_unsupported) {
+        usleep(daemon_legacy_loop_sleep_us(st));
+        return;
+    }
+    if (timeout_ms == 0u) {
+        return;
+    }
+    struct timespec ts;
+    ts.tv_sec = (time_t)(timeout_ms / 1000u);
+    ts.tv_nsec = (long)(timeout_ms % 1000u) * 1000000L;
+    long rc = syscall(SYS_futex, (void *)&st->cmd_seq, USB_SSD_FUTEX_WAIT, (long)seen_seq,
+                      (void *)&ts, (void *)0, 0L);
+    if (rc != 0) {
+        int e = errno;
+        if (e != EAGAIN && e != ETIMEDOUT && e != EINTR) {
+            /* Kernel without futex on this mapping (should never happen on 4.9 shmem): fall back to
+             * the exact pre-v6.71 polling cadence forever. */
+            g_futex_unsupported = 1;
+            log_msg("WARN: FUTEX_WAIT unsupported (errno=%d) -> legacy %u us mailbox polling",
+                    e, daemon_legacy_loop_sleep_us(st));
+            usleep(daemon_legacy_loop_sleep_us(st));
+        }
+    }
+}
+
+/* One iteration of the daemon main loop: mailbox -> hardware poll (if due) -> event wait */
+static void daemon_loop_iter(usb_ssd_state_t *st, usb_ssd_cfg_t *cfg, uint64_t *next_poll_ms)
+{
+    /* 1. Process pending UI / CLI mailbox commands */
+    uint32_t cseq = __atomic_load_n(&st->cmd_seq, __ATOMIC_ACQUIRE);
+    if (cseq != st->cmd_ack_seq) {
+        uint32_t op = st->cmd_op;
+        uint32_t arg = st->cmd_arg;
+        int res = handle_command(st, cfg, op, arg);
+        st->cmd_result = res;
+        __atomic_store_n(&st->cmd_ack_seq, cseq, __ATOMIC_RELEASE);
+        publish_state(st);
+        *next_poll_ms = 0; /* Poll VBUS immediately after ENABLE/RESUME/RECONNECT */
+    }
+
+    /* 2. Periodic hotplug & health poll (40 ms in WAITING for < 250 ms VBUS->drd=1 bringup).
+     *    OFF has nothing to poll (daemon_poll_once() only refreshed heartbeat_sec there). */
+    if (!st->enabled) {
+        st->heartbeat_sec = mono_sec();
+    } else {
+        uint64_t now = mono_ms();
+        if (now >= *next_poll_ms) {
+            *next_poll_ms = now + daemon_poll_interval_ms(st);
+            daemon_poll_once(st, now);
+        }
+    }
+
+    if (g_stop) {
+        return;
+    }
+
+    /* 3. Sleep until the next poll is due or a new command is posted (whichever comes first) */
+    uint32_t seen = __atomic_load_n(&st->cmd_seq, __ATOMIC_ACQUIRE);
+    if (seen != __atomic_load_n(&st->cmd_ack_seq, __ATOMIC_ACQUIRE)) {
+        return; /* command arrived during the poll: handle it right away */
+    }
+    uint32_t wait_ms;
+    if (!st->enabled) {
+        wait_ms = USB_SSD_OFF_SAFETY_WAIT_MS;
+    } else {
+        uint64_t now = mono_ms();
+        if (now >= *next_poll_ms) {
+            if (!g_mock_root) return; /* poll overdue (long bringup): re-poll immediately */
+            wait_ms = 0u;
+        } else {
+            wait_ms = (uint32_t)(*next_poll_ms - now);
+        }
+    }
+    daemon_wait_for_cmd(st, seen, wait_ms);
+}
+
 static int run_daemon(void)
 {
-    signal(SIGINT, on_signal);
-    signal(SIGTERM, on_signal);
+    install_signal_handlers();
 
     usb_ssd_state_t *st = state_map(1);
     if (!st) {
@@ -1910,32 +2124,7 @@ static int run_daemon(void)
 
     uint64_t next_poll_ms = 0;
     while (!g_stop) {
-        /* 1. Process pending UI / CLI mailbox commands */
-        uint32_t cseq = __atomic_load_n(&st->cmd_seq, __ATOMIC_ACQUIRE);
-        if (cseq != st->cmd_ack_seq) {
-            uint32_t op = st->cmd_op;
-            uint32_t arg = st->cmd_arg;
-            int res = handle_command(st, &cfg, op, arg);
-            st->cmd_result = res;
-            __atomic_store_n(&st->cmd_ack_seq, cseq, __ATOMIC_RELEASE);
-            publish_state(st);
-            next_poll_ms = 0; /* Poll VBUS immediately after ENABLE/RESUME/RECONNECT */
-        }
-
-        /* 2. Periodic hotplug & health poll (40ms in WAITING for <250ms VBUS->drd=1 bringup) */
-        uint64_t now = mono_ms();
-        if (now >= next_poll_ms) {
-            uint64_t poll_interval_ms = (st->enabled && st->usb_state == USB_SSD_STATE_WAITING)
-                ? (g_mock_root ? 20ULL : 40ULL)
-                : (g_mock_root ? 50ULL : 200ULL);
-            next_poll_ms = now + poll_interval_ms;
-            daemon_poll_once(st, now);
-        }
-
-        uint32_t loop_sleep_us = (st->enabled && st->usb_state == USB_SSD_STATE_WAITING)
-            ? (g_mock_root ? 10000u : 20000u)
-            : (g_mock_root ? 20000u : 50000u);
-        usleep(loop_sleep_us);
+        daemon_loop_iter(st, &cfg, &next_poll_ms);
     }
 
     log_msg("Daemon exiting cleanly on signal (leaving current USB state untouched unless disabled)");
@@ -1989,10 +2178,7 @@ static int cli_send_cmd(uint32_t op, uint32_t arg, uint32_t timeout_ms)
         fprintf(stderr, "State file not found (is usb_ssd_daemon running?)\n");
         return 1;
     }
-    uint32_t next_seq = __atomic_load_n(&st->cmd_seq, __ATOMIC_ACQUIRE) + 1u;
-    st->cmd_op = op;
-    st->cmd_arg = arg;
-    __atomic_store_n(&st->cmd_seq, next_seq, __ATOMIC_RELEASE);
+    uint32_t next_seq = daemon_post_cmd(st, op, arg);
 
     uint64_t deadline = mono_ms() + timeout_ms;
     while (__atomic_load_n(&st->cmd_ack_seq, __ATOMIC_ACQUIRE) != next_seq) {

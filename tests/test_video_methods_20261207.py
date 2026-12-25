@@ -662,17 +662,17 @@ def test_k60_copy1_zero_sp_delta_fix_and_method19_usb_ssd(tmp_path: Path):
     assert c1_fix["hook_va"] == "0x007d50fa"
     assert c1_fix["save_slot_va"] == "0x015667e0"
 
-    # 2. Verify Method 19 (External USB-C SSD Recording) files, UASP builder, UPIN ABI, manifest & 83-string UXC
+    # 2. Verify Method 19 (External USB-C SSD Recording) files, UASP builder, UPIN ABI, manifest & 84-string UXC
     usb_dir = ROOT / "native" / "usb-ssd-recording"
     layout = json.loads((usb_dir / "reference-layout.json").read_text("utf-8"))
     assert layout["verification"]["on_camera_verified"] is True
     assert layout["stage1c_ap_menu"]["zero_custom_osd_or_popup"] is True
     uxc_meta = layout["stage1c_ap_menu"]["uxc_strings"]
-    assert uxc_meta["count"] == 83
+    assert uxc_meta["count"] == 84
     assert uxc_meta["usb_ssd_count"] == 27
     assert uxc_meta["waveform_level_count"] == 8
     assert uxc_meta["hsb_count"] == 4
-    assert uxc_meta["cdng_count"] == 44
+    assert uxc_meta["cdng_count"] == 45
     assert uxc_meta["unused_sids"] == [
         "0x0204e8cc", "0x0204e8cd", "0x0204e8ce", "0x0204e8cf",
         "0x0204e8f1", "0x0204e8f2",
@@ -689,14 +689,18 @@ def test_k60_copy1_zero_sp_delta_fix_and_method19_usb_ssd(tmp_path: Path):
     cmn_meta = layout["stage1b_media_proxy"]["libInfraMediaCommon"]
     assert cmn_meta["zero_memcpy_plt"] is True
     assert cmn_meta["max_io_bytes"] == "0x01000000"
+    assert "0x000239c0" in cmn_meta["hooks"]
+    assert cmn_meta["hooks"]["0x000239c0"]["entry"] == "usb_cmn_updatepginfo_write_hook"
     upin = cmn_meta["upin_abi"]
     assert upin["base_va"] == "0x00080200"
     assert upin["magic_value"] == "0x4e495055"
     assert upin["qd_cap"] == 28
     assert upin["subwave_min"] == 4
     assert upin["sliding_window_qd"] == "24..28"
+    assert upin["min_bytes"] == 4096
     cmn_src = (usb_dir / "media_common_hook.c").read_text("utf-8")
     assert "USB_PIN_SUBWAVE_MIN" in cmn_src and "USB_PIN_QD_CAP" in cmn_src
+    assert "USB_PIN_AIO_MIN_BYTES" in cmn_src and "usb_cmn_updatepginfo_write_hook" in cmn_src
 
     required_files = [
         layout["protocol"]["header"],
@@ -719,10 +723,10 @@ def test_k60_copy1_zero_sp_delta_fix_and_method19_usb_ssd(tmp_path: Path):
     for builder in ("build_uas_kmod.py", "build_usb_ssd_daemon.py", "build_usb_ssd_media.py", "build_usb_ssd_ap_uxc.py"):
         py_compile.compile(str(usb_dir / builder), doraise=True)
 
-    # Round-trip test of shared 83-string UXC extension (Methods 19 + 20 + 22 + 23; sparse holes strictly absent)
+    # Round-trip test of shared 84-string UXC extension (Methods 19 + 20 + 22 + 23; sparse holes strictly absent)
     og_uxc_mod = _load_module("build_og_uxc_m19", OG_DIR / "build_og_uxc.py")
     usb_ap_mod = _load_module("build_usb_ssd_ap_uxc", usb_dir / "build_usb_ssd_ap_uxc.py")
-    assert len(usb_ap_mod.USB_UXC_STRINGS) == 83
+    assert len(usb_ap_mod.USB_UXC_STRINGS) == 84
     base_common = _make_synthetic_common_uxc(count=10, first_rid=0x0204E886)
     _, after_og = og_uxc_mod.extend_shared_uxc(base_common, "string_simplifiedchinese.uxc")
     after_usb_sc = usb_ap_mod.extend_usb_uxc_bank(after_og, "string_simplifiedchinese.uxc")
@@ -740,7 +744,8 @@ def test_k60_copy1_zero_sp_delta_fix_and_method19_usb_ssd(tmp_path: Path):
     assert parsed_sc[0x0204E8EF] == "无压缩 (DNG)"
     assert parsed_sc[0x0204E8F3] == "RDC6压缩 (SRAW)"
     assert parsed_sc[0x0204E8F9] == "7K 3:2 OG"
-    assert 0x0204E8FD in parsed_sc
+    assert 0x0204E8FD in parsed_sc and 0x0204E8FE in parsed_sc
+    assert "60p" in parsed_sc[0x0204E8FE]
     for absent_sid in (0x0204E8CC, 0x0204E8CD, 0x0204E8CE, 0x0204E8CF, 0x0204E8F1, 0x0204E8F2):
         assert absent_sid not in parsed_sc
 
@@ -756,7 +761,8 @@ def test_k60_copy1_zero_sp_delta_fix_and_method19_usb_ssd(tmp_path: Path):
     assert parsed_en[0x0204E8EF] == "Uncompressed (DNG)"
     assert parsed_en[0x0204E8F3] == "RDC6 (SRAW)"
     assert parsed_en[0x0204E8F7] == "7K FF 16:9"
-    assert 0x0204E8FD in parsed_en
+    assert 0x0204E8FD in parsed_en and 0x0204E8FE in parsed_en
+    assert "60p" in parsed_en[0x0204E8FE]
     for absent_sid in (0x0204E8CC, 0x0204E8CD, 0x0204E8CE, 0x0204E8CF, 0x0204E8F1, 0x0204E8F2):
         assert absent_sid not in parsed_en
 
@@ -769,6 +775,7 @@ def test_k60_copy1_zero_sp_delta_fix_and_method19_usb_ssd(tmp_path: Path):
         parsed_loc = usb_ap_mod.parse_uxc(after_all_loc)
         assert parsed_loc[0x0204E8C8] == exp_hsb
         assert parsed_loc[0x0204E8D0] == exp_raw
+        assert 0x0204E8FE in parsed_loc
         for absent_sid in (0x0204E8CC, 0x0204E8CD, 0x0204E8CE, 0x0204E8CF, 0x0204E8F1, 0x0204E8F2):
             assert absent_sid not in parsed_loc
 
@@ -921,7 +928,7 @@ def test_methods_21_22_23_playback_lut_hsb_and_raw_video():
     assert out_layout["transcoder_software_tag"] == "ILCE-7M4 SRAW-to-CDNG"
     assert set(out_layout["compression_modes"].keys()) == {"0", "2"}
     assert "1" not in out_layout["compression_modes"]
-    assert cdng["ap"]["uxc_strings"]["count"] == 44
+    assert cdng["ap"]["uxc_strings"]["count"] == 45
     assert cdng["ap"]["uxc_strings"]["sparse_unused_sids"] == ["0x0204e8f1", "0x0204e8f2"]
     for rel in (
         cdng["protocol"]["header"],
@@ -958,6 +965,77 @@ def test_methods_21_22_23_playback_lut_hsb_and_raw_video():
         "methods/23-internal-raw-video-cinemadng-sraw/README.en.md",
     ):
         assert "xcsilent/a7iv-video-extensions" in (ROOT / doc_rel).read_text("utf-8"), doc_rel
+
+
+def test_standby_power_opt_method24_and_v665_v674_sync():
+    # 1. Method 24 bilingual guides & root README links
+    for rel in (
+        "methods/24-standby-power-optimization/README.md",
+        "methods/24-standby-power-optimization/README.en.md",
+    ):
+        assert (ROOT / rel).exists(), f"Missing Method 24 doc: {rel}"
+    assert "methods/24-standby-power-optimization/README.md" in (ROOT / "README.md").read_text("utf-8")
+    assert "methods/24-standby-power-optimization/README.en.md" in (ROOT / "README.en.md").read_text("utf-8")
+
+    # 2. ap_power_opt.c & OpenGate manifest standby_power_opt invariants
+    og_manifest = json.loads((OG_DIR / "reference-layout.json").read_text("utf-8"))
+    popt_meta = og_manifest["ap"]["standby_power_opt"]
+    popt_path = ROOT / popt_meta["source"]
+    assert popt_path.exists()
+    popt_src = popt_path.read_text("utf-8")
+    assert set(popt_meta["binary_patches"].keys()) == {"0x09061ed4", "0x09049238"}
+    assert set(popt_meta["hooks"].keys()) == {
+        "0x08fb0410", "0x08fb096c", "0x09032abc", "0x09032acc", "0x09007a68", "0x01f06418"
+    }
+    assert len(popt_meta["remote_app_active_scalars"]["positive_getters"]) == 6
+    assert og_manifest["ap"]["cdng_res_menu_expansion"]["caution_uxc_ids"]["dng_35k_og_60p_unsupported"] == "0x0204e8fe"
+    for sym in (
+        "port_csnd_admit_wake",
+        "port_csnd_worker_sleep",
+        "port_m4_io_step",
+        "port_m4_sleep",
+        "port_n6_worker_sleep",
+        "port_rp_interval_hook",
+        "ap_rp_compute_interval_us",
+        "ap_remote_app_active",
+        "AP_RP_IDLE_INTERVAL_US",
+    ):
+        assert sym in popt_src, sym
+    # Inverted-polarity ptp_ip_connect_state (0x0292f5cc) must never be declared/called
+    assert "rp_ptp_ip_connect_state_sym" not in popt_src
+
+    # 3. Method 22 App-connected HSB auto-suppression
+    hsb_manifest = json.loads((ROOT / "native/high-speed-burst/reference-layout.json").read_text("utf-8"))
+    assert hsb_manifest["ap"]["app_connected_auto_suppression"]["state_var"] == "hsb_remote_suppressed"
+    hsb_ap_src = (ROOT / "native/high-speed-burst/hsb_ap.c").read_text("utf-8")
+    assert "hsb_remote_suppressed" in hsb_ap_src and "ap_remote_app_active" in hsb_ap_src
+
+    # 4. Method 20 CP WFM2 ver 2 enable gate
+    wfm_manifest = json.loads((ROOT / "native/exposure-waveform-v2/reference-layout.json").read_text("utf-8"))
+    assert wfm_manifest["protocol"]["orient_ipc_ver2_enable_gate"]["version"] == 2
+    wfm_proto = (ROOT / "native/exposure-waveform-v2/wfm2_protocol.h").read_text("utf-8")
+    assert "WFM2_IPC_ENABLE_VER" in wfm_proto and "WFM2_CP_GATE_OFF" in wfm_proto
+    wfm_cp = (ROOT / "native/exposure-waveform-v2/wfm2_cp.c").read_text("utf-8")
+    assert "WFM2_CP_GATE_OFF" in wfm_cp
+
+    # 5. Method 19 & 23 v6.65-v6.71 hardening & performance primitives
+    daemon_src = (ROOT / "native/usb-ssd-recording/usb_ssd_daemon.c").read_text("utf-8")
+    assert "wait_sda_queue_ready_cancelable" in daemon_src and "noop" in daemon_src and "FUTEX_WAIT" in daemon_src
+    detect_src = (ROOT / "native/usb-ssd-recording/media_detect_hook.c").read_text("utf-8")
+    assert "1000" in detect_src and "100" in detect_src
+    cdng_io = (ROOT / "native/cinemadng-raw-video/cdng_prfile_io.h").read_text("utf-8")
+    assert "CDNG_FSYS_O_FAST_CREAT" in cdng_io
+    cdng_src = (ROOT / "native/cinemadng-raw-video/cdng_ap_bridge.c").read_text("utf-8")
+    assert "cdng_clamp_fps_for_res_comp_tv" in cdng_src and "0x80920865" in cdng_src.lower()
+    usb_ap_builder = (ROOT / "native/usb-ssd-recording/build_usb_ssd_ap_uxc.py").read_text("utf-8")
+    assert '"main_cp_power_suspend"' in usb_ap_builder
+    media_builder = (ROOT / "native/usb-ssd-recording/build_usb_ssd_media.py").read_text("utf-8")
+    assert "usb_cmn_updatepginfo_write_hook" in media_builder and "0x239C0" in media_builder
+
+    # 6. Bonus pre-existing link parity: event_bridge.S PP-ON helpers in lut_gamma_endpoints.c
+    lut_ep_src = (ROOT / "native/custom-lut/gamma-endpoints/lut_gamma_endpoints.c").read_text("utf-8")
+    assert "og_lut_write_pp_status(" in lut_ep_src and "og_lut_ui_bind_pp_label(" in lut_ep_src
+
 
 
 

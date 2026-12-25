@@ -24,6 +24,17 @@ long     ap_util_unlink(const char *path);
 int      ap_util_read_exact_file(const char *path, void *buf, size_t len);
 int      ap_util_write_atomic_file(const char *tmp_path, const char *dst_path, const char *sync_dir,
                                    const void *buf, size_t len, long mode, int do_fsync);
+void     ap_tick_set_dt_ms(uint32_t dt_ms);
+uint32_t ap_tick_dt_ms(void);
+void     ap_tmpfs_poll_begin(int any_enabled, int suspended);
+int      ap_tmpfs_gate_is_armed(void);
+int      ap_tmpfs_req_should_probe(void);
+void     ap_tmpfs_req_mark_handled(void);
+int      ap_tmpfs_has_followup(void);
+int      ap_sd_poll_should_scan(uint32_t *acc_ms, uint32_t *inited,
+                                char *last_d0, char *last_d1, int ui_open);
+void     ap_csnd_wake_worker(void);
+uint32_t ap_remote_app_active(void);
 
 #else
 
@@ -143,6 +154,16 @@ static inline int ap_util_write_atomic_file(const char *tmp_path, const char *ds
     }
     return 1;
 }
+
+static inline int ap_tmpfs_gate_is_armed(void) { return 0; }
+static inline int ap_tmpfs_req_should_probe(void) { return 1; }
+static inline void ap_tmpfs_req_mark_handled(void) {}
+static inline int ap_sd_poll_should_scan(uint32_t *acc_ms, uint32_t *inited,
+                                         char *last_d0, char *last_d1, int ui_open) {
+    (void)acc_ms; (void)inited; (void)last_d0; (void)last_d1; (void)ui_open;
+    return 0;
+}
+static inline uint32_t ap_remote_app_active(void) { return 0u; }
 
 #endif /* AP_MAINLINE_SHARED_UTIL */
 
