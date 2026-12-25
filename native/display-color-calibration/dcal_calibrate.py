@@ -149,17 +149,21 @@ def parse_argyll_cal(path: Path) -> list[list[int]]:
                 bs.append(float(parts[3]))
     if len(xs) < 2:
         raise ValueError(f"No valid calibration rows in {path}")
-    # VPH 49-pt grid: i=0..40 maps 0.0..1.0 (0..1024), i=41..48 is super-white 1.0..1.25 (up to 1280)
+    # Sony VPH P1 49-pt hardware knot grid (verified in CP 0x00AB2172):
+    #   i =  0..16 -> X[i] = i * 16              (0.00..0.25, step 16/1024)
+    #   i = 16..40 -> X[i] = 256 + (i - 16) * 32 (0.25..1.00, step 32/1024; i=40 -> 1024)
+    #   i = 41..48 -> X[i] = 1024 + (i - 40) * 32 (super-white 1.00..1.25 up to 1280)
     out = [[], [], []]
     for i in range(49):
         if i <= 40:
-            u = i / 40.0
+            x_hw = (i * 16) if i <= 16 else (256 + (i - 16) * 32)
+            u = x_hw / 1024.0
             for c, arr in enumerate((rs, gs, bs)):
                 val = _interp_1d(xs, arr, u) * 1024.0
                 out[c].append(max(0, min(2047, int(round(val)))))
         else:
             # Smoothly extend super-white preserving channel slope at white (i=40)
-            ext = (i - 40) / 8.0 * 256.0
+            ext = (i - 40) * 32.0
             for c, arr in enumerate((rs, gs, bs)):
                 w100 = arr[-1] * 1024.0
                 out[c].append(max(0, min(2047, int(round(w100 + ext * arr[-1])))))
@@ -221,13 +225,15 @@ def fit_srgb_d65_mtx2(rx: float, ry: float, gx: float, gy: float, bx: float, by:
 
 
 def make_gamma_scale_curve(gamma_exp: float) -> list[list[int]]:
-    """Generate a Q10 (1024=1.0) multiplicative curve applying (u ** (gamma_exp - 1.0))."""
+    """Generate a Q10 (1024=1.0) multiplicative curve applying (u ** (gamma_exp - 1.0))
+    sampled on Sony's verified VPH P1 16/32 hardware knot grid."""
     row: list[int] = []
     for i in range(49):
         if i == 0:
             row.append(1024)
         elif i <= 40:
-            u = i / 40.0
+            x_hw = (i * 16) if i <= 16 else (256 + (i - 16) * 32)
+            u = x_hw / 1024.0
             sc = (u ** (gamma_exp - 1.0)) * 1024.0
             row.append(max(64, min(2047, int(round(sc)))))
         else:

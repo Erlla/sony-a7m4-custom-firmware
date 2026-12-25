@@ -95,7 +95,8 @@ python native/display-color-calibration/dcal_calibrate.py inspect output/dcal.bi
 
 ---
 
-## SD 配置文件开关与纯整数反分解微调
+## SD 配置文件开关、纯整数反分解微调与伽马显示辅助复合
 
 - **顶栏 `■ 配置文件` 开关**：工作台顶栏提供 5 项快捷区（`< 校色 | ■ 开/关 | 预设 ▼ | ■ 配置文件 | 按住对比原色`），绿灯表示与 SD 校色档案严格一致，红灯表示已关闭/已手动微调/未检测到档案，点击可一键开关或即时重扫 `PRIVATE/DCAL/dcal.bin`（配合动态 PrFILE2 盘符解析，已实机验收）。
 - **纯整数逆向分解与宽范围微调**：`ap_dcal_ui.c` 支持将导入的外部校色仪档案（RGB 增益 + 3×3 `MTX2` + 49 点 Gamma）以零浮点纯整数算法反向分解至底部 8 项滑块并叠加无损增量微调，8 项参数调节范围覆盖 **`−50..+50`**（已实机验收）。
+- **伽马显示辅助（Gamma Display Assist）1D LUT 复合**：索尼在 PP8（S-Log3）等模式下开启「伽马显示辅助」时，CP 会通过 `VPH_RT[L=0]+0x28`（`1..20`）切换 VPH P1 的 49 点 Gamma SRAM。`dcal_cp.c` 在检测到 `VPH_RT[0]+0x28 != 0` 时，不再直接覆盖索尼的 `stock_gam`，而是按索尼 VPH 硬件分段节点轴（`0x00AB2172`：`i=0..16` 步长 `16` 覆盖 `0..256`，`i=16..48` 步长 `32` 覆盖 `256..1280`）通过 `dcal_eval_vph_lut()` 将 `DCAL_F_GAMMA_DIRECT` / `DCAL_F_GAMMA_SCALE` 校色曲线复合在索尼伽马辅助曲线之后，同时保留伽马显示辅助影调还原与 LCD 色彩校准；`dcal_calibrate.py` 的 `.cal` / Gamma 采样亦同步对齐至该 `16/32` 硬件节点轴（CP Unicorn 离线仿真验证通过，待实机复核）。

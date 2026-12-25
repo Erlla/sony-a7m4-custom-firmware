@@ -561,6 +561,11 @@ def test_display_color_calibration_method18_and_619_fixes(tmp_path: Path):
     assert wp_q8 == [256, 256, 256]
     lcd["mtx2"] = mtx_q9
     lcd["gamma"] = cal_mod.make_gamma_scale_curve(1.05)
+    # Verify Sony VPH P1 16/32 hardware knot grid in make_gamma_scale_curve & dcal_cp.c GDA composition
+    assert lcd["gamma"][0][16] == round((256 / 1024.0) ** 0.05 * 1024.0)
+    assert lcd["gamma"][0][40] == 1024 and lcd["gamma"][0][48] == 1024
+    dcal_cp_src = (dcal_dir / "dcal_cp.c").read_text(encoding="utf-8")
+    assert "lcd_vph_mode(" in dcal_cp_src and "dcal_eval_vph_lut(" in dcal_cp_src
     raw_dcal = cal_mod.pack_dcal_file(lcd, cal_mod.default_profile("evf_off"), master_enable=1)
     assert len(raw_dcal) == 712
     dec = cal_mod.unpack_dcal_file(raw_dcal)

@@ -112,6 +112,13 @@ static inline u32 active_p1_disp(void) {
     return (*(const volatile u32 *)VPH_P1_WIDTH_REG == 0x00000500u) ? 2u : 0u;
 }
 
+static inline u32 lcd_vph_mode(void) {
+    /* Verified in CP 0x004BFEAE & 0x00AC2C76 (VPH_RT[L=0] + 0x28 = 0x01C921C8):
+     *   0     = normal shooting / playback (Gamma Display Assist OFF)
+     *   1..20 = Monitor LUT / Gamma Display Assist active (S-Log2, S-Log3, HLG, etc.) */
+    return *(const volatile u32 *)(VPH_RT_BASE + 0x28u);
+}
+
 static inline s32 sign_extend_s11(u16 raw) {
     s32 v = (s32)(raw & 0x7FFu);
     if (v & 0x400) v -= 0x800;
@@ -132,6 +139,36 @@ static inline u32 clamp_u8_gain(u32 v) {
 
 static inline u16 clamp_u11(u32 v) {
     return (v > 2047u) ? 2047u : (u16)v;
+}
+
+/* Evaluate a 49-pt VPH P1 1D LUT on Sony's exact hardware knot grid (0x00AB2172):
+ *   i =  0..16 -> X[i] = i * 16                 (0..256, step 16)
+ *   i = 16..48 -> X[i] = 256 + (i - 16) * 32    (256..1280, step 32; i=40 -> 1024 = 1.0)
+ * Pure shift-only integer arithmetic (zero libgcc division).
+ * For DIRECT LUTs, super-white y > 1280 extrapolates with the [40..48] slope;
+ * for Q10 SCALE LUTs, y >= 1280 clamps to lut[48]. */
+static u16 dcal_eval_vph_lut(const u16 *lut, u32 y, u32 is_direct) {
+    if (y < 256u) {
+        u32 idx  = y >> 4;
+        u32 frac = y & 15u;
+        u32 v0 = (u32)(lut[idx] & 0x7FFu);
+        u32 v1 = (u32)(lut[idx + 1u] & 0x7FFu);
+        return clamp_u11((v0 * (16u - frac) + v1 * frac + 8u) >> 4);
+    }
+    if (y < 1280u) {
+        u32 d    = y - 256u;
+        u32 idx  = 16u + (d >> 5);
+        u32 frac = d & 31u;
+        u32 v0 = (u32)(lut[idx] & 0x7FFu);
+        u32 v1 = (u32)(lut[idx + 1u] & 0x7FFu);
+        return clamp_u11((v0 * (32u - frac) + v1 * frac + 16u) >> 5);
+    }
+    u32 top = (u32)(lut[48] & 0x7FFu);
+    if (!is_direct || y == 1280u)
+        return (u16)top;
+    u32 w100 = (u32)(lut[40] & 0x7FFu);
+    u32 slope = (top > w100) ? (top - w100) : 0u; /* delta over [1024..1280] = 256 units */
+    return clamp_u11(top + (((y - 1280u) * slope + 128u) >> 8));
 }
 
 static void dcal_init_slot_identity(dcal_cp_slot_t *s) {
@@ -200,17 +237,29 @@ static void dcal_emit_gamma(dcal_cp_slot_t *s, const u16 *stock_gam, u32 phys_ch
     if ((f & DCAL_F_ENABLE) && !(f & DCAL_F_BYPASS) &&
         (f & (DCAL_F_GAMMA_DIRECT | DCAL_F_GAMMA_SCALE))) {
         u16 out[3 * 49];
+        u32 gda_active = (lcd_vph_mode() != 0u) ? 1u : 0u;
         if (f & DCAL_F_GAMMA_DIRECT) {
             for (u32 c = 0u; c < 3u; c++) {
-                for (u32 i = 0u; i < 49u; i++)
-                    out[c * 49u + i] = clamp_u11(s->gamma[c][i]);
+                for (u32 i = 0u; i < 49u; i++) {
+                    if (gda_active) {
+                        /* Compose panel 1D LUT AFTER Sony's Monitor LUT / Gamma Display Assist
+                         * on Sony's 16/32 VPH hardware knot grid instead of overwriting stock_gam! */
+                        u32 g_sony = (u32)(stock_gam[c * 49u + i] & 0x7FFu);
+                        out[c * 49u + i] = dcal_eval_vph_lut(s->gamma[c], g_sony, 1u);
+                    } else {
+                        out[c * 49u + i] = clamp_u11(s->gamma[c][i]);
+                    }
+                }
             }
         } else {
-            /* Scale Sony's active brightness-dependent curve (preserves Sunny Weather / -2..+2) */
+            /* Scale Sony's active curve (preserves Sunny Weather / -2..+2 and GDA).
+             * When GDA is active, evaluate Q10 scale at post-GDA luminance g_sony. */
             for (u32 c = 0u; c < 3u; c++) {
                 for (u32 i = 0u; i < 49u; i++) {
                     u32 g_sony = (u32)(stock_gam[c * 49u + i] & 0x7FFu);
-                    u32 sc = (u32)s->gamma[c][i]; /* Q10: 1024 = 1.0x */
+                    u32 sc = gda_active
+                        ? (u32)dcal_eval_vph_lut(s->gamma[c], g_sony, 0u)
+                        : (u32)(s->gamma[c][i] & 0x7FFu); /* Q10: 1024 = 1.0x */
                     out[c * 49u + i] = clamp_u11((g_sony * sc + 512u) >> 10);
                 }
             }

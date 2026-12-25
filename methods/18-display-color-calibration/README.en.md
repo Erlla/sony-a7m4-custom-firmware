@@ -95,7 +95,8 @@ python native/display-color-calibration/dcal_calibrate.py inspect output/dcal.bi
 
 ---
 
-## SD Profile Toggle & Pure-Integer Inverse-Decompose Tuning
+## SD Profile Toggle, Pure-Integer Inverse-Decompose Tuning & Gamma Display Assist Composition
 
 - **Top-bar `■ Profile` control**: The workbench top bar provides 5 slots (`< Cal | ■ On/Off | Preset ▼ | ■ Profile | Hold to Compare`)—green indicates an exact match to the loaded SD calibration profile, while red indicates toggled off / manually adjusted / absent—supporting one-tap toggling or immediate re-probing of `PRIVATE/DCAL/dcal.bin` via dynamic PrFILE2 drive resolution (on-camera verified).
 - **Pure-integer inverse decomposition & `−50..+50` range**: `ap_dcal_ui.c` decomposes arbitrary imported colorimeter profiles (RGB gain + 3×3 `MTX2` + 49-pt Gamma) back onto the 8 sliders using zero-FP integer math for loss-free delta fine-tuning across **`−50..+50`** (on-camera verified).
+- **Gamma Display Assist 1D LUT composition**: When Sony's Gamma Display Assist is enabled (e.g., PP8 S-Log3), CP switches `VPH_RT[L=0]+0x28` (`1..20`) and writes Sony's S-Log/HLG-to-Rec.709 tone curve into VPH P1 Gamma SRAM. When `lcd_vph_mode() != 0`, `dcal_cp.c` composes the panel calibration 1D LUT *after* Sony's active `stock_gam` via `dcal_eval_vph_lut()` on Sony's verified `16/32` piecewise hardware knot grid (`0x00AB2172`: `i=0..16` step `16` over `0..256`, `i=16..48` step `32` over `256..1280`) instead of overwriting `stock_gam`, preserving both Gamma Display Assist and LCD calibration simultaneously; `dcal_calibrate.py` is also aligned to this `16/32` hardware grid (offline CP Unicorn verified; pending on-camera verification).
