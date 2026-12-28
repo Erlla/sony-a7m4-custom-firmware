@@ -41,7 +41,7 @@ typedef uint8_t u8;
 #define W(a) (*(volatile u32 *)(a))
 #define EXP_TS_ADDR 0x0143ac88u
 #define EXP_ABSORB_TICKS 2u
-#define CAP 32u
+#define CAP 16u
 #define RW_IMMED_SPIN_MAX 8192u
 #define SHUTTER_EXT __attribute__((section(".shutter_ext"), noinline))
 #define NOINLINE __attribute__((noinline))
@@ -67,7 +67,8 @@ struct state {
     u32 rewind_stop_issued;
     u32 rewind_ticks;
     u32 busy_ticks;
-    /* Main 6.57: CP hardware exposure-start sync (W(0x0143ac88), 16 bytes -> 1336 B <= 1404 B). */
+    /* CP hardware exposure-start sync (W(0x0143ac88), 16 B -> 696 B total,
+     * 0x01564a84..0x01564d3c, 612 B clean margin below buffer_audit progress[2] @ 0x01564fa0). */
     u32 exp_armed;
     u32 exp_active;
     u32 exp_last_val;
@@ -440,6 +441,7 @@ u32 sound_handoff_admit(void *object, const u8 *request, u32 mode, u32 entry) {
     }
     if (!queue.count) {
         volatile u32 *c = CTL;
+        queue.busy_ticks = 0;
         queue.generation = c[8];
         queue.revision = c[9];
     }

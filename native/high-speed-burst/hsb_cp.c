@@ -466,6 +466,10 @@ static u32 hsb_ctx_eligible_resolve(const u8 *ctx, u32 *out_is_apsc, u32 *out_mo
     return 1u;
 }
 
+static inline u32 hsb_is_multiframe_cap_mode(u32 cm) {
+    return (cm == 8u || cm == 9u || cm == 0x14u || cm == 0x1Bu) ? 1u : 0u;
+}
+
 /* ============================================================================
  * Hook 10a (v6.52 inAsync): SelectStillSensorMode @ 0x0041DF5A / 0x0041DF9A
  * Promotes Lossless RAW (raw_sub == 2) to native 12-bit 0xA100/0xA130 when HSB is active
@@ -475,6 +479,20 @@ u32 hsb_select12_override(const void *ctx_ptr, u32 hw_cap_bit) {
     const u8 *ctx = (const u8 *)ctx_ptr;
     if (!ctx || hw_cap_bit != 1u || !cp_boot_ready())
         return 0u;
+
+    /* Fast Electronic Shutter (> 1/12800 = 0x1DAA .. <= 1/25600 = 0x1EAA): auto-promote to 12-bit
+     * (0xA100/0xA130) for all Non-TD Electronic Shutter formats EXCEPT Uncompressed RAW across M/S/A/P/
+     * Auto-ISO/Single/Continuous/Bracket (even when HSB is OFF). Guard <= 0x1EAA rejects 0xFFFF sentinel,
+     * and hsb_is_multiframe_cap_mode matches hsb_sync_promote_12bit symmetrically!
+     * Note SelectStillSensorMode already exited early before 0x0041df5a/9a if [ctx+0x555c] != 0. */
+    if (ctx_rd32(ctx, CTX_OFF_SHUTTER_MODE) == 1u) {
+        u32 raw_fmt   = ctx_rd8(ctx, CTX_OFF_FILE_FMT);
+        u32 is_uncomp = ((raw_fmt & 2u) != 0u && hsb_resolve_raw_sub(ctx, 0u) == 1u);
+        u16 shot_tv   = *(const volatile u16 *)(ctx + 0x149Au);
+        if (!is_uncomp && shot_tv > 0x1DAAu && shot_tv <= 0x1EAAu &&
+            !hsb_is_multiframe_cap_mode(ctx_rd32(ctx, CTX_OFF_CAP_MODE)))
+            return 1u;
+    }
 
     hsb_cp_state_t *st = hsb_state();
     if (st->magic != HSB_CP_MAGIC)
@@ -504,6 +522,19 @@ u32 hsb_select12_override(const void *ctx_ptr, u32 hw_cap_bit) {
     return 1u;
 }
 
+/* Multi-Frame / Pixel Shift detector for SyncTask inSync parity with SelectStillSensorMode (0x0041decc):
+ *   - LiroSeq cap_mode [cfg+0xFC] in {8, 9, 0x14, 0x1B} (MFNR/HDR/PixelShift, symmetric w/ inAsync)
+ *   - Live [0x011C1F78] != 0 (sole source copied to [ctx+0x555c] @ 0x003f0e1e, matching 0x0041decc)
+ * NOTE: NEVER gate on LiroSeq +0x174 (SET_AUTO_REVIEW_TIME), +0x144 (SET_TRINITY_MODE),
+ * or +0x148 (SET_INTERVAL_REC), which would desync inSync from inAsync on normal shots! */
+static u32 hsb_sync_is_multiframe(const u8 *cfg) {
+    if (hsb_is_multiframe_cap_mode(ctx_rd32(cfg, SYNC_OFF_CAP_MODE)))
+        return 1u;
+    if (*(const volatile u32 *)(uintptr_t)0x011C1F78u != 0u)
+        return 1u;
+    return 0u;
+}
+
 /* ============================================================================
  * Hook 10b (v6.52 inSync): SyncTask 0x0046ED4C @ 0x00445F18 & 0x00449776
  * Mirrors Hook 10a with exact parity on sync_cfg (orig_r0) so 0x0041DFEC inSync == inAsync!
@@ -514,6 +545,21 @@ u32 hsb_sync_promote_12bit(u32 stock_mode, const void *sync_cfg_ptr, u32 is_apsc
     const u8 *cfg = (const u8 *)sync_cfg_ptr;
     if (!cfg || shutter_mode != 1u || !cp_boot_ready())
         return stock_mode;
+
+    /* Fast Electronic Shutter (> 1/12800 = 0x1DAA .. <= 1/25600 = 0x1EAA):
+     * SyncTask inSync parity with inAsync (guards 0xFFFF sentinel & Multi-Frame / Pixel Shift!) */
+    {
+        u32 raw_fmt   = ctx_rd32(cfg, SYNC_OFF_FILE_FMT);
+        u32 is_uncomp = ((raw_fmt & 2u) != 0u && hsb_resolve_raw_sub(cfg, 1u) == 1u);
+        u16 live_tv   = *(const volatile u16 *)(uintptr_t)0x010FC0E4u;
+        if (!is_uncomp && live_tv > 0x1DAAu && live_tv <= 0x1EAAu && !hsb_sync_is_multiframe(cfg)) {
+            u32 cap = *(const volatile u32 *)(uintptr_t)CP_12B_CAP_ADDR;
+            if (stock_mode == SENSOR_MODE_FF_14B && is_apsc == 0u && (cap & 1u) != 0u)
+                return SENSOR_MODE_FF_12B;
+            if (stock_mode == SENSOR_MODE_APSC_14B && is_apsc == 1u && (cap & 2u) != 0u)
+                return SENSOR_MODE_APSC_12B;
+        }
+    }
 
     hsb_cp_state_t *st = hsb_state();
     if (st->magic != HSB_CP_MAGIC)

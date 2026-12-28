@@ -5,18 +5,18 @@
  *   - .boot_entry   @ 0x001086D4 (16 B, MMU disabled, single core):
  *       jumps to .boot_helper @ 0x01045670.
  *   - .boot_helper  @ 0x01045670 (ARM):
- *       1) Copies 32 KB (.stream RX payload) from ROM storage (VA 0x01048000 = file 0xF40000)
- *          to carved-out top of SOLID DRAM (PA/VA 0x02AF8000..0x02B00000; 0xD6EEB4 shrunk
- *          from 0x029D8000 -> 0x029D0000).
- *       2) Cleans D-cache lines on 0x02AF8000..0x02B00000 before MMU enable.
+ *       1) Copies 64 KB (.stream RX payload) from ROM storage (VA 0x01048000 = file 0xF40000)
+ *          to carved-out top of SOLID DRAM (PA/VA 0x02AF0000..0x02B00000; 0xD6EEB4 shrunk
+ *          from 0x029D8000 -> 0x029C8000).
+ *       2) Cleans D-cache lines on 0x02AF0000..0x02B00000 before MMU enable.
  *       3) Maps 0x01045000 (+0x1000, RWX attr=14) via 0x108768 so .boot_helper,
  *          cp_ext_post_mmu_init, and Thumb-2 bridges in 0x01045780..0x01046000 stay executable.
  *       4) Replays displaced instructions at 0x1086D4..0x1086E0 and returns to 0x1086E4.
  *   - cp_ext_post_mmu_init @ .boot_helper (ARM, hooked at 0x00574D30 BL 0x005788D0,
  *     single-core, IRQs disabled, right after SOLID MMU context 0x0147A2A8 is initialized):
  *       1) Calls stock 0x005788D0.
- *       2) Calls SOLID mmu_map 0x005821C8(0x0147A2A8, 0x02AF8000, 0x8000, 0x02AF8000, 0x0F, 1, -1)
- *          to map 0x02AF8000..0x02B00000 permanently RX (AP=7, XN=0, exact R356 contract)
+ *       2) Calls SOLID mmu_map 0x005821C8(0x0147A2A8, 0x02AF0000, 0x10000, 0x02AF0000, 0x0F, 1, -1)
+ *          to map 0x02AF0000..0x02B00000 permanently RX (AP=7, XN=0, exact R356 contract)
  *          before ANY RTOS task or interrupt starts.
  */
 .syntax unified
@@ -37,13 +37,13 @@ cp_ext_boot_helper:
     push {r0-r12,lr}
     mrs r0,apsr
     push {r0,r1}
-    /* Copy 32 KB (0x8000) from ROM file 0xF40000 (r10+0xF20000) to PA 0x02AF8000 (r10+0x029D0000). */
+    /* Copy 64 KB (0x10000) from ROM file 0xF40000 (r10+0xF20000) to PA 0x02AF0000 (r10+0x029C8000). */
     ldr r0,=0x00f20000
     add r0,r0,r10
-    ldr r1,=0x029d0000          /* 0x02AF8000 - 0x00128000 (sl) */
+    ldr r1,=0x029c8000          /* 0x02AF0000 - 0x00128000 (sl) */
     add r1,r1,r10
     mov r5,r1
-    add r2,r1,#0x8000
+    add r2,r1,#0x10000
 2:  ldr r3,[r0],#4
     str r3,[r1],#4
     cmp r1,r2
@@ -89,8 +89,8 @@ cp_ext_post_mmu_init:
     mvn r0,#0
     str r0,[sp,#8]
     ldr r0,=0x0147a2a8          /* SOLID MMU context */
-    ldr r1,=0x02af8000          /* VA */
-    mov r2,#0x8000              /* 32 KB */
+    ldr r1,=0x02af0000          /* VA */
+    mov r2,#0x10000             /* 64 KB */
     mov r3,r1                   /* PA = VA */
     ldr r12,=0x005821c8         /* SOLID mmu_map */
     blx r12

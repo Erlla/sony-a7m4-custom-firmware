@@ -124,15 +124,18 @@ static void rewrite_hevc_slot(unsigned char *buf, size_t comb_off, size_t vq_off
     uint32_t *vq = (uint32_t *)(buf + vq_off);
     /* Main 6.10: Only rewrite *vq when *comb matches the expected AVC carrier so Stock XAVC S HD 60M
      * is never corrupted during OG_35K_HS_OG -> Stock XAVC S HD transitions. */
+    uint32_t c = *comb;
     if (mode == (uint32_t)OG_35K_HS_OG) {
-        if (*comb == 0u || *comb == 2u) {
-            *comb = (*comb == 0u) ? 5u : 7u; /* AVC 4K 4:2:0/4:2:2 -> HEVC 4K 10b */
+        if ((c & ~2u) == 0u) {
+            *comb = c + 5u; /* AVC 4K 4:2:0/4:2:2 -> HEVC 4K 10b */
             if (*vq == 0x0au) *vq = 0x0eu;   /* 60M -> 50M (stock HEVC 4K 30/25/24p) */
         }
     } else if (mode == (uint32_t)OG_35K_HS_HD) {
-        if (*comb == 1u || *comb == 3u) {
-            *comb = (*comb == 1u) ? 6u : 8u; /* AVC HD 4:2:0/4:2:2 -> HEVC HD 10b */
-            if (*vq == 0x06u) *vq = 0x08u;   /* 16M -> 25M (stock HEVC HD 30/25/24p) */
+        if ((c & ~2u) == 1u) {
+            *comb = c + 5u; /* AVC HD 4:2:0/4:2:2 -> HEVC HD 10b */
+            uint32_t q = *vq;
+            if (q == 0x1fu) *vq = 0x0eu;     /* 40M (S&Q 24p raw=31) -> 50M (syn[140]) */
+            else if (q < 8u && ((0xc4u >> q) & 1u)) *vq = 0x08u; /* 16M/21M/12M -> 25M */
         }
     }
 }

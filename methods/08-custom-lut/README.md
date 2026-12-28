@@ -105,6 +105,7 @@
   - 在 `0x0022325c` 针对 PreReview 帧在栈上构造副本（`q_copy[12]=6, meta_copy[11]=3`）送入 `0x0011c4cd`，同步写入 `ready[1] = enable` 并严格按原厂寄存器契约跳回 `0x002233a9`（非 PreReview 帧保持原样链回 `0x00ba55c1`）；
   - 对既有自定义外观区域 `0x00118000..0x0011e000` 保持零字节修改，不影响既有 CRC。已在 CP Unicorn 离线仿真与 ILCE-7M4 `6.39` 实机验收通过。
 
-## 根目录 `CLOOK/` 双路径导入
+## 根目录 `CLOOK/` 双路径导入与跨模式色彩隔离
 
-除 `PRIVATE/M4ROOT/GENERAL/LUT/`（及 CFexpress `M4ROOT/GENERAL/LUT/`）外，统一主线（`ap_media_dual_paths.c`）支持从存储卡根目录 **`CLOOK/`** 直接扫描导入 JSON 自定义创意外观（SD 与 CFexpress Type A 均适用，同名时根目录 `CLOOK/` 优先）。
+- **根目录 `CLOOK/` 双路径导入**：除 `PRIVATE/M4ROOT/GENERAL/LUT/`（及 CFexpress `M4ROOT/GENERAL/LUT/`）外，统一主线（`ap_media_dual_paths.c`）支持从存储卡根目录 **`CLOOK/`** 直接扫描导入 JSON 自定义创意外观（SD 与 CFexpress Type A 均适用，同名时根目录 `CLOOK/` 优先）。
+- **视频 Log / 相册切换下的自定义创意外观隔离**：在视频模式开启 Log 拍摄（含 S-Log3 与[方法 25：ARRI / RED Log](../25-arri-red-custom-log/README.md)）或进出相册回放后切回照片模式时，`ap_lut_uipc.c` 仅在实时拍摄态（`REC_STILL` / `REC_MOVIE`）执行 `Bulk4063` 同步并按 `CMD 0x4057` 准确恢复照片自定义创意外观，避免照片自定义滤镜意外掉落或与视频 `Select LUT` 互相覆盖。

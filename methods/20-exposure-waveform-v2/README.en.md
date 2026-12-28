@@ -2,7 +2,7 @@
 
 [中文](README.md) · [Native Source & Builders](../../native/exposure-waveform-v2/README.md) · [Layout Manifest](../../native/exposure-waveform-v2/reference-layout.json) · [New features](../../README.en.md#2-modification-methods)
 
-Ports and adapts **Real-Time Exposure Waveform V2** and the **Display Option "Level on Histogram" overlay switch** from [`Hearts-Ace/sony-a7r5-custom-firmware`](https://github.com/Hearts-Ace/sony-a7r5-custom-firmware) to the Sony ILCE-7M4 (A7 IV) unified main firmware (`6.39`), with A7M4-verified CP/AP addresses, 10-aspect-ratio + OpenGate 3:2 awareness, A7M4 EVF/LCD DISP visibility tables, and native 34-language UXC menu strings (upstream LensWB `0xe7 LWBC` is intentionally omitted).
+Ports and adapts **Real-Time Exposure Waveform V2** and the **Display Option "Level on Histogram" overlay switch** from [`Hearts-Ace/sony-a7r5-custom-firmware`](https://github.com/Hearts-Ace/sony-a7r5-custom-firmware) to the Sony ILCE-7M4 (A7 IV) unified main firmware, with A7M4-verified CP/AP addresses, 10-aspect-ratio + OpenGate 3:2 awareness, A7M4 EVF/LCD DISP visibility tables, and native 34-language UXC menu strings (third-party LensWB from the same upstream is documented separately in [Method 27](../27-third-party-lens-wb/README.en.md)).
 
 ---
 
@@ -73,9 +73,10 @@ LCD @ 0x02195FE4 (8-col table, w1==5)"]
 
 ### 2. "Level on Histogram" Overlay Switch (`Setup → Display Option → Level on Histogram`)
 
-- Placed directly below `Waveform Display` inside `Setup → Display Option` (swaps dormant `MID 0x0444` with `MID 0x0446` in `Group 0x3a[12]`; defaults to Off to match stock NVRAM `0`, visible in both Still and Movie modes).
+- Placed directly below `Waveform Display` inside `Setup → Display Option` (swaps dormant `MID 0x0444` with `MID 0x0446` in `Group 0x3a[12]` and live `TableA`; defaults to Off to match stock NVRAM `0`).
 - Hooks A7M4's **EVF (`0x0218538c`, 5-column visibility table `x1 == 30`)** and **LCD (`0x02195fe4`, 8-column visibility table `w1 == 5`)** DISP Histogram visibility checks (note: A7M4's EVF/LCD table structures are swapped relative to A7R5).
-- When enabled, Sony's native dual-axis electronic level gauge overlays cleanly on the DISP Histogram screen for both the standard histogram and Waveform V2.
+- When enabled, Sony's native dual-axis electronic level gauge overlays cleanly on the DISP Histogram screen for both the standard histogram and Waveform V2. Binding `wfm2_native_081d_val` to `APID 0x081d .set` (`0x07ff1a40`), clearing `master_rules[0x0d03]` power-save islands, and un-graying `MID 0x0446` keeps the level overlay active across Stills, Movie standby, and **active Movie recording**.
+- CP's shared RX hook [`wfm2_cp_hooks.S`](../../native/exposure-waveform-v2/wfm2_cp_hooks.S) (`0x00425efa`) cleanly multiplexes `0xE8 "WFMO"` alongside `0xE7 "LWBC"` ([Method 27](../27-third-party-lens-wb/README.en.md)), `0xE6 "BLBT"` ([Method 28](../28-bulb-timer/README.en.md)), and `0xE9 "LTCT"` ([Method 30](../30-ltc-timecode-jam-sync/README.en.md)) with zero extra bridge overhead.
 
 ### 3. Native 34-Language UXC Localization
 
@@ -102,7 +103,7 @@ LCD @ 0x02195FE4 (8-col table, w1==5)"]
 - **Boundaries**:
   - Applies only to the verified Sony ILCE-7M4 `6.02`-derived unified main layout;
   - Waveform readings derive from CP's 1200+ zone OPD metering grid rather than a pixel-exact 10-bit SDI video monitor;
-  - Upstream LensWB (`0xe7 LWBC`) is not included in this port.
+  - Third-party LensWB from the same upstream is now provided independently in [Method 27: Third-Party Lens WB](../27-third-party-lens-wb/README.en.md).
 
 ## Attribution
 

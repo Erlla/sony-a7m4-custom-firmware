@@ -9,9 +9,7 @@
       "Real-Time Exposure Waveform V2 (OPD 1200+ zone metering -> WFM3 Stars-and-Bars renderer)",
       "Display Option Histogram Level Overlay switch (EVF & LCD DISP Histogram electronic level)"
     ],
-    "excluded_upstream_features": [
-      "LensWB (0xe7 LWBC)"
-    ]
+    "companion_lenswb_module": "native/third-party-lens-wb/reference-layout.json"
   },
   "protocol": {
     "header": "native/exposure-waveform-v2/wfm2_protocol.h",
@@ -58,7 +56,7 @@
       "0x00aa8a96": {"bridge": "wfm2_cp_vsync_arm_bridge", "type": "B", "purpose": "VFXMIX0 VSYNC progressive arm"},
       "0x0062bca2": {"bridge": "wfm2_cp_vdf_div_bridge", "type": "BL", "purpose": "VDF histogram divider clamp <= 2"},
       "0x001a8ce6": {"bridge": "wfm2_cp_notify_bridge", "type": "B", "purpose": "LiveView histogram notify WFM3 tail pack + stale zeroing"},
-      "0x00425efa": {"bridge": "wfm2_cp_orient_rx_bridge", "type": "B", "purpose": "CP queue 0x90030001 orient 0xe8 WFMO RX"}
+      "0x00425efa": {"bridge": "wfm2_cp_orient_rx_bridge", "type": "B", "purpose": "CP queue 0x90030001 multiplexed RX dispatch (0xe9 LTCT, 0xe8 WFMO, 0xe7 LWBC, 0xe6 BLBT)"}
     }
   },
   "ap": {
@@ -86,9 +84,9 @@
         "mid": "0x0446",
         "apid": "0x081d",
         "desc_va": "0x059489f8",
-        "native_val_va": "0x07ff1a38",
+        "native_val_va": "0x07ff1a40 (.set, immune to Movie REC HAITA override of .act @ 0x07ff1a38)",
         "validator_rela_va": "0x056183c8",
-        "swapped_with_dormant_mid": "0x0444 (Group 0x3a[12] <-> Group 0x3b[1])",
+        "swapped_with_dormant_mid": "0x0444 (Group 0x3a[12] <-> Group 0x3b[1] + TableA entry swap)",
         "swap_rela_vas": ["0x0510be40", "0x0510c018"],
         "options_va": ["0x04037770 (On=1)", "0x040377f0 (Off=0, NVRAM default)"]
       }

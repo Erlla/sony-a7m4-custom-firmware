@@ -173,3 +173,7 @@ width > 4096 (5.7K) 安全拦截防死锁"]
 - **全 68 份 UXC 精简菜单命名**：在全部共享及 `_f` 语言包中统一命名为 **`XAVC S 4K OG`**、**`XAVC S 5.7K OG`**、**`XAVC HS 3.5K OG`**、**`XAVC S 3.5K OG`**、**`XAVC S 3.5K->HD`**、**`XAVC HS 3.5K->HD`**、**`XAVC S 4K FF`** 与 **`XAVC HS 4K FF`**。
 - **退菜单 3:2 实时取景刷新与静态 HEIF `RemotePresenter` 保护**：在 `4K FF → 4K OG` 退出菜单返回实时取景时完整保留 `VDF 0x014b` 3:2 布局刷新；主线 `appFw.so` 于 `0x024506b8`（`remote_presenter::is_menu_supported`）过滤全部 12 个自定义复用休眠 `pub_id`（`og_remote_presenter_is_menu_supported_hook`），确保静态照片自由切换 HEIF 零断言崩溃且机身菜单 100% 正常（已实机验收）。
 - **待机功耗优化与 `RemotePresenter` 待机降频**：统一主线现集成 `ap_power_opt.c`（自适应 `20 ms / 100 ms` `tick_worker`、AP 5 线程事件化唤醒及原厂 `RemotePresenter` `0x01f06418` `0.5 Hz` 待机降频与 0 延迟连接唤醒），详见[方法 24：待机功耗优化与 RemotePresenter 待机降频](../24-standby-power-optimization/README.md)。
+- **S&Q 60p/50p 扩展、独立双表槽位记忆与全拨盘 `3.5K->HD` 120p/100p 清理（[`sq_custom_ap.c`](../../native/open-gate/src/ap/sq_custom_ap.c)）**：
+  - **S&Q 支持 60p/50p 自定义格式**：在真 S&Q 模式下开放 **`XAVC HS/S 3.5K OG`**、**`XAVC S/HS 3.5K->HD`** 及 **`XAVC S/HS 4K FF`**（`1–60 fps` NTSC / `1–50 fps` PAL 拍摄帧率；延时拍摄 Timelapse、4K/5.7K 24p OG 与 5.8K PAL 50p 仍保持自动禁用保护）；
+  - **普通视频与 S&Q 独立帧率/码率记忆**：普通视频载波槽位（`/setting/og_carrier_slots.dat`）与 S&Q 9 槽位（`/setting/og_sq_slots.dat`，覆盖原厂与自定义全部 9 个格式）严格分表独立持久化，且机身 `MR1–3` / 卡槽 `M1–4` 使用独立易失 RAM 表不污染普通 `MR0`；
+  - **全拨盘彻底移除 `3.5K->HD` 的 `120p/100p`**：在普通视频、真 S&Q、拍照预选与回放菜单全路径隐藏、禁用并自动钳位 `XAVC S/HS 3.5K->HD` 的 `120p/100p`（`60p/50p` 为上限），原厂 `XAVC S HD` 的 `120p/100p` 完整保留不受影响。

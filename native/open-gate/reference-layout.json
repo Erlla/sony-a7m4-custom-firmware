@@ -184,6 +184,14 @@
       "0x35ed798": {"entry": "port_infra_sync_enter", "original_bytes": "160600b4", "branch": "B"},
       "0x35ed8e4": {"entry": "port_infra_sync_exit", "original_bytes": "93378997", "branch": "BL"}
     },
+    "sq_custom_policy_and_dual_slots": {
+      "source": "native/open-gate/src/ap/sq_custom_ap.c",
+      "builder": "native/usb-ssd-recording/build_usb_ssd_ap_uxc.py",
+      "normal_movie_slots_path": "/setting/og_carrier_slots.dat",
+      "sq_9slots_path": "/setting/og_sq_slots.dat",
+      "supported_sq_custom_aliases": [5638, 5639, 5643, 5644, 5645, 5646],
+      "cross_dial_35k_hd_120p_100p_removed": true
+    },
     "lineage_reclaim_hooks": {
       "source": "native/open-gate/src/ap/lineage_recycle.c",
       "0x09303f68": {"entry": "port_fj_note_set_alloc", "original_bytes": "3f430071"},
@@ -508,8 +516,8 @@
     "rx_code_va": "0x642000",
     "rw_segment_va": "0x650000",
     "og_mpr_state_va": "0x650200",
-    "control_ops": {"set_mode": "0x4f01", "get_state": "0x4f02"},
-    "hooks_count": 22,
+    "control_ops": {"set_mode": "0x4f01", "get_state": "0x4f02", "set_log_profile": "0x4f03", "get_log_profile": "0x4f04"},
+    "hooks_count": 24,
     "comb8_mask_patches": 8,
     "media_rate_bypass_va": "0x00105b5c",
     "cross_mode_35k_playback_hooks": {
@@ -523,7 +531,9 @@
       "H18_ff_observe": "0x56984c",
       "H19_ff_info_4912": "0x4912a0",
       "H20_ff_info_6011": "0x601150",
-      "H21_mr_alloc": "0x5110d8"
+      "H21_mr_alloc": "0x5110d8",
+      "H22_nrt_gamma": "0x107f64",
+      "H23_klv_gamma": "0x19df24"
     },
     "builder": "native/open-gate/build_og_mpr.py"
   },
@@ -534,7 +544,8 @@
     "r320_boot_check_range": "0x0010a000..0x00110000",
     "permanent_rodata_gates": "0x00ba33e0..0x00ba35f0",
     "permanent_rodata_gates2": "0x00ba6594..0x00ba66e8",
-    "permanent_rodata_gates3": "0x00f31e40..0x00f32000",
+    "permanent_rodata_gates3": "0x00f31e40..0x00f31fb0",
+    "cdng_gates_range": "0x00f31fb0..0x00f32000",
     "stock_data_protected_range": "0x00f32000..0x01045670",
     "xn_protected_range": "0x0011c000..0x0011e000",
     "r324_slowshutter_guard": {
@@ -548,7 +559,7 @@
       "post_mmu_hook_va": "0x00574d30",
       "solid_region_size_va": "0x00d6eeb4",
       "bridges_va": "0x010457a0..0x01045b00",
-      "stream_rx_va": "0x02af8000..0x02b00000",
+      "stream_rx_va": "0x02af0000..0x02b00000",
       "payload_rom_va": "0x01048000",
       "bss_va": "0x01566000",
       "mlut_hooks_count": 10,
@@ -571,7 +582,16 @@
         "native/open-gate/autoreview_cl_hooks.S",
         "native/exposure-waveform-v2/wfm2_protocol.h",
         "native/exposure-waveform-v2/wfm2_cp.c",
-        "native/exposure-waveform-v2/wfm2_cp_hooks.S"
+        "native/exposure-waveform-v2/wfm2_cp_hooks.S",
+        "native/arri-red-custom-log/custom_log_cp.c",
+        "native/arri-red-custom-log/custom_log_cp_hooks.S",
+        "native/third-party-lens-wb/lenswb_cp.c",
+        "native/third-party-lens-wb/lenswb_cp_hooks.S",
+        "native/bulb-timer/bulb_timer_cp.c",
+        "native/bulb-timer/bulb_timer_cp_hooks.S",
+        "native/fast-electronic-shutter/es_cp.c",
+        "native/fast-electronic-shutter/es_cp_hooks.S",
+        "native/ltc-timecode-jam-sync/ltc_tc_cp.c"
       ],
       "dcal_vph_hooks": {
         "0x00ac25e2": "dcal_vph_rgb_gain_bridge",
@@ -649,12 +669,15 @@
       },
       "cmd4000_chain": {
         "hooks": ["0x003042e8", "0x0030c414"],
-        "order": ["hsb_cmd4000_*_bridge", "cdng_cmd4000_*_bridge", "dcal_cmd4000_*_tramp", "og_gate_cmd4000_*"]
+        "order": ["hsb_cmd4000_*_bridge", "cdng_cmd4000_*_bridge", "custom_log_cmd4000_*_tramp", "dcal_cmd4000_*_tramp", "og_gate_cmd4000_*"]
       }
     },
     "rw_shadow_pool": {
       "sgc_l": "0x001141c0",
       "sgc_r": "0x00114fc0",
+      "lenswb_state": "0x00117020..0x0011703f",
+      "blbt_state": "0x00117040..0x0011705f",
+      "ltc_tc_state": "0x00117060..0x0011707f",
       "og_state": "0x00117100",
       "lut_3d_grid_cache": "0x00117120",
       "ddx_runtime": "0x00117140",
@@ -765,13 +788,13 @@
   },
   "avcam": {
     "va_base": "0xffffffc001000000",
-    "rx_cave_file_offset": "0xce8000..0xcf4000",
+    "rx_cave_file_offset": "0xce8000..0xd00000",
     "og_hooks_count": 6,
     "ff_proxy_src0_hooks_count": 4,
     "dfs_4k_threshold_patches": ["0x1633c8", "0x171ef4"],
-    "synthetic_descriptors": 103,
-    "hevc_profiles": 46,
-    "avc_profiles": 57,
+    "synthetic_descriptors": 153,
+    "hevc_profiles": 76,
+    "avc_profiles": 77,
     "builder": "native/open-gate/build_og_cp_avcam.py"
   },
   "uxc": {

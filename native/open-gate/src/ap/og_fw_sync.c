@@ -7,7 +7,7 @@
  * - av-cam.bin: 100% stateless (width, height) dispatch from libmpr.so — zero AP->AV IPC!
  */
 #include "og_fw_sync.h"
-#include "og_sys.h"
+#include "ap_common_util.h"
 #include "og_config.h"
 #include <stddef.h>
 
@@ -145,30 +145,14 @@ static void og_mr_sanitize(og_mr_table *t)
 
 static int read_exact_file(const char *path, void *buf, size_t len)
 {
-    uint8_t extra;
-    long fd = og_openat(path, OG_O_RDONLY | OG_O_CLOEXEC, 0);
-    if (fd < 0) return 0;
-    long n = og_read(fd, buf, len);
-    long more = og_read(fd, &extra, 1);
-    long closed = og_close(fd);
-    return (n == (long)len && more == 0 && closed == 0) ? 1 : 0;
+    return ap_util_read_exact_file(path, buf, len);
 }
 
 static og_status atomic_write_setting_file(const char *tmp_path, const char *dst_path,
                                            const void *buf, size_t len)
 {
-    long fd = og_openat(tmp_path, OG_O_WRONLY | OG_O_CREAT | OG_O_TRUNC | OG_O_CLOEXEC, 0600);
-    if (fd < 0) return OG_NOT_SAVED;
-    long n = og_write(fd, buf, len);
-    long synced = og_fsync(fd);
-    long closed = og_close(fd);
-    if (n != (long)len || synced || closed || og_rename(tmp_path, dst_path))
-        return OG_NOT_SAVED;
-    long dfd = og_openat(directory_path, OG_O_RDONLY | OG_O_CLOEXEC, 0);
-    if (dfd < 0) return OG_NOT_SAVED;
-    synced = og_fsync(dfd);
-    closed = og_close(dfd);
-    return (synced || closed) ? OG_NOT_SAVED : OG_OK;
+    return ap_util_write_atomic_file(tmp_path, dst_path, directory_path, buf, len, 0600, 1)
+               ? OG_OK : OG_NOT_SAVED;
 }
 
 og_mode og_record_load(void)
@@ -287,24 +271,9 @@ static og_mpr_api_fn resolve_mpr_api(void)
     return fn;
 }
 
-static void wr16_le(uint8_t *p, uint16_t v)
-{
-    p[0] = (uint8_t)(v & 0xffu);
-    p[1] = (uint8_t)((v >> 8) & 0xffu);
-}
-
-static void wr32_le(uint8_t *p, uint32_t v)
-{
-    p[0] = (uint8_t)(v & 0xffu);
-    p[1] = (uint8_t)((v >> 8) & 0xffu);
-    p[2] = (uint8_t)((v >> 16) & 0xffu);
-    p[3] = (uint8_t)((v >> 24) & 0xffu);
-}
-
-static uint32_t rd32_le(const uint8_t *p)
-{
-    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
-}
+#define wr16_le ap_util_wr16_le
+#define wr32_le ap_util_wr32_le
+#define rd32_le ap_util_rd32_le
 
 static inline og_mode og_fw_wire_mode(og_mode mode)
 {
@@ -332,6 +301,16 @@ int og_fw_mpr_get_mode(uint32_t *out_mode)
     if (rc < 0 || (uint32_t)rc >= OG_MODE_COUNT) return -1;
     *out_mode = (uint32_t)rc;
     return 0;
+}
+
+og_status og_fw_mpr_set_log_profile(uint32_t mode)
+{
+    if (mode > 2u) return OG_FOREIGN;
+    og_mpr_api_fn api = resolve_mpr_api();
+    if (!api) return OG_NOT_READY;
+    uint32_t seq = __atomic_add_fetch(&og_mpr_seq, 1u, __ATOMIC_ACQ_REL);
+    int32_t rc = api(OG_MPR_OP_SET_LOG_PROFILE, (uintptr_t)mode, 0u, (uintptr_t)seq);
+    return (rc == 0) ? OG_OK : OG_IO;
 }
 
 static int cp_ogcp_rpc(uint8_t op, uint8_t mode, uint8_t family, uint32_t *out_word)
@@ -389,14 +368,24 @@ int og_fw_cp_get_mode(uint32_t *out_mode)
     return 0;
 }
 
-og_status og_fw_cp_set_proxy(uint32_t proxy_mode)
+static og_status cp_ogcp_set_u8(uint8_t op, uint32_t val)
 {
-    if (proxy_mode > OG_PROXY_720P) return OG_FOREIGN;
+    if (val > 2u) return OG_FOREIGN;
     uint32_t rep_w = 0u;
-    if (cp_ogcp_rpc(OG_CP_OP_SET_PROXY, (uint8_t)proxy_mode, 0u, &rep_w) != 0)
+    if (cp_ogcp_rpc(op, (uint8_t)val, 0u, &rep_w) != 0)
         return OG_IO;
     uint32_t accepted = (rep_w >> 16) & 0xffu;
-    return (accepted == proxy_mode) ? OG_OK : OG_IO;
+    return (accepted == val) ? OG_OK : OG_IO;
+}
+
+og_status og_fw_cp_set_proxy(uint32_t proxy_mode)
+{
+    return cp_ogcp_set_u8(OG_CP_OP_SET_PROXY, proxy_mode);
+}
+
+og_status og_fw_cp_set_log_profile(uint32_t mode)
+{
+    return cp_ogcp_set_u8(OG_CP_OP_SET_LOG_PROFILE, mode);
 }
 
 int og_fw_cp_get_proxy(void)

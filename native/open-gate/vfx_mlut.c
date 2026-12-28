@@ -73,6 +73,10 @@ typedef s32  (*fn_mlut_exec_cmd_t)(const u32 *msg);
 #define VEF_MLUT_DMA_DONE  ((volatile u32 *)0x0156680Cu) /* VEF DMA jobs completed (Task 160) */
 #define VEF_MLUT_LOOK      ((volatile u32 *)0x01566810u) /* u32[4] active lookname per ch 0..3 */
 #define VEF_MLUT_DIAG      ((volatile u32 *)0x01566820u) /* [0]=set [1]=off [2]=frame [3]=last */
+/* Native ISP custom Log profile (ARRI LogC3/AWG3 = 1, RED Log3G10/RWG = 2, Stock S-Log3 = 0). */
+#define CUSTOM_LOG_MODE     ((volatile u32 *)0x01566830u)
+/* VEF Album Playback L1D bypass flag (1 = ARRI 0x41 / RED 0x42 clip only; 0 = Sony S-Log3 0x54/0x55). */
+#define VEF_MLUT_BYPASS_L1D ((volatile u32 *)0x01566834u)
 #define R356_FF_FLAG_PTR   ((const volatile u32 *)0x00116AE0u)
 #define OG_PROXY_DIRTY_PTR ((volatile u32 *)0x00117198u)
 #define R356_TCALC_BASE_FN ((void (*)(u32 *))0x00113215u)
@@ -198,7 +202,7 @@ static void mlut_zero_subblock(u32 ch, u32 desc_id) {
     }
 }
 
-static s32 mlut_uipc_post(u32 w0, u32 w1, u32 w2, u32 w3, u32 w5, u32 w6, u32 l3d_on) {
+static s32 mlut_uipc_post_ex(u32 w0, u32 w1, u32 w2, u32 w3, u32 w5, u32 w6, u32 l3d_on, u32 w13) {
     void *buf = 0;
     s32 rc = CP_UIPC_ALLOC(MLUT_UIPC_QID, &buf, 0x38u, 0u);
     MLUT_DIAG[2] = (u32)rc;
@@ -215,7 +219,7 @@ static s32 mlut_uipc_post(u32 w0, u32 w1, u32 w2, u32 w3, u32 w5, u32 w6, u32 l3
     dst[6] = w6;
     for (u32 i = 7u; i < 13u; ++i)
         dst[i] = l3d_on;
-    dst[13] = 0u;
+    dst[13] = w13;
     rc = CP_UIPC_SEND(MLUT_UIPC_QID, buf);
     MLUT_DIAG[3] = (u32)rc;
     if (rc != 0) {
@@ -223,6 +227,10 @@ static s32 mlut_uipc_post(u32 w0, u32 w1, u32 w2, u32 w3, u32 w5, u32 w6, u32 l3
         return 1;
     }
     return 0;
+}
+
+static s32 mlut_uipc_post(u32 w0, u32 w1, u32 w2, u32 w3, u32 w5, u32 w6, u32 l3d_on) {
+    return mlut_uipc_post_ex(w0, w1, w2, w3, w5, w6, l3d_on, 0u);
 }
 
 static u32 ap_phys_to_cp(u64 ap_phys) {
@@ -333,6 +341,10 @@ static void vef_invalidate_cam_cache(void) {
     dsb_sy();
 }
 
+extern void lenswb_cp_boot_init(void);
+extern void blbt_cp_boot_init(void);
+extern void ltc_tc_cp_boot_init(void);
+
 void k60_mlut_boot_init(void) {
     *MLUT_DMA_SENT = 0u;
     *MLUT_DMA_DONE = 0u;
@@ -348,6 +360,11 @@ void k60_mlut_boot_init(void) {
         VEF_MLUT_LOOK[i] = 0u;
         VEF_MLUT_DIAG[i] = 0u;
     }
+    *CUSTOM_LOG_MODE = 0u;
+    *VEF_MLUT_BYPASS_L1D = 0u;
+    lenswb_cp_boot_init();
+    blbt_cp_boot_init();
+    ltc_tc_cp_boot_init();
     (void)CP_ACT_TSK(MLUT_TASK_ID);
     (void)CP_CLR_INT((s32)MLUT_DMAC_IRQ);
     (void)CP_ENA_INT(MLUT_DMAC_IRQ);
@@ -480,6 +497,14 @@ s32 k60_mlut_ei_gain(u32 ei, u32 base_iso, u32 *handle_ptr) {
 }
 
 void k60_mlut_config_enable(u32 *msg) {
+    u32 bypass_l1d = msg[13];
+    msg[13] = 0u;
+    if (msg[3] == ((u32)(uintptr_t)k60_vef_dma_done | 1u)) {
+        u32 lo = 0u, hi = 0u;
+        u32 vef_look = (ch_to_range(msg[2], &lo, &hi) == 0 && lo < 4u) ? VEF_MLUT_LOOK[lo] : 0u;
+        bypass_l1d = ((vef_look == 6u || vef_look == 8u || vef_look == 12u) &&
+                      *VEF_MLUT_BYPASS_L1D != 0u) ? 1u : 0u;
+    }
     u32 descriptor[3] = { msg[5], 0x400u, MLUT_CONFIG_WORDS };
     u32 job[3] = { msg[2], 1u, (u32)(uintptr_t)descriptor };
     typedef void (*chain_build_t)(u32 *, u32);
@@ -494,6 +519,10 @@ void k60_mlut_config_enable(u32 *msg) {
             ((void (*)(s32))(uintptr_t)msg[3])(rc);
         return;
     }
+    if (bypass_l1d) {
+        mlut_zero_subblock(msg[2], 3u); /* L1D_A OFF (bypass SL3_TO_LIN for custom Log / 0x41/0x42 VEF User LUT) */
+        mlut_zero_subblock(msg[2], 4u); /* L1D_B OFF (bypass LIN_TO_SL3 for custom Log / 0x41/0x42 VEF User LUT) */
+    }
     msg[0] = 2u;
     ((fn_mlut_exec_cmd_t)0x00A64B05u)(msg);
 }
@@ -503,6 +532,8 @@ s32 k60_mlut_user_lut(const u32 *lut_info, u32 lookname, u32 cb, u32 *handle_ptr
     if (!lut_info || resolve_handle(handle_ptr, &ch) != 0 || ch >= 7u)
         return 1;
     u32 is_vef = (cb == VEF_MLUT_DMA_CB) ? 1u : 0u;
+    u32 bypass_l1d = ((lookname == 6u || lookname == 8u || lookname == 12u) &&
+                      (is_vef ? (*VEF_MLUT_BYPASS_L1D != 0u) : (*CUSTOM_LOG_MODE != 0u))) ? 1u : 0u;
     u64 ap_phys = ((u64)lut_info[1] << 32) | (u64)lut_info[0];
     u32 size_bytes = lut_info[2];
     s32 rc = 1;
@@ -529,8 +560,8 @@ s32 k60_mlut_user_lut(const u32 *lut_info, u32 lookname, u32 cb, u32 *handle_ptr
                     *VEF_MLUT_DMA_SENT = prev_sent + 1u;
                     dsb_sy();
                     u32 wrap_cb = (u32)(uintptr_t)k60_vef_dma_done | 1u;
-                    if (mlut_uipc_post(MLUT_CONFIG_ENABLE, 0u, ch, wrap_cb, cp_addr + MLUT_USER_BYTES,
-                                       MLUT_CONFIG_WORDS, 1u) == 0) {
+                    if (mlut_uipc_post_ex(MLUT_CONFIG_ENABLE, 0u, ch, wrap_cb, cp_addr + MLUT_USER_BYTES,
+                                          MLUT_CONFIG_WORDS, 1u, bypass_l1d) == 0) {
                         vfx_set_sh1100_bit(ch, 28u, 1u);
                         vef_set_owner(ch, *handle_ptr, lookname);
                         vef_invalidate_cam_cache();
@@ -547,8 +578,8 @@ s32 k60_mlut_user_lut(const u32 *lut_info, u32 lookname, u32 cb, u32 *handle_ptr
                         dsb_sy();
                         wrap_cb = (u32)(uintptr_t)k60_mlut_dma_done | 1u;
                     }
-                    if (mlut_uipc_post(MLUT_CONFIG_ENABLE, 0u, ch, wrap_cb, cp_addr + MLUT_USER_BYTES,
-                                       MLUT_CONFIG_WORDS, 1u) == 0) {
+                    if (mlut_uipc_post_ex(MLUT_CONFIG_ENABLE, 0u, ch, wrap_cb, cp_addr + MLUT_USER_BYTES,
+                                          MLUT_CONFIG_WORDS, 1u, bypass_l1d) == 0) {
                         vfx_set_sh1100_bit(ch, 28u, 1u);
                         *MLUT_PRE_HANDLE = 0u;
                         rc = 0;
@@ -765,7 +796,7 @@ void k60_mlut_uipc_ctl(const u32 *msg) {
         return;
     u32 op = msg[1];
     MLUT_DIAG[5] = (op << 24) | ((MLUT_DIAG[5] + 1u) & 0xFFFFFFu);
-    if (op >= 1u && op <= 3u) {
+    if (op >= 1u && op <= 4u) {
         if (CP_LOCK_MTX(CP_DESIRED_MTX_ID) != 0)
             return;
         volatile u32 *g = (volatile u32 *)CP_DESIRED_STATE_G;
@@ -775,11 +806,16 @@ void k60_mlut_uipc_ctl(const u32 *msg) {
             u32 exist    = msg[3];
             u32 pp       = msg[5];
             u32 log_mode = msg[6];
+            u32 log_prof = (msg[7] <= 2u) ? msg[7] : 0u;
             u32 u_gamut  = msg[8];
             u32 r_gamut  = msg[9];
             u32 en       = msg[11];
             u32 is_pp    = msg[12];
             u32 smode    = msg[13];
+            u32 old_prof = *CUSTOM_LOG_MODE;
+            *CUSTOM_LOG_MODE = log_prof;
+            if ((old_prof != 0u) != (log_prof != 0u))
+                g[0x94u / 4u] = g[0x94u / 4u] + 1u;
             u32 look;
             if (sel == 0u)      look = 11u;
             else if (sel == 1u) look = 7u;
@@ -816,10 +852,21 @@ void k60_mlut_uipc_ctl(const u32 *msg) {
             else
                 g[0x60u / 4u] = 0x00000000u;
         } else if (op == 3u) {
-            g[0x68u / 4u] = msg[2];
-            g[0x6Cu / 4u] = msg[3];
-            g[0x70u / 4u] = msg[4];
-            g[0x94u / 4u] = g[0x94u / 4u] + 1u;
+            if ((msg[5] & 2u) != 0u) {
+                /* VEF Album Playback L1D bypass flag (bit1=VEF-only, bit0=bypass); leaves Camera g[0x68..0x70] untouched. */
+                *VEF_MLUT_BYPASS_L1D = msg[5] & 1u;
+            } else {
+                g[0x68u / 4u] = msg[2];
+                g[0x6Cu / 4u] = msg[3];
+                g[0x70u / 4u] = msg[4];
+                g[0x94u / 4u] = g[0x94u / 4u] + 1u;
+            }
+        } else if (op == 4u) {
+            u32 old_prof = *CUSTOM_LOG_MODE;
+            u32 log_prof = (msg[2] <= 2u) ? msg[2] : 0u;
+            *CUSTOM_LOG_MODE = log_prof;
+            if ((old_prof != 0u) != (log_prof != 0u))
+                g[0x94u / 4u] = g[0x94u / 4u] + 1u;
         }
         dsb_sy();
         u32 new_mask = g[0x60u / 4u];

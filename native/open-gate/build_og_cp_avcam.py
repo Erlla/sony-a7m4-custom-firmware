@@ -1,4 +1,5 @@
-"""Build pure firmware-branch OpenGate + 3.5K/5.8K + Native 17^3 VFX MLUT 3D-LUT + DCAL + WFM2 + HSB + CDNG
+"""Build pure firmware-branch OpenGate + 3.5K/5.8K + S&Q + Native 17^3 VFX MLUT 3D-LUT +
+DCAL + WFM2 + HSB + CDNG + ARRI/RED Log + LensWB + Bulb Timer + Fast E-Shutter + LTC TC
 DmmCfg.bin, av-cam.bin and cpapp-b.bin.
 
 All inputs are supplied explicitly via CLI from your own local firmware backup;
@@ -24,7 +25,7 @@ DESIGNS = HERE / "designs"
 
 AV_BASE = 0xFFFFFFC001000000
 AV_CAVE_LO = 0xCE8000
-AV_CAVE_HI = 0xCF4000
+AV_CAVE_HI = 0xD00000
 
 CP_BASE = 0x00108000
 CP_RX_LO = 0x0010A000      # Strictly above ARM cold-reset stack 0x108000..0x10a000 (sp=0x109f20)
@@ -33,8 +34,8 @@ CP_GATE_LO = 0x00BA33E0    # Permanent .rodata AP=7 XN=0 dead zero padding (bank
 CP_GATE_HI = 0x00BA35F0
 CP_GATE2_LO = 0x00BA6594   # Permanent .rodata AP=7 XN=0 dead zero padding (bank 2, 340 B)
 CP_GATE2_HI = 0x00BA66E8
-CP_GATE3_LO = 0x00F31E40   # Permanent .rodata tail AP=7 XN=0 dead zero padding (bank 3, 448 B)
-CP_GATE3_HI = 0x00F32000
+CP_GATE3_LO = 0x00F31E40   # Permanent .rodata tail AP=7 XN=0 dead zero padding (bank 3, 368 B before .cdng_gates @ 0xf31fb0)
+CP_GATE3_HI = 0x00F31FB0
 CP_LUT_RW_LO = 0x0011C000  # LUT runtime RW/XN=1 region — MUST remain 0 bytes modified
 CP_LUT_RW_HI = 0x0011E000
 CP_DATA_LO = 0x00F32000    # Stock CP .data RW range — MUST remain 0 bytes modified
@@ -257,8 +258,7 @@ def build_dmmcfg(input_dmm: Path, output_dmm: Path) -> dict:
 
 def build_avcam(input_av: Path, output_av: Path, zig: str, *, include_ff_proxy_hooks: bool = True) -> dict:
     raw = input_av.read_bytes()
-    assert not any(raw[AV_CAVE_LO:AV_CAVE_HI]), "AV cave 0xce8000..0xcf4000 not zero"
-    assert not any(raw[0xCF4000:0xD00000]), "AV cave 0xcf4000..0xd00000 not zero"
+    assert not any(raw[AV_CAVE_LO:AV_CAVE_HI]), "AV cave 0xce8000..0xd00000 not zero"
 
     d4k = read_json(DESIGNS / "ogfile2560_hs_s_v2.json")
     d57 = read_json(DESIGNS / "ogfile57r300m1_v4.json")
@@ -339,6 +339,102 @@ def build_avcam(input_av: Path, output_av: Path, zig: str, *, include_ff_proxy_h
         struct.pack_into("<HH", rec, 0x7E, 3456, 2304)
         descs.extend(rec)
 
+    # S&Q Mode: 50 additional A1+A2 rows (14 stock-cloned + 6 synth AVC 3.5K OG u04=120
+    # + 14 stock-cloned + 6 synth HEVC 3.5K OG u04=120 + 10 HEVC 1920x1080 u04=240), bringing totals
+    # to 153 descs / 77 AVC / 76 HEVC profiles.
+    sq_35k_avc_rows = (27, 50, 51, 52, 53, 54, 55, 56, 121, 122, 123, 124, 125, 140)
+    sq_35k_hevc_rows = (411, 412, 413, 424, 429, 430, 435, 436, 450, 451, 538, 539, 540, 549)
+    sq_hd_hevc_rows = tuple(range(522, 532))
+    sq_35k_avc_synth_specs = [
+        (121, 70, 24, 0x420001, "sq_avc_60p_140m_422_10b"),
+        (122, 71, 24, 0x420002, "sq_avc_50p_140m_422_10b"),
+        (121, 38, 34, 0x420003, "sq_avc_60p_50m_422_10b"),
+        (122, 39, 34, 0x420004, "sq_avc_50p_50m_422_10b"),
+        (50,  80, 34, 0x420005, "sq_avc_60p_50m_420_8b"),
+        (27,  81, 34, 0x420006, "sq_avc_50p_50m_420_8b"),
+    ]
+    sq_35k_hevc_synth_specs = [
+        (450, 425, 24, 0x420011, "sq_hevc_60p_140m_422_10b"),
+        (451, 428, 24, 0x420012, "sq_hevc_50p_140m_422_10b"),
+        (450, 537, 34, 0x420013, "sq_hevc_60p_50m_422_10b"),
+        (451, 537, 34, 0x420014, "sq_hevc_50p_50m_422_10b"),
+        (435, 519, 34, 0x420015, "sq_hevc_60p_50m_420_10b"),
+        (436, 520, 34, 0x420016, "sq_hevc_50p_50m_420_10b"),
+    ]
+
+    sq_35k_avc_pairs = []
+    for a1_row in sq_35k_avc_rows:
+        rec = bytearray(raw[0x38393C + a1_row * 0x90:0x38393C + (a1_row + 1) * 0x90])
+        c, u04, u08, u0c = struct.unpack_from("<4I", rec, 0x00)
+        assert c == 4 and u04 == 120 and u0c == 0 and u08 in (0, 1, 2, 3, 5)
+        assert struct.unpack_from("<HH", rec, 0x7E) == (3840, 2160)
+        orig_key = struct.unpack_from("<I", rec, 0x28)[0]
+        assert 0 < orig_key < 0x100000 and orig_key in avc_key_to_row
+        struct.pack_into("<I", rec, 0x28, orig_key + 0x400000)
+        struct.pack_into("<HH", rec, 0x7E, 3456, 2304)
+        descs.extend(rec)
+        sq_35k_avc_pairs.append((a1_row, avc_key_to_row[orig_key]))
+
+    sq_35k_hevc_pairs = []
+    for a1_row in sq_35k_hevc_rows:
+        rec = bytearray(raw[0x38393C + a1_row * 0x90:0x38393C + (a1_row + 1) * 0x90])
+        c, u04, u08, u0c = struct.unpack_from("<4I", rec, 0x00)
+        assert c == 14 and u04 == 120 and u0c == 0 and u08 in (0, 1, 2, 3, 5)
+        assert struct.unpack_from("<HH", rec, 0x7E) == (3840, 2160)
+        orig_key = struct.unpack_from("<I", rec, 0x28)[0]
+        assert 0 < orig_key < 0x100000 and orig_key in hevc_key_to_row
+        struct.pack_into("<I", rec, 0x28, orig_key + 0x400000)
+        struct.pack_into("<HH", rec, 0x7E, 3456, 2304)
+        descs.extend(rec)
+        sq_35k_hevc_pairs.append((a1_row, hevc_key_to_row[orig_key]))
+
+    sq_hd_hevc_pairs = []
+    for a1_row in sq_hd_hevc_rows:
+        rec = bytearray(raw[0x38393C + a1_row * 0x90:0x38393C + (a1_row + 1) * 0x90])
+        c, u04, u08, u0c, u10 = struct.unpack_from("<5I", rec, 0x00)
+        assert c == 14 and u04 == 0 and u0c == 0 and u10 == 34 and u08 in (0, 1, 2, 3, 5)
+        assert struct.unpack_from("<HH", rec, 0x7E) == (1920, 1080)
+        assert struct.unpack_from("<2I", rec, 0x38) == (0, 1)
+        assert struct.unpack_from("<I", rec, 0x78)[0] == 0x10000
+        orig_key = struct.unpack_from("<I", rec, 0x28)[0]
+        assert 0 < orig_key < 0x100000 and orig_key in hevc_key_to_row
+        struct.pack_into("<I", rec, 0x04, 240)
+        struct.pack_into("<I", rec, 0x28, orig_key + 0x500000)
+        struct.pack_into("<2I", rec, 0x38, 2, 6)
+        struct.pack_into("<I", rec, 0x78, 0x10002)
+        descs.extend(rec)
+        sq_hd_hevc_pairs.append((a1_row, hevc_key_to_row[orig_key]))
+
+    for base_a1, hrd_a1, target_u10, syn_key, _ in sq_35k_avc_synth_specs:
+        rec = bytearray(raw[0x38393C + base_a1 * 0x90:0x38393C + (base_a1 + 1) * 0x90])
+        hrd_desc = raw[0x38393C + hrd_a1 * 0x90:0x38393C + (hrd_a1 + 1) * 0x90]
+        c, u04, u08, u0c = struct.unpack_from("<4I", rec, 0x00)
+        assert c == 4 and u04 == 120 and u0c == 0 and u08 in (0, 1)
+        assert struct.unpack_from("<HH", rec, 0x7E) == (3840, 2160)
+        assert struct.unpack_from("<2I", rec, 0x38) == (2, 6)
+        assert struct.unpack_from("<I", hrd_desc, 0x00)[0] == 4 and struct.unpack_from("<I", hrd_desc, 0x10)[0] == target_u10
+        assert struct.unpack_from("<I", rec, 0x28)[0] in avc_key_to_row
+        struct.pack_into("<I", rec, 0x10, target_u10)
+        struct.pack_into("<I", rec, 0x28, syn_key)
+        struct.pack_into("<HH", rec, 0x7E, 3456, 2304)
+        descs.extend(rec)
+
+    for base_a1, hrd_a1, target_u10, syn_key, _ in sq_35k_hevc_synth_specs:
+        rec = bytearray(raw[0x38393C + base_a1 * 0x90:0x38393C + (base_a1 + 1) * 0x90])
+        hrd_desc = raw[0x38393C + hrd_a1 * 0x90:0x38393C + (hrd_a1 + 1) * 0x90]
+        c, u04, u08, u0c = struct.unpack_from("<4I", rec, 0x00)
+        assert c == 14 and u04 == 120 and u0c == 0 and u08 in (0, 1)
+        assert struct.unpack_from("<I", rec, 0x18)[0] == 1
+        assert struct.unpack_from("<HH", rec, 0x7E) == (3840, 2160)
+        assert struct.unpack_from("<2I", rec, 0x38) == (2, 6)
+        assert struct.unpack_from("<I", hrd_desc, 0x00)[0] == 14 and struct.unpack_from("<I", hrd_desc, 0x10)[0] == target_u10
+        assert struct.unpack_from("<I", rec, 0x28)[0] in hevc_key_to_row
+        struct.pack_into("<I", rec, 0x10, target_u10)
+        struct.pack_into("<I", rec, 0x28, syn_key)
+        struct.pack_into("<HH", rec, 0x7E, 3456, 2304)
+        descs.extend(rec)
+    assert len(descs) == 153 * 0x90, len(descs) // 0x90
+
     for img, h_rows, a_rows, key_off in ((av4k, r4k_hevc, r4k_avc, 0x100000), (av57, r57_hevc, r57_avc, 0x200000)):
         for row in h_rows:
             rec = bytearray(img[0x3B32CC + row * 0x100:0x3B32CC + (row + 1) * 0x100])
@@ -382,6 +478,75 @@ def build_avcam(input_av: Path, output_av: Path, zig: str, *, include_ff_proxy_h
         struct.pack_into("<I", rec, 0x4C, 5184)
         struct.pack_into("<HH", rec, 0x8E, 3456, 2304)
         avc_profs.extend(rec)
+
+    # S&Q A2 profiles: +14+6 AVC (3.5K OG u04=120, Vsize_Core0=1152),
+    # +14+6 HEVC (3.5K OG u04=120, Vsize_Core0=1152), +10 HEVC (HD u04=240, Vsize_Core0=544)
+    for _, a_row in sq_35k_avc_pairs:
+        rec = bytearray(raw[0x39BCCC + a_row * 0x100:0x39BCCC + (a_row + 1) * 0x100])
+        orig_key = struct.unpack_from("<I", rec, 0x20)[0]
+        assert 0 < orig_key < 0x100000 and struct.unpack_from("<H", rec, 0x56)[0] == 1072
+        struct.pack_into("<HH", rec, 0x04, 3456, 2304)
+        struct.pack_into("<I", rec, 0x20, orig_key + 0x400000)
+        struct.pack_into("<II", rec, 0x34, 3456, 2304)
+        struct.pack_into("<I", rec, 0x4C, 5184)
+        struct.pack_into("<H", rec, 0x56, 1152)  # IMOLA2 2-CORE Vsize_Core0 = 2304/2
+        struct.pack_into("<HH", rec, 0x8E, 3456, 2304)
+        avc_profs.extend(rec)
+    for base_a1, hrd_a1, target_u10, syn_key, _ in sq_35k_avc_synth_specs:
+        base_key = struct.unpack_from("<I", raw, 0x38393C + base_a1 * 0x90 + 0x28)[0]
+        hrd_key = struct.unpack_from("<I", raw, 0x38393C + hrd_a1 * 0x90 + 0x28)[0]
+        a_row = avc_key_to_row[base_key]
+        hrd_row = avc_key_to_row[hrd_key]
+        rec = bytearray(raw[0x39BCCC + a_row * 0x100:0x39BCCC + (a_row + 1) * 0x100])
+        hrd_prof = raw[0x39BCCC + hrd_row * 0x100:0x39BCCC + (hrd_row + 1) * 0x100]
+        assert struct.unpack_from("<H", rec, 0x56)[0] == 1072
+        struct.pack_into("<HH", rec, 0x04, 3456, 2304)
+        struct.pack_into("<I", rec, 0x14, target_u10)
+        struct.pack_into("<I", rec, 0x20, syn_key)
+        struct.pack_into("<II", rec, 0x34, 3456, 2304)
+        struct.pack_into("<I", rec, 0x4C, 5184)
+        struct.pack_into("<H", rec, 0x56, 1152)
+        struct.pack_into("<HH", rec, 0x8E, 3456, 2304)
+        rec[0xB0:0xC8] = hrd_prof[0xB0:0xC8]
+        avc_profs.extend(rec)
+    for _, h_row in sq_35k_hevc_pairs:
+        rec = bytearray(raw[0x3B32CC + h_row * 0x100:0x3B32CC + (h_row + 1) * 0x100])
+        orig_key = struct.unpack_from("<I", rec, 0x20)[0]
+        assert 0 < orig_key < 0x100000 and struct.unpack_from("<H", rec, 0x56)[0] == 1088
+        struct.pack_into("<HH", rec, 0x04, 3456, 2304)
+        struct.pack_into("<I", rec, 0x20, orig_key + 0x400000)
+        struct.pack_into("<II", rec, 0x34, 3456, 2304)
+        struct.pack_into("<I", rec, 0x4C, 5184)
+        struct.pack_into("<H", rec, 0x56, 1152)  # IMOLA2 2-CORE Vsize_Core0 = 2304/2
+        struct.pack_into("<HH", rec, 0x8A, 3456, 2304)
+        hevc_profs.extend(rec)
+    for base_a1, hrd_a1, target_u10, syn_key, _ in sq_35k_hevc_synth_specs:
+        base_key = struct.unpack_from("<I", raw, 0x38393C + base_a1 * 0x90 + 0x28)[0]
+        hrd_key = struct.unpack_from("<I", raw, 0x38393C + hrd_a1 * 0x90 + 0x28)[0]
+        h_row = hevc_key_to_row[base_key]
+        hrd_row = hevc_key_to_row[hrd_key]
+        rec = bytearray(raw[0x3B32CC + h_row * 0x100:0x3B32CC + (h_row + 1) * 0x100])
+        hrd_prof = raw[0x3B32CC + hrd_row * 0x100:0x3B32CC + (hrd_row + 1) * 0x100]
+        assert struct.unpack_from("<H", rec, 0x56)[0] == 1088
+        struct.pack_into("<HH", rec, 0x04, 3456, 2304)
+        struct.pack_into("<I", rec, 0x14, target_u10)
+        struct.pack_into("<I", rec, 0x20, syn_key)
+        struct.pack_into("<II", rec, 0x34, 3456, 2304)
+        struct.pack_into("<I", rec, 0x4C, 5184)
+        struct.pack_into("<H", rec, 0x56, 1152)
+        struct.pack_into("<HH", rec, 0x8A, 3456, 2304)
+        rec[0xAC:0xC4] = hrd_prof[0xAC:0xC4]
+        hevc_profs.extend(rec)
+    for _, h_row in sq_hd_hevc_pairs:
+        rec = bytearray(raw[0x3B32CC + h_row * 0x100:0x3B32CC + (h_row + 1) * 0x100])
+        orig_key = struct.unpack_from("<I", rec, 0x20)[0]
+        assert 0 < orig_key < 0x100000 and struct.unpack_from("<I", rec, 0x08)[0] == 0
+        assert struct.unpack_from("<I", rec, 0x54)[0] == 0x101
+        struct.pack_into("<I", rec, 0x08, 240)
+        struct.pack_into("<I", rec, 0x20, orig_key + 0x500000)
+        struct.pack_into("<I", rec, 0x54, 0x02200101)
+        hevc_profs.extend(rec)
+    assert len(avc_profs) == 77 * 0x100 and len(hevc_profs) == 76 * 0x100
 
     a0_4k = bytearray(raw[0x38389C:0x38389C + 0x80])
     a0_4k[0x30:0x40] = struct.pack("<4I", 0x486, 0x474, 0x477, 0x47A)
@@ -471,10 +636,10 @@ def build_avcam(input_av: Path, output_av: Path, zig: str, *, include_ff_proxy_h
         assert av_out[off:off + 4] == bytes.fromhex("3f013c71"), (hex(off), av_out[off:off + 4].hex())
         av_out[off:off + 4] = bytes.fromhex("3f013671")
 
-    # Verify stock 0x02fc7c / 0x0300a8 and 0xcf4000..0xd00000 remain untouched
+    # Verify stock 0x02fc7c / 0x0300a8 and post-0xd00000 region remain untouched
     assert av_out[0x02FC7C:0x02FC80] == bytes.fromhex("23d10a94")
     assert av_out[0x0300A8:0x0300AC] == bytes.fromhex("28d00a94")
-    assert not any(av_out[0xCF4000:0xD00000])
+    assert av_out[0xD00000:] == raw[0xD00000:]
 
     output_av.parent.mkdir(parents=True, exist_ok=True)
     output_av.write_bytes(av_out)
@@ -482,9 +647,9 @@ def build_avcam(input_av: Path, output_av: Path, zig: str, *, include_ff_proxy_h
         "input_sha256": sha_bytes(raw),
         "output_sha256": sha_bytes(bytes(av_out)),
         "section_bytes": len(sec_data),
-        "descriptors_count": 103,
-        "hevc_profiles_count": 46,
-        "avc_profiles_count": 57,
+        "descriptors_count": 153,
+        "hevc_profiles_count": 76,
+        "avc_profiles_count": 77,
     }
 
 
@@ -688,6 +853,16 @@ def build_cp(
             "og_cp_r356_yc_capture_hold", "og_cp_r356_yc_commit_live", "og_cp_r356_on_commit",
             "og_cp_r356_4slot_proxy", "og_cp_r356_tcalc_proxy",
             "og_cp_apply_4slot_proxy_target", "og_cp_r356_tcalc_proxy_target",
+            "lenswb_wb_bridge", "lenswb_wb_bridge_target",
+            "blbt_cap_start_bridge", "blbt_cap_start_bridge_target",
+            "blbt_cap_end_bridge", "blbt_cap_end_bridge_target",
+            "blbt_split_sec_bridge", "blbt_split_sec_bridge_target",
+            "blbt_nonsplit_start_bridge", "blbt_nonsplit_start_bridge_target",
+            "blbt_timer_stop_bridge", "blbt_timer_stop_bridge_target",
+            "blbt_cap_reject_bridge", "blbt_cap_reject_bridge_target",
+            "blbt_end_raw_seq_bridge", "blbt_end_raw_seq_bridge_target",
+            "es_maxtv1_bridge", "es_maxtv1_bridge_target",
+            "es_maxtv2_bridge", "es_maxtv2_bridge_target",
             "og_cp_ddx_project", "og_cp_ddx_load_hook", "og_cp_ddx_invalidate_obj",
         ]
         cp_elf = work / "og_cp.elf"
@@ -749,15 +924,58 @@ def build_cp(
         guard_code = ELFFile(io.BytesIO(r324_guard_elf.read_bytes())).get_section_by_name(".r324_guard").data()
         assert len(guard_code) <= 0x40 and len(guard_code) % 2 == 0
 
+        # S&Q 4KFF: In-place 38 B Thumb-2 patch of R356 25-gate checker Gates 0x10 & 0x11
+        # (0x00110d86..0x00110dac, 0 B cave cost; feature CRC @ 0x11afdc recomputed below):
+        # allow (sq=0, crank=0) and (sq=1, crank=7 [50/60fps]); reject sq>=2 or mismatched crank.
+        sq_gate_S = work / "r356_sq_gate.S"
+        sq_gate_S.write_text(
+            ".syntax unified\n.thumb\n.cpu cortex-a9\n"
+            '.section .r356_sq_gate,"ax",%progbits\n'
+            ".global r356_sq_gate_patch\n"
+            "r356_sq_gate_patch:\n"
+            "    ldr.w   r1, [r0, #0x380]\n"
+            "    cmp     r1, #1\n"
+            "    mov.w   fp, #0x10\n"
+            "    mov     ip, r1\n"
+            "    bhi.w   r356_gate_fail\n"
+            "    movw    r2, #0x11d8\n"
+            "    ldr     r2, [r0, r2]\n"
+            "    rsb.w   r1, r1, r1, lsl #3\n"
+            "    cmp     r2, r1\n"
+            "    mov.w   fp, #0x11\n"
+            "    mov     ip, r2\n"
+            "    bne.w   r356_gate_fail\n",
+            encoding="ascii",
+        )
+        sq_gate_ld = work / "r356_sq_gate.ld"
+        sq_gate_ld.write_text(
+            "r356_gate_fail = 0x00110c35;\n"
+            "SECTIONS {\n"
+            "  .r356_sq_gate 0x00110d86 : { KEEP(*(.r356_sq_gate)) }\n"
+            '  ASSERT(. == 0x00110dac, "r356_sq_gate must be exactly 38 B")\n'
+            "  /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.note*) *(.comment*) }\n"
+            "}\n",
+            encoding="ascii",
+        )
+        sq_gate_elf = work / "r356_sq_gate.elf"
+        run_cmd([
+            zig, "cc", "-target", "thumb-freestanding-eabi", "-mcpu=cortex_a9", "-mthumb",
+            "-ffreestanding", "-nostdlib", "-Wl,--build-id=none,-e,r356_sq_gate_patch",
+            "-Wl,-T," + str(sq_gate_ld), str(sq_gate_S), "-o", str(sq_gate_elf),
+        ])
+        sq_gate_bytes = ELFFile(io.BytesIO(sq_gate_elf.read_bytes())).get_section_by_name(".r356_sq_gate").data()
+        assert len(sq_gate_bytes) == 38, len(sq_gate_bytes)
+
         # Optional Unified CP Extension: Native 17^3 VFX MLUT 3D-LUT + 5.8K PAL 50p (0x0882)
+        # + DCAL + WFM2 + HSB + CDNG + ARRI/RED Custom Log + LensWB + Bulb Timer + Fast E-Shutter + LTC TC
         EXT_HELPER_VA = 0x01045670
         EXT_TEXT_VA = 0x010457A0
         EXT_TEXT_HI = 0x01045B00
         SHUTTER_EXT_VA = 0x01045B00
         SHUTTER_EXT_HI = 0x01046000
         EXT_PAYLOAD = 0x01048000
-        EXT_STREAM_VA = 0x02AF8000
-        EXT_STREAM_SZ = 0x00008000
+        EXT_STREAM_VA = 0x02AF0000
+        EXT_STREAM_SZ = 0x00010000
         EXT_BSS_VA = 0x01566000
         ext_bundle: dict | None = None
         if include_cp_ext:
@@ -826,11 +1044,30 @@ def build_cp(
                     "cdng_cmd4000_main_bridge", "cdng_cmd4000_pre_bridge",
                     "cdng_cp_ipc_precheck", "cdng_cp_ipc_handle",
                 ])
+            ext_roots.extend([
+                "custom_log_gamma_bridge", "custom_log_matrix_bridge",
+                "custom_log_cmd4000_main_tramp", "custom_log_cmd4000_pre_tramp",
+                "lenswb_cp_wb_tramp", "lenswb_cp_on_lens_wb", "lenswb_cp_handle_rx", "lenswb_cp_boot_init",
+                "ltc_tc_cp_boot_init", "ltc_tc_cp_handle_rx",
+                "blbt_cp_boot_init", "blbt_cp_handle_rx",
+                "blbt_cap_start_tramp", "blbt_cap_end_tramp", "blbt_split_sec_tramp",
+                "blbt_nonsplit_start_tramp", "blbt_timer_stop_tramp",
+                "blbt_cap_reject_tramp", "blbt_end_raw_seq_tramp",
+                "es_is_elec_shutter", "es_is_uncompressed_raw", "es_dynamic_max_tv",
+                "es_gate_d6a_tramp", "es_ae_9c_tramp", "es_ae_ceiling1_tramp", "es_ae_ceiling2_tramp",
+                "es_manual_max_tv_tramp", "es_2c9138_tramp", "es_2c9236_tramp", "es_2c9888_tramp",
+                "es_maxtv1_tramp", "es_maxtv2_tramp",
+            ])
 
             dcal_dir = HERE.parent / "display-color-calibration"
             wfm2_dir = HERE.parent / "exposure-waveform-v2"
             hsb_dir = HERE.parent / "high-speed-burst"
             cdng_dir = HERE.parent / "cinemadng-raw-video"
+            arri_red_dir = HERE.parent / "arri-red-custom-log"
+            lenswb_dir = HERE.parent / "third-party-lens-wb"
+            ltc_dir = HERE.parent / "ltc-timecode-jam-sync"
+            blbt_dir = HERE.parent / "bulb-timer"
+            es_dir = HERE.parent / "fast-electronic-shutter"
             CDNG_GATES_VA = 0x00F31FB0
             CDNG_GATES_HI = 0x00F32000
 
@@ -839,8 +1076,16 @@ def build_cp(
                 str(HERE / "hs58k_catalog.c"), str(HERE / "hs58k_hooks.S"),
                 str(HERE / "hs58k_splitee.c"), str(HERE / "hs58k_pipeline.c"), str(HERE / "hs58k_pipeline_hooks.S"),
                 str(dcal_dir / "dcal_cp.c"), str(dcal_dir / "dcal_cp_hooks.S"),
+                str(arri_red_dir / "custom_log_cp.c"), str(arri_red_dir / "custom_log_cp_hooks.S"),
+                str(lenswb_dir / "lenswb_cp.c"), str(lenswb_dir / "lenswb_cp_hooks.S"),
+                str(ltc_dir / "ltc_tc_cp.c"),
+                str(blbt_dir / "bulb_timer_cp.c"), str(blbt_dir / "bulb_timer_cp_hooks.S"),
+                str(es_dir / "es_cp.c"), str(es_dir / "es_cp_hooks.S"),
             ]
-            ext_inc_dirs = [str(HERE), str(dcal_dir)]
+            ext_inc_dirs = [
+                str(HERE), str(dcal_dir), str(arri_red_dir),
+                str(lenswb_dir), str(ltc_dir), str(blbt_dir), str(es_dir),
+            ]
             if include_autoreview_cl:
                 ext_sources.extend([str(HERE / "autoreview_cl.c"), str(HERE / "autoreview_cl_hooks.S")])
             if include_wfm2:
@@ -853,9 +1098,11 @@ def build_cp(
                 ext_sources.extend([str(cdng_dir / "cdng_cp.c"), str(cdng_dir / "cdng_cp_hooks.S")])
                 ext_inc_dirs.append(str(cdng_dir))
 
-            # Mainline CMD 0x4000 chains hsb -> cdng -> dcal_cmd4000_*_tramp -> og_gate.
-            # When building without both HSB and CDNG, emit minimal 16 B bridges into work dir.
-            cmd4000_ld_syms = ""
+            # Mainline CMD 0x4000 chains hsb -> cdng -> custom_log -> dcal_cmd4000_*_tramp -> og_gate.
+            cmd4000_ld_syms = (
+                "custom_log_cmd4000_main_next_sym = dcal_cmd4000_main_tramp | 1;\n"
+                "custom_log_cmd4000_pre_next_sym  = dcal_cmd4000_pre_tramp | 1;\n"
+            )
             if include_hsb:
                 cmd4000_main_head = "hsb_cmd4000_main_bridge"
                 cmd4000_pre_head = "hsb_cmd4000_pre_bridge"
@@ -863,20 +1110,20 @@ def build_cp(
                     cmd4000_ld_syms += (
                         "hsb_cmd4000_main_next_sym  = cdng_cmd4000_main_bridge | 1;\n"
                         "hsb_cmd4000_pre_next_sym   = cdng_cmd4000_pre_bridge | 1;\n"
-                        "cdng_cmd4000_main_next_sym = dcal_cmd4000_main_tramp | 1;\n"
-                        "cdng_cmd4000_pre_next_sym  = dcal_cmd4000_pre_tramp | 1;\n"
+                        "cdng_cmd4000_main_next_sym = custom_log_cmd4000_main_tramp | 1;\n"
+                        "cdng_cmd4000_pre_next_sym  = custom_log_cmd4000_pre_tramp | 1;\n"
                     )
                 else:
                     cmd4000_ld_syms += (
-                        "hsb_cmd4000_main_next_sym  = dcal_cmd4000_main_tramp | 1;\n"
-                        "hsb_cmd4000_pre_next_sym   = dcal_cmd4000_pre_tramp | 1;\n"
+                        "hsb_cmd4000_main_next_sym  = custom_log_cmd4000_main_tramp | 1;\n"
+                        "hsb_cmd4000_pre_next_sym   = custom_log_cmd4000_pre_tramp | 1;\n"
                     )
             elif include_cdng:
                 cmd4000_main_head = "cdng_cmd4000_main_bridge"
                 cmd4000_pre_head = "cdng_cmd4000_pre_bridge"
                 cmd4000_ld_syms += (
-                    "cdng_cmd4000_main_next_sym = dcal_cmd4000_main_tramp | 1;\n"
-                    "cdng_cmd4000_pre_next_sym  = dcal_cmd4000_pre_tramp | 1;\n"
+                    "cdng_cmd4000_main_next_sym = custom_log_cmd4000_main_tramp | 1;\n"
+                    "cdng_cmd4000_pre_next_sym  = custom_log_cmd4000_pre_tramp | 1;\n"
                 )
             else:
                 cmd4000_main_head = "dcal_standalone_cmd4000_main_bridge"
@@ -887,9 +1134,9 @@ def build_cp(
                     ".syntax unified\n.arch armv7-a\n.thumb\n"
                     '.section .text.vfx_mlut_bridges,"ax",%progbits\n'
                     ".global dcal_standalone_cmd4000_main_bridge\n.thumb_func\n"
-                    "dcal_standalone_cmd4000_main_bridge:\n    ldr.w pc, 1f\n    .balign 4\n1:  .word dcal_cmd4000_main_tramp\n"
+                    "dcal_standalone_cmd4000_main_bridge:\n    ldr.w pc, 1f\n    .balign 4\n1:  .word custom_log_cmd4000_main_tramp\n"
                     ".global dcal_standalone_cmd4000_pre_bridge\n.thumb_func\n"
-                    "dcal_standalone_cmd4000_pre_bridge:\n    ldr.w pc, 1f\n    .balign 4\n1:  .word dcal_cmd4000_pre_tramp\n",
+                    "dcal_standalone_cmd4000_pre_bridge:\n    ldr.w pc, 1f\n    .balign 4\n1:  .word custom_log_cmd4000_pre_tramp\n",
                     encoding="ascii",
                 )
                 ext_sources.append(str(dcal_br_S))
@@ -998,7 +1245,20 @@ def build_cp(
                 data = sec.data()
                 assert sec["sh_addr"] == lo and lo + len(data) <= hi, (sname, hex(sec["sh_addr"]), len(data), hex(hi))
                 sb_slots.append((sname, lo, hi, data))
-            shutter_bundle = {"syms": sb_syms, "slots": sb_slots}
+            sb_bss = sb_elf.get_section_by_name(".bss")
+            assert sb_bss is not None, "cp_shutter_burst.elf missing .bss section"
+            sb_bss_va = int(sb_bss["sh_addr"])
+            sb_bss_sz = int(sb_bss["sh_size"])
+            sb_bss_end = sb_bss_va + sb_bss_sz
+            BUFFER_AUDIT_PROGRESS_VA = 0x01564FA0
+            assert sb_bss_va == 0x01564A84 and sb_bss_end <= BUFFER_AUDIT_PROGRESS_VA, (
+                f"cp_shutter_burst .bss {sb_bss_va:#x}..{sb_bss_end:#x} collided with "
+                f"buffer_audit progress[2] @ {BUFFER_AUDIT_PROGRESS_VA:#x}!"
+            )
+            shutter_bundle = {
+                "syms": sb_syms, "slots": sb_slots,
+                "bss": {"va": hex(sb_bss_va), "bytes": sb_bss_sz, "end": hex(sb_bss_end), "limit": hex(BUFFER_AUDIT_PROGRESS_VA)},
+            }
 
         gamma_slot_writes: list[tuple[int, int, bytes, dict]] = []
         if include_gamma_endpoints:
@@ -1077,6 +1337,11 @@ def build_cp(
         cp_out[0x110FAE - CP_BASE:0x110FB2 - CP_BASE] = mov_r1_6000
         cp_out[0x110FBE - CP_BASE:0x110FC2 - CP_BASE] = mov_r2_6000
         struct.pack_into("<II", cp_out, 0x110FE4 - CP_BASE, CP_RX_LO, combined_rx_crc)
+
+    # S&Q 4KFF: In-place 38 B Thumb-2 patch of R356 Gate 0x10/0x11 (0x00110d86..0x00110dac)
+    sq_gate_expect = bytes.fromhex("d0f8801300294ff0100b4fea010c7ff44eaf41f2d811415800294ff0110b4fea010c7ff444af")
+    if cp_out[0x110D86 - CP_BASE:0x110DAC - CP_BASE] == sq_gate_expect:
+        cp_out[0x110D86 - CP_BASE:0x110DAC - CP_BASE] = sq_gate_bytes
 
     nop2 = bytes.fromhex("00bf")
     hook_specs = [
@@ -1174,7 +1439,7 @@ def build_cp(
 
         put_ext(0x001086D4, "0000a0e300f020e3706194e5011ba0e3", ext_bundle["eb_entry"])
         put_ext(0x00574D30, "e60e00eb", arm_branch(0x00574D30, post_mmu_va, link=True))
-        put_ext(0x00D6EEB4, "00809d02", struct.pack("<I", 0x029D0000))
+        put_ext(0x00D6EEB4, "00809d02", struct.pack("<I", 0x029C8000))
         put_ext(0x0012814C, "f4ff5100", struct.pack("<I", 0x00522000))
         put_ext(0x001083EC, "ff1f04e3", struct.pack("<I", 0xE3031FFF))
         put_ext(0x00574CE4, "f43f05e3", struct.pack("<I", 0xE3063800))
@@ -1186,10 +1451,20 @@ def build_cp(
         cp_out[EXT_TEXT_VA - CP_BASE:EXT_TEXT_VA - CP_BASE + len(ext_bundle["er_text"])] = ext_bundle["er_text"]
         cp_out[EXT_PAYLOAD - CP_BASE:EXT_PAYLOAD - CP_BASE + len(ext_bundle["er_stream"])] = ext_bundle["er_stream"]
 
-        # Bind .og_cp_gates3_code jump targets -> k60_4kff_apply_4slot & k60_4kff_tcalc_patch in .stream
+        # Bind .og_cp_gates3_code jump targets -> .stream (4KFF Log split, LensWB, Bulb Timer, Fast E-Shutter)
         for slot_sym, target_sym in (
-            ("og_cp_apply_4slot_proxy_target", "k60_4kff_apply_4slot"),
-            ("og_cp_r356_tcalc_proxy_target", "k60_4kff_tcalc_patch"),
+            ("og_cp_apply_4slot_proxy_target",    "k60_4kff_apply_4slot"),
+            ("og_cp_r356_tcalc_proxy_target",     "k60_4kff_tcalc_patch"),
+            ("lenswb_wb_bridge_target",           "lenswb_cp_wb_tramp"),
+            ("blbt_cap_start_bridge_target",      "blbt_cap_start_tramp"),
+            ("blbt_cap_end_bridge_target",        "blbt_cap_end_tramp"),
+            ("blbt_split_sec_bridge_target",      "blbt_split_sec_tramp"),
+            ("blbt_nonsplit_start_bridge_target", "blbt_nonsplit_start_tramp"),
+            ("blbt_timer_stop_bridge_target",     "blbt_timer_stop_tramp"),
+            ("blbt_cap_reject_bridge_target",     "blbt_cap_reject_tramp"),
+            ("blbt_end_raw_seq_bridge_target",    "blbt_end_raw_seq_tramp"),
+            ("es_maxtv1_bridge_target",           "es_maxtv1_tramp"),
+            ("es_maxtv2_bridge_target",           "es_maxtv2_tramp"),
         ):
             slot_va = syms[slot_sym]
             target_va = er_syms[target_sym] | 1
@@ -1315,12 +1590,16 @@ def build_cp(
         ):
             put_ext(va, old_hex, thumb_branch(va, er_syms[sym_name], link=True))
 
-        # Auto Review (PreReview) Custom Creative Look fix (v6.39, zero CRC impact on 0x00118000..0x0011e000)
+        # Auto Review (PreReview) Custom Creative Look fix (zero CRC impact on 0x00118000..0x0011e000)
         if include_autoreview_cl:
             put_ext(0x0079D918, "f0b503af", thumb_branch(0x0079D918, er_syms["arcl_prereview_tone_bridge"], link=False))
             put_ext(0x0022325C, "82f1b099", thumb_branch(0x0022325C, er_syms["arcl_prereview_grid_bridge"], link=False))
 
-        # Real-Time Exposure Waveform V2 CP hooks (ported from Hearts-Ace/sony-a7r5-custom-firmware)
+        # Native ISP frontend ARRI LogC3/AWG3 (mode 1) & RED Log3G10/RWG (mode 2) hooks
+        put_ext(0x003D072A, "00290d91", thumb_branch(0x003D072A, er_syms["custom_log_gamma_bridge"], link=False))
+        put_ext(0x006A4D4A, "f0b503af", thumb_branch(0x006A4D4A, er_syms["custom_log_matrix_bridge"], link=False))
+
+        # Real-Time Exposure Waveform V2 + CP IPC (0xe9 LTC / 0xe8 WFM2 / 0xe7 LensWB / 0xe6 BulbTimer) hooks
         if include_wfm2:
             for sym_name, va, is_bl, old_hex in (
                 ("wfm2_cp_opd_publish_bridge", 0x002B402A, True,  "88f850a6"),
@@ -1330,6 +1609,38 @@ def build_cp(
                 ("wfm2_cp_orient_rx_bridge",   0x00425EFA, False, "25f07040"),
             ):
                 put_ext(va, old_hex, thumb_branch(va, er_syms[sym_name], link=is_bl))
+
+        # Per-Lens WB Transmittance Compensation (Method 27 / LENSWB)
+        put_ext(0x00982CF0, "2080b0bd", thumb_branch(0x00982CF0, syms["lenswb_wb_bridge"], link=False))
+
+        # Mechanical/EFCS Bulb Timer 2..900s (Method 28 / BLBT)
+        for blbt_sym, blbt_va, is_bl, blbt_old in (
+            ("blbt_cap_start_bridge",      0x003F079A, True,  "15f29cf7"),
+            ("blbt_cap_end_bridge",        0x003F0B84, False, "47f65821"),
+            ("blbt_split_sec_bridge",      0x00407674, True,  "b0f86650"),
+            ("blbt_nonsplit_start_bridge", 0x0040754A, True,  "1df035f8"),
+            ("blbt_timer_stop_bridge",     0x00A0BAA4, True,  "07f0f1fa"),
+            ("blbt_cap_reject_bridge",     0x003F0AD8, True,  "24f258f4"),
+            ("blbt_end_raw_seq_bridge",    0x003F14E8, True,  "03f08afc"),
+        ):
+            put_ext(blbt_va, blbt_old, thumb_branch(blbt_va, syms[blbt_sym], link=is_bl))
+        put_ext(0x00407740, "01d1", bytes.fromhex("00bf"))
+
+        # Native Electronic Shutter Fast Tv 1/10000 - 1/25600 (Method 29)
+        if include_hsb:
+            for es_va, es_old in (
+                (0x0077E75C, "4af2ce40"),
+                (0x002CC00A, "adf89c80"),
+                (0x002CC424, "adf89440"),
+                (0x002CC72E, "adf89460"),
+                (0x002E6A50, "27f81e5c"),
+                (0x002C9138, "4af2ce41"),
+                (0x002C9236, "c0f24810"),
+                (0x002C9888, "4af2ce40"),
+            ):
+                put_ext(es_va, es_old, thumb_branch(es_va, er_syms["hsb_opt_dispatch_bridge"], link=True))
+            put_ext(0x0077DE54, "02460198", thumb_branch(0x0077DE54, syms["es_maxtv1_bridge"], link=False))
+            put_ext(0x0077DE7E, "8c460246", thumb_branch(0x0077DE7E, syms["es_maxtv2_bridge"], link=False))
 
         for va in (0x00BF27FC, 0x00BF28B0):
             put_ext(va, "45916c00", struct.pack("<I", er_syms["k60_stream_query"] | 1))

@@ -76,13 +76,16 @@ cdng_submenu_disabled_caution_hook:
     .type cdng_rec_start_272e738_hook, %function
 cdng_rec_start_272e738_hook:
     stp  x29, x30, [sp, #-16]!
-    bl   ap_cdng_on_rec_trigger
-    mov  w16, w0
+    bl   cdng_try_rec_trigger
+    cbnz w0, 1f
+#ifdef STAGE1C_DREC_4KFF
+    bl   drec_4kff_on_272e738_pre
+#endif
     ldp  x29, x30, [sp], #16
-    cbnz w16, 1f
     stp  x29, x30, [sp, #-0x90]!
     b    stock_rec_272e738_cont
 1:
+    ldp  x29, x30, [sp], #16
     ret
     .size cdng_rec_start_272e738_hook, .-cdng_rec_start_272e738_hook
 

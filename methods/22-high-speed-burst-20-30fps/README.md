@@ -56,6 +56,7 @@ PreAlloc 50->2 ms (0x003F3EAA) + ReleaseLock 0x80 无竞态脉宽恢复"]
 - **双卡槽无损压缩 RAW（S/M/L）精确识别**：直接解析未折叠双卡槽流格式（`+0x53E8/+0x53ED` 与 `+0x53F0/+0x53F5`），同步提升 `SelectStillSensorMode` 与 `SyncTask` 至原生 12-bit 模式；混插未压缩 RAW 时自动安全回退原厂 14-bit。
 - **SGC1 安全行底与硬件曝光快门声联动**：首张（Shot 1）保留原厂模式切入稳定期，第 2 张起以 `div=2` 作用域化 `Short-V`（FF `360` 对 / `4.90 ms`，APS-C `312` 对 / `4.23 ms`）杜绝底部 SGC1 条带；并配合[方法 06（自定义快门声）](../06-custom-sounds/README.md)的 CP 硬件曝光时间戳 `W(0x0143ac88)` 同步，使连拍电子快门声跟随真实物理曝光平稳触发。
 - **App / 远控连接自动暂退原厂连拍（无缝避让，零配置改动）**：`hsb_ap.c` 通过无锁 `ap_remote_app_active()`（`ap_power_opt.c` 6 个正向活跃会话标量，不含反向极性 `ptp_ip_connect_state`）监测 **Creators' App / Imaging Edge Mobile / 后台与单传模式 / USB-MFi / PC Remote** 活跃连接；连接期间自动向 CP 下发 `HSB_OP_SET_MODE(0)` 暂退原厂连拍以保证远控/传输稳定（不修改菜单开关显示或 `/setting/hsb.bin`），断开连接后即时恢复已保存的高速连拍配置，稳态零空闲 CP IPC。
+- **与高速电子快门（[方法 29](../29-fast-electronic-shutter/README.md)）12-bit 自动读出协同**：[`hsb_cp.c`](../../native/high-speed-burst/hsb_cp.c) 与 [`hsb_cp_hooks.S`](../../native/high-speed-burst/hsb_cp_hooks.S) 同步支持在电子快门 `Tv > 1/12800 s`（`> 0x1DAA`，`1/16000–1/25600 s` 且非未压缩 RAW、非多帧合成）时自动切换至 IMX710 出厂 12-bit 读出（`0xA100` / `0xA130`），在高速连拍关闭时亦可独立生效，且多路复用同一 8 B 分派桥服务 `es_cp.c`。
 
 ---
 

@@ -80,7 +80,7 @@ X:/SONY_RAW/
 ```
 
 > **使用与介质建议**：
-> - 开启 `RAW视频` 后，冲突的常规文件格式、动态影像设置、S&Q、代理与 APS-C 菜单项会自动置灰互锁；关闭 `RAW视频` 后 100% 恢复原厂菜单与录制行为。
+> - **开启互锁与关闭自动还原**：开启 `RAW视频` 时，[`cdng_menu_hooks.c`](../../native/cinemadng-raw-video/cdng_menu_hooks.c) 与 [`cdng_ap_bridge.c`](../../native/cinemadng-raw-video/cdng_ap_bridge.c) 自动将开启前全部常规视频与 S&Q 格式/帧率/代理/APS-C 配置原子快照至 `/setting/cdng_prev.bin`（`'CDPR'` 校验），同时实时置灰锁定 `文件格式 (MID 34)`、动态影像设置、S&Q、代理与 APS-C 菜单项；关闭 `RAW视频` 后自动无损恢复原厂或自定义视频格式（不再重置回默认 XAVC S 4K），并严格保持原厂 MenuDB `0x03eb07a0` 表字节一致。
 > - **2.3K 24/25/30p DNG** 或 **2.3K–3.5K RDC6 SRAW**：CFexpress Type A 或外置 10 Gbps USB-C SSD（[方法 19](../19-usb-ssd-recording/README.md)）均有充足裕度；
 > - **3.5K OG 50p DNG** 或 **4.6K / 5.8K / 7K RDC6 SRAW**：强烈推荐使用 **CFexpress Type A** 或 **exFAT 格式化 10 Gbps USB-C SSD**（搭配 UASP 32 流 `uas.ko`、Route B 零拷贝 AIO 与 `UPIN 0x80200` 异步 DNG 写环）。
 

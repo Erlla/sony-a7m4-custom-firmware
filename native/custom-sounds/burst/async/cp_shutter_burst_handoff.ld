@@ -20,6 +20,6 @@ SECTIONS {
  .shutter_ext 0x01045b00 : { *(.shutter_ext*) }
  ASSERT(. <= 0x01046000, "shutter_ext reservation exceeded")
  .bss 0x01564a84 (NOLOAD) : { *(.bss*) }
- ASSERT(. <= 0x01565000, "sound BSS padding exceeded")
+ ASSERT(. <= 0x01564fa0, "sound BSS collided with buffer_audit @ 0x01564fa0")
  /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.comment*) *(.ARM.attributes) }
 }

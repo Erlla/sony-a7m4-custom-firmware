@@ -14,6 +14,15 @@ static nanosleep_fn os_sleep;
 static unsigned long tick_thread;
 static uint32_t tick_started;
 
+/* Exported unconditional per-tick seam (0 B .bss, +8 B PH[26] RX) redirected by Stage 1C
+ * (lenswb_tick_bl -> lenswb_tick_poll_hook) so LensWB runs across Still, Movie, RAW ON/OFF,
+ * and Menu open while staying strictly outside og_tick_is_idle() (0 Hz Warm Suspend, 10 Hz idle). */
+__attribute__((noinline))
+void lenswb_tick_poll(void)
+{
+    __asm__ volatile("" ::: "memory");
+}
+
 static void *tick_worker(void *unused)
 {
     (void)unused;
@@ -25,6 +34,7 @@ static void *tick_worker(void *unused)
         ap_tick_set_dt_ms(idle ? 100u : 20u);
         sleep_fn(idle ? &idle_delay : &fast_delay, 0);
         og_movie_adapter_tick();
+        lenswb_tick_poll();
     }
     return 0;
 }

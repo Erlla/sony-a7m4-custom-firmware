@@ -93,6 +93,7 @@ When shooting stills with Custom Creative Look ON and Auto Review enabled on ear
   - Hooks `0x0022325c` to pass stack-copied `q_copy[12] = 6, meta_copy[11] = 3` into `0x0011c4cd`, write `ready[1] = enable`, and resume `0x002233a9` with the exact stock register contract (non-PreReview frames chain unchanged to `0x00ba55c1`);
   - Zero bytes touched inside `0x00118000..0x0011e000` (zero CRC impact). Verified via CP Unicorn emulation and on-camera testing on ILCE-7M4 (`6.39`).
 
-## Dual-Path Root `CLOOK/` Import
+## Dual-Path Root `CLOOK/` Import & Cross-Mode Color Isolation
 
-Alongside `PRIVATE/M4ROOT/GENERAL/LUT/` (and CFexpress `M4ROOT/GENERAL/LUT/`), unified mainline (`ap_media_dual_paths.c`) scans a root **`CLOOK/`** folder on both SD and CFexpress Type A cards with case-insensitive deduplication (`CLOOK/` takes precedence).
+- **Dual-path root `CLOOK/` import**: Alongside `PRIVATE/M4ROOT/GENERAL/LUT/` (and CFexpress `M4ROOT/GENERAL/LUT/`), unified mainline (`ap_media_dual_paths.c`) scans a root **`CLOOK/`** folder on both SD and CFexpress Type A cards with case-insensitive deduplication (`CLOOK/` takes precedence).
+- **Isolation across Video Log Shooting & Album Playback**: When returning to Still mode after Movie Log Shooting (including S-Log3 and [Method 25: ARRI / RED Log](../25-arri-red-custom-log/README.en.md)) or Album playback, `ap_lut_uipc.c` gates `Bulk4063` Custom CL resync strictly to live shooting (`REC_STILL` / `REC_MOVIE`) and restores Still Custom Creative Look state cleanly via `CMD 0x4057` without cross-contaminating Video `Select LUT`.

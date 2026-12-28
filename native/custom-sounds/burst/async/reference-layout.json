@@ -18,7 +18,8 @@
     "padded_frames_24khz": 10819,
     "padded_duration_ms": 450.79,
     "capacity_guard_bytes": 64,
-    "focus_slot_passthrough": true
+    "focus_slot_passthrough": true,
+    "csnd_100ms_policy_cadence_patches": ["0x09049108", "0x08fb0cc4", "0x08fb06d8"]
   },
   "cp": {
     "sources": [
@@ -50,7 +51,7 @@
       {"name": ".gates", "range": "0x00ba55e0..0x00ba5640", "permission": "RX (.rodata padding AP=7 XN=0)"},
       {"name": ".resgate", "range": "0x00ba58c0..0x00ba58e4", "permission": "RX (.rodata padding AP=7 XN=0; stops strictly before aspect_prereview_resident @ 0x00ba58e4..0x00ba5900)"},
       {"name": ".shutter_ext", "range": "0x01045b00..0x01046000", "permission": "RWX (boot-mapped 0x01045000, disjoint from cp_ext .text 0x010457a0..0x01045b00)"},
-      {"name": ".bss", "range": "0x01564a84..0x01565000", "permission": "RW (1336 B used <= 1404 B: async rewind + HW-exposure sync state)"}
+      {"name": ".bss", "range": "0x01564a84..0x01564fa0", "permission": "RW (strictly <= 0x01564fa0, zero overlap with buffer_audit @ 0x01564fa0; CAP=16 ring + async rewind + HW-exposure sync state)"}
     ],
     "hw_exposure_burst_sync": {
       "exp_ts_addr": "0x0143ac88",

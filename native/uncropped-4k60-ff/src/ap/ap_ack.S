@@ -106,7 +106,12 @@ r357_hs_ff_desc_ptr:
     ret
 .size r357_hs_ff_desc_ptr, .-r357_hs_ff_desc_ptr
 
-/* 1. mf_um_get tail @ 0x93066e4 (w0 = native_get(), stack has [sp]=[x29, x30]) */
+/* 1. mf_um_get tail @ 0x93066e4 (w0 = native_get(), stack has [sp]=[x29, x30])
+ *    Placed in .text.r359_ext (post-r357_menu34_array) to keep r357_menu34_array pinned at 0x09382de0.
+ *    In True S&Q when rs->loaded && rs->wanted==1 (even with fs->applied==0 at 1..30fps),
+ *    keep highlighting 0x60003504/0x70003504 for native_get() in {6,7}. */
+.section .text.r359_ext,"ax",%progbits
+.p2align 2
 .global r357_mf_um_get_tail
 .hidden r357_mf_um_get_tail
 .type r357_mf_um_get_tail, %function
@@ -116,7 +121,27 @@ r357_mf_um_get_tail:
     ldp  w9, w8, [x8]           /* w9 = phase, w8 = applied */
     cmp  w9, #3
     b.eq .Lget_ret
+    cbnz w8, .Lget_map
+    cmp  w0, #7
+    b.eq .Lget_chk_sq
+    cmp  w0, #6
+    b.ne .Lget_ret
+.Lget_chk_sq:
+    adrp x8, r312_restore_sym
+    add  x8, x8, :lo12:r312_restore_sym
+    ldp  w9, w8, [x8]           /* w9 = rs->loaded, w8 = rs->wanted */
+    cbz  w9, .Lget_ret
+    cmp  w8, #1
+    b.ne .Lget_ret
+    stp  x29, x30, [sp, #-0x20]!
+    mov  x29, sp
+    str  w0, [sp, #0x10]
+    bl   r359_is_sq_movie_mode
+    mov  w8, w0
+    ldr  w0, [sp, #0x10]
+    ldp  x29, x30, [sp], #0x20
     cbz  w8, .Lget_ret
+.Lget_map:
     cmp  w0, #7
     b.ne .Lget_chk6
     mov  w0, #0x3504
@@ -130,6 +155,8 @@ r357_mf_um_get_tail:
 .Lget_ret:
     b    mf_um_get_epilogue
 .size r357_mf_um_get_tail, .-r357_mf_um_get_tail
+.text
+.p2align 2
 
 /* 2. old_commit @ 0x930d1b0 (w0 = alias): 0x1606 -> (1,7,0,0x89), 0x1607 -> (1,6,0,0x88) */
 .global r357_old_commit
@@ -317,6 +344,11 @@ r357_call_file_tramp:
     b    native_np_call_file
 .size r357_call_file_tramp, .-r357_call_file_tramp
 
+/* Placed in .text.r359_ext to keep r357_menu34_array pinned at 0x09382de0.
+ * In True S&Q, skip np_call_frame (0x52f/0x530) & np_call_record (0x537/0x53a)
+ * so activating 4KFF in S&Q never clobbers Normal Movie FPS/bitrate PRMs! */
+.section .text.r359_ext,"ax",%progbits
+.p2align 2
 .global r357_check_file_1
 .hidden r357_check_file_1
 .type r357_check_file_1, %function
@@ -327,10 +359,20 @@ r357_check_file_1:
     bl   r357_target_file
     ldr  w8, [sp, #0x10]
     cmp  w8, w0
+    b.ne .Lcf1_mismatch
+    bl   r359_is_sq_movie_mode
+    cbnz w0, .Lcf1_sq_done
     ldp  x29, x30, [sp], #0x20
-    b.ne actions_mismatch
     b    actions_after_file_ok
+.Lcf1_sq_done:
+    ldp  x29, x30, [sp], #0x20
+    b    actions_after_rec60_ok
+.Lcf1_mismatch:
+    ldp  x29, x30, [sp], #0x20
+    b    actions_mismatch
 .size r357_check_file_1, .-r357_check_file_1
+.text
+.p2align 2
 
 .global r357_check_file_2
 .hidden r357_check_file_2
@@ -648,8 +690,12 @@ r357_r_po_obs_rec:
 .size r357_r_po_obs_rec, .-r357_r_po_obs_rec
 
 /* 11. movie_after @ 0x930ab08 (w0 = nu_native_file_get()):
- *     Check file == target_file, active frame_rate <= 1, active rec60 == r359_target_rec60().
+ *     Normal Movie: check file == target_file, active frame_rate <= 1, active rec60 == r359_target_rec60().
+ *     True S&Q: check file == target_file & r359_is_ff_frame_rate() (PRM 0x055c in {4,5}), never reading Normal PRMs!
+ *     Placed in .text.r359_ext to keep r357_menu34_array pinned at 0x09382de0.
  */
+.section .text.r359_ext,"ax",%progbits
+.p2align 2
 .global r357_movie_after_check
 .hidden r357_movie_after_check
 .type r357_movie_after_check, %function
@@ -658,6 +704,8 @@ r357_movie_after_check:
     bl   r357_target_file
     cmp  w20, w0
     b.ne movie_after_fail
+    bl   r359_is_sq_movie_mode
+    cbnz w0, .Lma_sq
     bl   r357_snapshot_frame_get
     cmp  w0, #1
     b.hi movie_after_fail
@@ -667,7 +715,13 @@ r357_movie_after_check:
     cmp  w20, w0
     b.ne movie_after_fail
     b    movie_after_pass
+.Lma_sq:
+    bl   r359_is_ff_frame_rate
+    cbz  w0, movie_after_fail
+    b    movie_after_pass
 .size r357_movie_after_check, .-r357_movie_after_check
+.text
+.p2align 2
 
 /* 12. Rollback file checks (0x9308360, 0x9308424, 0x930860c, 0x9308650): accept file 6 or 7 */
 .global r357_rb_check1
@@ -710,13 +764,21 @@ r357_rb_check4:
     b    rb4_ne
 .size r357_rb_check4, .-r357_rb_check4
 
-/* 13. AP->MPR lineage stamper @ 0x930b6c0: accept ALL 7 (vpc, vq) profiles x {7=60p, 5=50p}.
+/* 13. AP->MPR lineage stamper @ 0x930b6c0 (placed in .text.r359_ext post-menu34_array):
+ *     - is_sq [x3+0x3c] == 0 (Normal Movie): unchanged 10 (vpc, vq) profiles x {7=60p, 5=50p}.
+ *     - is_sq [x3+0x3c] == 1 (True S&Q): require cap_fps [x3+0x198] in {50, 60},
+ *       rec_fps [x3+0x180] in {0, 2, 3, 5, 7}, and verified S&Q 4K (vpc, vq) tuples.
+ *     - is_sq >= 2 (Timelapse): strictly reject (ap_lineage_miss).
  *     Uses ONLY w11, w14 (both dead at 0x930b6c0!).
  */
+.section .text.r359_ext,"ax",%progbits
+.p2align 2
 .global r357_ap_lineage_match
 .hidden r357_ap_lineage_match
 .type r357_ap_lineage_match, %function
 r357_ap_lineage_match:
+    ldr  w11, [x3, #0x3c]       /* is_sq: 0=Normal, 1=S&Q, 2=Timelapse */
+    cbnz w11, .Lapl_sq
     ldr  w11, [x3, #0x180]      /* fps */
     cmp  w11, #7
     b.eq .Lapl_fps_ok
@@ -759,6 +821,71 @@ r357_ap_lineage_match:
     cmp  w14, #0x2c
     b.eq ap_lineage_hit
     b    ap_lineage_miss
+
+.Lapl_sq:
+    cmp  w11, #1
+    b.ne ap_lineage_miss
+    ldr  w11, [x3, #0x198]      /* cap_fps: 50 or 60 ONLY */
+    cmp  w11, #60
+    b.eq .Lapl_sq_cap_ok
+    cmp  w11, #50
+    b.ne ap_lineage_miss
+.Lapl_sq_cap_ok:
+    ldr  w11, [x3, #0x180]      /* rec_fps in {0, 2, 3, 5, 7} */
+    cbz  w11, .Lapl_sq_rec_ok
+    cmp  w11, #2
+    b.eq .Lapl_sq_rec_ok
+    cmp  w11, #3
+    b.eq .Lapl_sq_rec_ok
+    cmp  w11, #5
+    b.eq .Lapl_sq_rec_ok
+    cmp  w11, #7
+    b.ne ap_lineage_miss
+.Lapl_sq_rec_ok:
+    ldr  w11, [x3, #0x178]      /* vpc */
+    ldr  w14, [x3, #0x17c]      /* vq */
+    cmp  w11, #2
+    b.eq .Lapl_sq_vpc27
+    cmp  w11, #7
+    b.ne .Lapl_sq_vpc0
+.Lapl_sq_vpc27:
+    cmp  w14, #0x16             /* 200M */
+    b.eq ap_lineage_hit
+    cmp  w14, #0x25             /* 140M */
+    b.eq ap_lineage_hit
+    cmp  w14, #0x0c             /* 100M */
+    b.eq ap_lineage_hit
+    cmp  w14, #0x0e             /*  50M */
+    b.eq ap_lineage_hit
+    b    ap_lineage_miss
+.Lapl_sq_vpc0:
+    cbnz w11, .Lapl_sq_vpc5
+    cmp  w14, #0x0d             /* 150M */
+    b.eq ap_lineage_hit
+    cmp  w14, #0x0c             /* 100M */
+    b.eq ap_lineage_hit
+    cmp  w14, #0x0a             /*  60M */
+    b.eq ap_lineage_hit
+    cmp  w14, #0x0e             /*  50M */
+    b.eq ap_lineage_hit
+    b    ap_lineage_miss
+.Lapl_sq_vpc5:
+    cmp  w11, #5
+    b.ne ap_lineage_miss
+    cmp  w14, #0x0d             /* 150M */
+    b.eq ap_lineage_hit
+    cmp  w14, #0x0c             /* 100M */
+    b.eq ap_lineage_hit
+    cmp  w14, #0x23             /*  75M */
+    b.eq ap_lineage_hit
+    cmp  w14, #0x0e             /*  50M */
+    b.eq ap_lineage_hit
+    cmp  w14, #0x2c             /*  45M */
+    b.eq ap_lineage_hit
+    cmp  w14, #0x29             /*  30M (PRM 0x0561 raw=27 -> vq=0x29) */
+    b.eq ap_lineage_hit
+    b    ap_lineage_miss
 .size r357_ap_lineage_match, .-r357_ap_lineage_match
+.text
 
 .section .note.GNU-stack,"",%progbits

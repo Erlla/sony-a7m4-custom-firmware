@@ -15,7 +15,8 @@
     "sources": [
       "native/uncropped-4k60-ff/src/ap/ack.h",
       "native/uncropped-4k60-ff/src/ap/r359_ap_ack.c",
-      "native/uncropped-4k60-ff/src/ap/ap_ack.S"
+      "native/uncropped-4k60-ff/src/ap/ap_ack.S",
+      "native/uncropped-4k60-ff/src/ap/direct_rec_4kff_ap.c"
     ],
     "menu_id": 34,
     "prms": {
@@ -32,7 +33,10 @@
       "r350_exit_still_play": "0x346bce0",
       "red_rec_frame_lcd": "0x218e5d8",
       "red_rec_frame_evf": "0x219a1a8",
-      "r357_menu34_array_pinned_va": "0x9382de0"
+      "r357_menu34_array_pinned_va": "0x9382de0",
+      "direct_rec_4kff_ue_check_file7_hooks": ["0x9307608", "0x930b34c"],
+      "direct_rec_4kff_es_flush_pre_hook": "0x01f0591c",
+      "direct_rec_4kff_rec_stop_48_hook": "0x024f1748"
     }
   },
   "infra": {
@@ -126,6 +130,7 @@
   },
   "cp_pipeline_integration": {
     "log_split_src2": "k60_4kff_apply_4slot & k60_4kff_tcalc_patch in native/open-gate/vfx_mlut.c route IMYCO1 LCD/EVF to LUT-applied 1920x1080 SRC2 while recording pure S-Log3 on 3840x2160 SRC1",
-    "stream_select_gate8_tailcall": "k60_stream_select in native/open-gate/hs58k_pipeline_hooks.S unconditionally tail-calls stock 0x0042feb5 with original SP/r7/LR intact so R356 Gate 8 @ 0x00112a8e passes after 5.8K PAL 50p"
+    "stream_select_gate8_tailcall": "k60_stream_select in native/open-gate/hs58k_pipeline_hooks.S unconditionally tail-calls stock 0x0042feb5 with original SP/r7/LR intact so R356 Gate 8 @ 0x00112a8e passes after 5.8K PAL 50p",
+    "sq_4kff_gate_patch": "38 B in-place Thumb-2 patch at 0x00110d86..0x00110dac (R356 Gate 0x10/0x11) admits (sq=0, crank=0) and (sq=1, crank=7 [50/60fps]) while rejecting Timelapse and mismatched crank"
   }
 }

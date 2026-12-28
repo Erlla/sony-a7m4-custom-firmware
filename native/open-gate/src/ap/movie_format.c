@@ -4,6 +4,24 @@
 /* { xavc_s_4k=7, frame_rate_24p=4, quality_24p_100m_422_10=16, frame_rate_25p=3, quality_25p_140m_422_10=14 } */
 const og_native_values og_a7m4_values = { 7u, 4u, 16u, 3u, 14u };
 
+#ifdef AP_MAINLINE_SHARED_UTIL
+int og_mode_is_legacy_og(og_mode m) { return m == OG_4K_32 || m == OG_57K_32; }
+int og_mode_is_35k_og(og_mode m) { return m == OG_35K_HS_OG || m == OG_35K_S_OG; }
+int og_mode_is_og32(og_mode m) { return m >= OG_4K_32 && m <= OG_35K_S_OG; }
+int og_mode_is_35k_hd(og_mode m) { return m == OG_35K_S_HD || m == OG_35K_HS_HD; }
+int og_mode_is_35k(og_mode m) { return m >= OG_35K_HS_OG && m <= OG_35K_HS_HD; }
+int og_mode_is_58k(og_mode m) { return m == OG_58K_HS_4K || m == OG_58K_SI_HD; }
+int og_fps_matches_tv(uint32_t fps, int ntsc)
+{
+    return ntsc ? (fps == 0u || fps == 2u || fps == 4u) : (fps == 1u || fps == 3u);
+}
+int og_valid_legacy_og_quality(uint32_t q, int ntsc)
+{
+    return ntsc ? (q == 16u || q == 18u || q == 22u)
+                : (q == 14u || q == 18u || q == 22u);
+}
+#endif
+
 static const og_movie_profile profiles[OG_MODE_COUNT - 1u] = {
     { OG_4K_32,     3840, 2560 },
     { OG_57K_32,    5760, 3840 },

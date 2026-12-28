@@ -1,4 +1,4 @@
-"""Offline unit tests for OpenGate, 3.5K/5.8K, 4K60 FF, LUT/DCAL/Playback-LUT, USB SSD, Waveform V2, HSB & RAW Video."""
+"""Offline unit tests for video/stills firmware methods (Methods 06..30), UXC builders & native manifests."""
 from __future__ import annotations
 
 import importlib.util
@@ -349,11 +349,11 @@ def test_open_gate_manifest_designs_and_builders():
     assert "0x44e392" in manifest["cp"]["clock_control_guard_hooks"]
     assert manifest["cp"]["rw_shadow_pool"]["drec_cache"] == "0x00117180"
     assert manifest["cp"]["rw_shadow_pool"]["drec_lock"] == "0x0011718c"
-    assert manifest["mpr"]["hooks_count"] == 22
+    assert manifest["mpr"]["hooks_count"] == 24
     assert manifest["mpr"]["comb8_mask_patches"] == 8
-    assert manifest["avcam"]["synthetic_descriptors"] == 103
-    assert manifest["avcam"]["hevc_profiles"] == 46
-    assert manifest["avcam"]["avc_profiles"] == 57
+    assert manifest["avcam"]["synthetic_descriptors"] == 153
+    assert manifest["avcam"]["hevc_profiles"] == 76
+    assert manifest["avcam"]["avc_profiles"] == 77
 
     for rel in (
         manifest["mpr"]["builder"],
@@ -673,7 +673,7 @@ def test_k60_copy1_zero_sp_delta_fix_and_method19_usb_ssd(tmp_path: Path):
     assert layout["verification"]["on_camera_verified"] is True
     assert layout["stage1c_ap_menu"]["zero_custom_osd_or_popup"] is True
     uxc_meta = layout["stage1c_ap_menu"]["uxc_strings"]
-    assert uxc_meta["count"] == 84
+    assert uxc_meta["count"] in (84, 121)
     assert uxc_meta["usb_ssd_count"] == 27
     assert uxc_meta["waveform_level_count"] == 8
     assert uxc_meta["hsb_count"] == 4
@@ -728,10 +728,10 @@ def test_k60_copy1_zero_sp_delta_fix_and_method19_usb_ssd(tmp_path: Path):
     for builder in ("build_uas_kmod.py", "build_usb_ssd_daemon.py", "build_usb_ssd_media.py", "build_usb_ssd_ap_uxc.py"):
         py_compile.compile(str(usb_dir / builder), doraise=True)
 
-    # Round-trip test of shared 84-string UXC extension (Methods 19 + 20 + 22 + 23; sparse holes strictly absent)
+    # Round-trip test of shared UXC extension (Methods 19..30; sparse holes strictly absent)
     og_uxc_mod = _load_module("build_og_uxc_m19", OG_DIR / "build_og_uxc.py")
     usb_ap_mod = _load_module("build_usb_ssd_ap_uxc", usb_dir / "build_usb_ssd_ap_uxc.py")
-    assert len(usb_ap_mod.USB_UXC_STRINGS) == 84
+    assert len(usb_ap_mod.USB_UXC_STRINGS) in (84, 121)
     base_common = _make_synthetic_common_uxc(count=10, first_rid=0x0204E886)
     _, after_og = og_uxc_mod.extend_shared_uxc(base_common, "string_simplifiedchinese.uxc")
     after_usb_sc = usb_ap_mod.extend_usb_uxc_bank(after_og, "string_simplifiedchinese.uxc")
@@ -1033,13 +1033,221 @@ def test_standby_power_opt_method24_and_v665_v674_sync():
     cdng_src = (ROOT / "native/cinemadng-raw-video/cdng_ap_bridge.c").read_text("utf-8")
     assert "cdng_clamp_fps_for_res_comp_tv" in cdng_src and "0x80920865" in cdng_src.lower()
     usb_ap_builder = (ROOT / "native/usb-ssd-recording/build_usb_ssd_ap_uxc.py").read_text("utf-8")
-    assert '"main_cp_power_suspend"' in usb_ap_builder
+    assert "'main_cp_power_suspend'" in usb_ap_builder or '"main_cp_power_suspend"' in usb_ap_builder
     media_builder = (ROOT / "native/usb-ssd-recording/build_usb_ssd_media.py").read_text("utf-8")
     assert "usb_cmn_updatepginfo_write_hook" in media_builder and "0x239C0" in media_builder
 
     # 6. Bonus pre-existing link parity: event_bridge.S PP-ON helpers in lut_gamma_endpoints.c
     lut_ep_src = (ROOT / "native/custom-lut/gamma-endpoints/lut_gamma_endpoints.c").read_text("utf-8")
     assert "og_lut_write_pp_status(" in lut_ep_src and "og_lut_ui_bind_pp_label(" in lut_ep_src
+
+
+def test_methods_25_to_30_and_sq_direct_rec_updates():
+    # 1. Root README feature count (31) and bilingual links for Methods 25..30
+    readme_zh = (ROOT / "README.md").read_text("utf-8")
+    readme_en = (ROOT / "README.en.md").read_text("utf-8")
+    assert "**31 项固件新增功能" in readme_zh
+    assert "**31 custom firmware features" in readme_en
+
+    new_method_dirs = [
+        "methods/25-arri-red-custom-log",
+        "methods/26-double-exposure",
+        "methods/27-third-party-lens-wb",
+        "methods/28-bulb-timer",
+        "methods/29-fast-electronic-shutter",
+        "methods/30-ltc-timecode-jam-sync",
+    ]
+    for mdir in new_method_dirs:
+        zh = f"{mdir}/README.md"
+        en = f"{mdir}/README.en.md"
+        assert (ROOT / zh).exists(), f"Missing {zh}"
+        assert (ROOT / en).exists(), f"Missing {en}"
+        assert zh in readme_zh, f"Missing link to {zh} in README.md"
+        assert en in readme_en, f"Missing link to {en} in README.en.md"
+
+    # 2. Upstream attributions for Uncle-pika (Method 26) & Hearts-Ace (Method 27)
+    for doc_rel in (
+        "README.md",
+        "README.en.md",
+        "REFERENCES.md",
+        "THIRD_PARTY_NOTICES.md",
+        "methods/26-double-exposure/README.md",
+        "methods/26-double-exposure/README.en.md",
+    ):
+        assert "Uncle-pika/A7C2-Full-Screen-Multi-Exposure-Ghost-Overlay" in (ROOT / doc_rel).read_text("utf-8"), doc_rel
+    for doc_rel in (
+        "methods/27-third-party-lens-wb/README.md",
+        "methods/27-third-party-lens-wb/README.en.md",
+    ):
+        assert "Hearts-Ace/sony-a7r5-custom-firmware" in (ROOT / doc_rel).read_text("utf-8"), doc_rel
+
+    # 3. Method 25: Native ISP ARRI LogC3 / AWG3 & RED Log3G10 / RWG
+    log_dir = ROOT / "native" / "arri-red-custom-log"
+    for rel in (
+        "README.md",
+        "reference-layout.json",
+        "gen_custom_log_tables.py",
+        "custom_log_cp.c",
+        "custom_log_cp_hooks.S",
+        "custom_log_tables.h",
+        "log_profile_ap.c",
+    ):
+        assert (log_dir / rel).exists(), f"Missing Method 25 file: {rel}"
+    assert isinstance(json.loads((log_dir / "reference-layout.json").read_text("utf-8")), dict)
+    py_compile.compile(str(log_dir / "gen_custom_log_tables.py"), doraise=True)
+    log_cp_src = (log_dir / "custom_log_cp.c").read_text("utf-8")
+    for sym in ("custom_log_gamma_select", "custom_log_matrix_try", "custom_log_handle_cmd4000"):
+        assert sym in log_cp_src, sym
+    log_ap_src = (log_dir / "log_profile_ap.c").read_text("utf-8")
+    for sym in ("log_profile_gamut_rows", "log_profile_gamut_get", "log_profile_gamut_set", "/setting/log_profile.bin"):
+        assert sym in log_ap_src, sym
+
+    # 4. Method 26: In-Camera Double Exposure & Full-Screen Ghost Overlay
+    dbl_dir = ROOT / "native" / "double-exposure"
+    for rel in (
+        "README.md",
+        "reference-layout.json",
+        "me_dbl_proto.h",
+        "ap/me_dbl_ap.c",
+        "ap/me_dbl_ap.h",
+        "ap/me_dbl_banner.c",
+        "ap/me_dbl_banner.h",
+        "ap/me_dbl_ghost.c",
+        "ap/me_dbl_ghost.h",
+        "daemon/me_dbl_daemon.c",
+        "daemon/me_dbl_exif.c",
+        "daemon/me_dbl_exif.h",
+        "daemon/me_dbl_ghost_render.c",
+        "daemon/me_dbl_ghost_render.h",
+        "daemon/me_dbl_jpeg.c",
+        "daemon/me_dbl_jpeg.h",
+        "daemon/build_me_dbl_daemon.py",
+    ):
+        assert (dbl_dir / rel).exists(), f"Missing Method 26 file: {rel}"
+    assert isinstance(json.loads((dbl_dir / "reference-layout.json").read_text("utf-8")), dict)
+    py_compile.compile(str(dbl_dir / "daemon" / "build_me_dbl_daemon.py"), doraise=True)
+    dbl_proto = (dbl_dir / "me_dbl_proto.h").read_text("utf-8")
+    for sym in ("ME_DBL_RPC_MAGIC", "ME_DBL_GHOST_MAGIC", "ME_DBL_MODE_ADDITIVE"):
+        assert sym in dbl_proto, sym
+    dbl_ap_h = (dbl_dir / "ap" / "me_dbl_ap.h").read_text("utf-8")
+    for sym in ("me_dbl_menu_01f3_get", "me_dbl_menu_01f3_set", "me_dbl_is_cont_burst_mode"):
+        assert sym in dbl_ap_h, sym
+
+    # 5. Method 27: Third-Party Lens WB Compensation
+    lwb_dir = ROOT / "native" / "third-party-lens-wb"
+    for rel in (
+        "README.md",
+        "reference-layout.json",
+        "lenswb_proto.h",
+        "lenswb_ap.c",
+        "lenswb_ap.h",
+        "lenswb_cp.c",
+        "lenswb_cp_hooks.S",
+    ):
+        assert (lwb_dir / rel).exists(), f"Missing Method 27 file: {rel}"
+    assert isinstance(json.loads((lwb_dir / "reference-layout.json").read_text("utf-8")), dict)
+    lwb_proto = (lwb_dir / "lenswb_proto.h").read_text("utf-8")
+    for sym in ("LWB_FILE_MAGIC", "LWB_CP_GAIN_MIN", "LWB_CP_GAIN_MAX", "/setting/LENSWB.BIN"):
+        assert sym in lwb_proto, sym
+    lwb_cp = (lwb_dir / "lenswb_cp.c").read_text("utf-8")
+    for sym in ("lenswb_cp_on_lens_wb", "lenswb_cp_handle_rx"):
+        assert sym in lwb_cp, sym
+
+    # 6. Method 28: Mechanical / EFCS Bulb Timer (2..900 s)
+    blbt_dir = ROOT / "native" / "bulb-timer"
+    for rel in (
+        "README.md",
+        "reference-layout.json",
+        "blbt_proto.h",
+        "blbt_ap.c",
+        "blbt_ap.h",
+        "bulb_timer_cp.c",
+        "bulb_timer_cp_hooks.S",
+    ):
+        assert (blbt_dir / rel).exists(), f"Missing Method 28 file: {rel}"
+    assert isinstance(json.loads((blbt_dir / "reference-layout.json").read_text("utf-8")), dict)
+    blbt_proto = (blbt_dir / "blbt_proto.h").read_text("utf-8")
+    for sym in ("BLBT_MAGIC", "BLBT_SEC_MIN", "BLBT_SEC_MAX", "/setting/BULB_TIMER.BIN"):
+        assert sym in blbt_proto, sym
+    blbt_cp = (blbt_dir / "bulb_timer_cp.c").read_text("utf-8")
+    for sym in ("blbt_on_capture_start", "blbt_on_capture_end", "blbt_on_split_setup", "blbt_on_nonsplit_start"):
+        assert sym in blbt_cp, sym
+
+    # 7. Method 29: Fast Electronic Shutter (1/10000..1/25600 s)
+    es_dir = ROOT / "native" / "fast-electronic-shutter"
+    for rel in ("README.md", "reference-layout.json", "es_cp.c", "es_cp_hooks.S"):
+        assert (es_dir / rel).exists(), f"Missing Method 29 file: {rel}"
+    assert isinstance(json.loads((es_dir / "reference-layout.json").read_text("utf-8")), dict)
+    es_cp = (es_dir / "es_cp.c").read_text("utf-8")
+    for sym in ("es_is_elec_shutter", "es_is_uncompressed_raw", "es_dynamic_max_tv", "0x1D55u", "0x1EAAu"):
+        assert sym in es_cp, sym
+
+    # 8. Method 30: 3.5mm Mic-In LTC Timecode Jam-Sync & PC LTC Generator
+    ltc_dir = ROOT / "native" / "ltc-timecode-jam-sync"
+    for rel in (
+        "README.md",
+        "reference-layout.json",
+        "ltc_proto.h",
+        "ltc_sync_ap.c",
+        "ltc_sync_ap.h",
+        "ltc_tc_cp.c",
+        "pc_ltc_generator.py",
+    ):
+        assert (ltc_dir / rel).exists(), f"Missing Method 30 file: {rel}"
+    assert isinstance(json.loads((ltc_dir / "reference-layout.json").read_text("utf-8")), dict)
+    py_compile.compile(str(ltc_dir / "pc_ltc_generator.py"), doraise=True)
+    ltc_cp = (ltc_dir / "ltc_tc_cp.c").read_text("utf-8")
+    assert "ltc_tc_cp_handle_rx" in ltc_cp and "LTC_CP_IPC_MAGIC" in ltc_cp
+    ltc_mod = _load_module("pc_ltc_generator", ltc_dir / "pc_ltc_generator.py")
+    bits = ltc_mod.encode_ltc_frame_bits(1, 23, 45, 12, df=False, fps_base=25)
+    assert len(bits) == 80
+    sync_word = sum(bits[64 + i] << i for i in range(16))
+    assert sync_word == 0xBFFC
+    assert ltc_mod.step_tc(0, 0, 59, 29, 30, True) == (0, 1, 0, 2)
+    assert ltc_mod.step_tc(0, 9, 59, 29, 30, True) == (0, 10, 0, 0)
+
+    # 9. Updated existing modules (S&Q 60p, Direct REC 4KFF, ARRI/RED Playback LUT, CDNG Pre-RAW,
+    #    WFM2 RX mux, HSB fast e-shutter 12-bit auto-promotion, and custom-sounds .bss margin)
+    sq_src = (OG_DIR / "src" / "ap" / "sq_custom_ap.c").read_text("utf-8")
+    for sym in ("sq_is_true_sq_hook", "sq_mode_allowed_hook", "sq_og_35k_hd_active_hook", "SQ_SLOTS_MAGIC"):
+        assert sym in sq_src, sym
+
+    drec_src = (FF_DIR / "src" / "ap" / "direct_rec_4kff_ap.c").read_text("utf-8")
+    for sym in ("drec_4kff_on_rec_start_43", "drec_ue_check_file7_hook", "drec_es_flush_pre_hook"):
+        assert sym in drec_src, sym
+
+    pblut_src = (ROOT / "native" / "album-playback-3d-lut" / "ap_playback_lut.c").read_text("utf-8")
+    assert "GAMMA_USER1_LOGC3" in pblut_src and "GAMMA_USER2_LOG3G10" in pblut_src
+
+    cdng_menu_src = (ROOT / "native" / "cinemadng-raw-video" / "cdng_menu_hooks.c").read_text("utf-8")
+    assert "CDNG_PREV_MAGIC" in cdng_menu_src and "CDNG_PRM_ID_SCR1003_REFRESH" in cdng_menu_src
+
+    wfm_hooks = (ROOT / "native" / "exposure-waveform-v2" / "wfm2_cp_hooks.S").read_text("utf-8")
+    for sym in ("lenswb_cp_handle_rx", "blbt_cp_handle_rx", "ltc_tc_cp_handle_rx"):
+        assert sym in wfm_hooks, sym
+
+    hsb_cp_src = (ROOT / "native" / "high-speed-burst" / "hsb_cp.c").read_text("utf-8")
+    assert "0x1DAAu" in hsb_cp_src
+
+    shutter_c = (ROOT / "native" / "custom-sounds" / "burst" / "async" / "cp_shutter_burst_handoff.c").read_text("utf-8")
+    shutter_ld = (ROOT / "native" / "custom-sounds" / "burst" / "async" / "cp_shutter_burst_handoff.ld").read_text("utf-8")
+    assert "#define CAP 16u" in shutter_c and "queue.busy_ticks = 0;" in shutter_c
+    assert "0x01564fa0" in shutter_ld
+
+    # 10. Verify extended 121-string shared UXC bank in build_usb_ssd_ap_uxc.py
+    usb_ap_mod = _load_module("build_usb_ssd_ap_uxc_m25_30", ROOT / "native/usb-ssd-recording/build_usb_ssd_ap_uxc.py")
+    assert len(usb_ap_mod.USB_UXC_STRINGS) == 121
+    og_uxc_mod = _load_module("build_og_uxc_m25_30", OG_DIR / "build_og_uxc.py")
+    base_common = _make_synthetic_common_uxc(count=10, first_rid=0x0204E886)
+    _, after_og = og_uxc_mod.extend_shared_uxc(base_common, "string_english.uxc")
+    after_all = usb_ap_mod.extend_usb_uxc_bank(after_og, "string_english.uxc")
+    parsed = usb_ap_mod.parse_uxc(after_all)
+    assert parsed[0x0204E8FF] == "ARRI LogC3 / AWG3"
+    assert parsed[0x0204E901] == "RED Log3G10 / RWG"
+    assert parsed[0x0204E903] == "Double Exposure"
+    assert parsed[0x0204E911] == "3rd-Party Lens WB"
+    assert parsed[0x0204E918] == "3.5mm LTC Sync"
+
 
 
 

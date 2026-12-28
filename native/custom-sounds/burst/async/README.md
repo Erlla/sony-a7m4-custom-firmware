@@ -20,8 +20,9 @@ On ILCE-7M4 silicon, `dma_stop(0)` (`0xa56c57`) writes stop command `0xbf` to `0
      - **节奏均匀度**：在 `begin_in_lease_rewind()` 中结合 Layer-1 有界 MMIO 短自旋（`RW_IMMED_SPIN_MAX = 8192`）与 Layer-2 5 ms `sound_handoff_tick()` 步进 `step_in_lease_rewind_hw(..., 0)`，消除 20 ms 音频轮询网格量化与声尾截断抖动；
      - **开机/唤醒首拍响应**：AP 侧挂钩 `0x08fb0c00`（`port_csnd_reclaim_eligible`）、`0x08fb0710`（`port_csnd_resource_tick`）、`0x08fb4e28`（`port_csnd_private_start`，将 `CP_QUERY` 超时上限收紧至 +75 tick ≈ 155 ms），并将 `0x08fb25ac` 失败回收等待缩短至 25 tick（~52 ms），同时配合延迟冷启动初始化（`csnd_ensure_cold_init`）及双路径 SD + CFexpress Type A 扫描（[ap_media_dual_paths.c](../../../open-gate/src/ap/ap_media_dual_paths.c)）；
      - **自动检视兼容**：`.resgate` 上限收紧至 `0x00ba58e4`（36 B），完整保留紧邻其后 `0x00ba58e4..0x00ba5900`（28 B）的 `aspect_prereview_resident` 常驻跳板，保证自动检视 `0x1005`/`0x1012` YC PIN 构造链路正常。
-   - **硬件曝光节拍连拍快门声同步（HW-Exposure Burst Shutter Sync）**：
-     - 在已激活的 `kind=17` 连拍租约收到第 2 声后，通过 5 ms Sysnd 调度周期运行 `poll_exp_sync_tick()`，直接监测 CP 硬件曝光起始时间戳 `W(0x0143ac88)`（由 `RawCallbackCamCoreStart_Exposure @ 0x00414340` 写入，`EXP_ABSORB_TICKS = 2`，`.bss` 总计 `1336 B <= 1404 B`），稳态连拍按物理曝光节拍触发租约内重播并抑制迟到的 AP 重复请求，同时完整保留单拍、对焦提示音、`preparing()` 与非曝光预览回退。
+   - **硬件曝光节拍连拍快门声同步（HW-Exposure Burst Shutter Sync）与 `.bss` 隔离 / 100 ms 策略节拍**：
+     - 在已激活的 `kind=17` 连拍租约收到第 2 声后，通过 5 ms Sysnd 调度周期运行 `poll_exp_sync_tick()`，直接监测 CP 硬件曝光起始时间戳 `W(0x0143ac88)`（由 `RawCallbackCamCoreStart_Exposure @ 0x00414340` 写入，`EXP_ABSORB_TICKS = 2`），稳态连拍按物理曝光节拍触发租约内重播并抑制迟到的 AP 重复请求，同时完整保留单拍、对焦提示音、`preparing()` 与非曝光预览回退。
+     - 将事件环容量由 `32` 调整为 `CAP=16` 并通过链接脚本严格断言 `.bss` 结束地址 `<= 0x01564fa0`（与 `0x01564fa0` 处 `buffer_audit` 严格无重叠）；同时在 AP Stage 1C 侧恢复 CSND `100 ms` 策略轮询节拍（`0x09049108` / `0x08fb0cc4` / `0x08fb06d8`），保障高速/低速连拍与菜单静音切换同步响应。
 2. **AP 450.79 ms 静音尾延长**（[ap_shutter_pad_450ms.c](ap_shutter_pad_450ms.c) · [ap_shutter_pad_450ms.ld](ap_shutter_pad_450ms.ld)）：
    - 将 `pad_shutter`（`0x9048e00`，由 `0x8fb31f4` 调用，ASLR 安全）覆盖范围从 `<= 100 ms -> 200 ms` 扩展至 `<= 400 ms -> 450.79 ms`（`349` 块 = `11168 B` = `10819` 帧 @ 24 kHz），覆盖低速（3 fps）到高速（10 fps）连拍与较长自定义快门 WAV（如 255 ms）。slot 1 对焦声及超过 400 ms 的音频保持原样透传。
    - 刷入后建议在相机菜单中重新导入一次自定义快门 WAV，使 450 ms 静音尾生效。

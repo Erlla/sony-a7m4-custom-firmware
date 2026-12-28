@@ -53,6 +53,16 @@ typedef struct {
     int recovering, save_pending;
 } og_movie_switch;
 
+#ifdef AP_MAINLINE_SHARED_UTIL
+int og_mode_is_legacy_og(og_mode m);
+int og_mode_is_35k_og(og_mode m);
+int og_mode_is_og32(og_mode m);
+int og_mode_is_35k_hd(og_mode m);
+int og_mode_is_35k(og_mode m);
+int og_mode_is_58k(og_mode m);
+int og_fps_matches_tv(uint32_t fps, int ntsc);
+int og_valid_legacy_og_quality(uint32_t q, int ntsc);
+#else
 static inline int og_mode_is_legacy_og(og_mode m) { return m == OG_4K_32 || m == OG_57K_32; }
 static inline int og_mode_is_35k_og(og_mode m) { return m == OG_35K_HS_OG || m == OG_35K_S_OG; }
 static inline int og_mode_is_og32(og_mode m) { return m >= OG_4K_32 && m <= OG_35K_S_OG; }
@@ -69,6 +79,7 @@ static inline int og_valid_legacy_og_quality(uint32_t q, int ntsc)
     return ntsc ? (q == 16u || q == 18u || q == 22u)
                 : (q == 14u || q == 18u || q == 22u);
 }
+#endif
 
 extern const og_native_values og_a7m4_values;
 

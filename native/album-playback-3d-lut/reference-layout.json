@@ -56,7 +56,9 @@
       "playback_modes": ["0x0b (Single/Pause)", "0x0c (Movie Play)"],
       "movie_content_types": [1, 2],
       "slog3_gamma_enums": {"0x54": "S-Log3", "0x55": "S-Log3.Cine"},
+      "custom_log_gamma_enums": {"0x41": "ARRI LogC3 / AWG3", "0x42": "RED Log3G10 / RWG"},
       "sgamut3_primary_enums": {"0x34": "S-Gamut3", "0x35": "S-Gamut3.Cine"},
+      "shoot_vs_playback_gamma_split": true,
       "still_photo_and_nonlog_bypassed": true
     }
   },

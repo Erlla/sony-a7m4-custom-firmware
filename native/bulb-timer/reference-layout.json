@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "feature": "mechanical-efcs-bulb-timer",
+  "target": "Sony ILCE-7M4 (A7 IV) 6.02-derived unified layout",
+  "protocol": {
+    "header": "native/bulb-timer/blbt_proto.h",
+    "magic": "0x54424c42",
+    "config_path": "/setting/BULB_TIMER.BIN",
+    "config_bytes": 16,
+    "duration_range_sec": {"min": 2, "max": 900, "default": 10},
+    "hw_timer_hz": 31000,
+    "ipc_cp_queue": "0x90030001",
+    "ipc_tag": "0xe6",
+    "ipc_bytes": 16,
+    "ipc_ops": {"1": "SET (en, sec)", "2": "CANCEL"}
+  },
+  "cp": {
+    "sources": [
+      "native/bulb-timer/bulb_timer_cp.c",
+      "native/bulb-timer/bulb_timer_cp_hooks.S"
+    ],
+    "builder": "native/open-gate/build_og_cp_avcam.py",
+    "rw_state_range": "0x00117040..0x0011705f",
+    "live_tv_va": "0x010fc0e4",
+    "hooks": {
+      "0x003f079a": {"bridge": "blbt_cap_start_bridge", "purpose": "CapMgr::CaptureStart arm PRESS1_HOLD / 2nd-press abort"},
+      "0x003f0b84": {"bridge": "blbt_cap_end_bridge", "purpose": "CapMgr::CaptureEnd 1st S2 release suppression"},
+      "0x00407674": {"bridge": "blbt_split_sec_bridge", "purpose": "BulbTimerSetup Path A Split sec injection"},
+      "0x0040754a": {"bridge": "blbt_nonsplit_start_bridge", "purpose": "Stage_ExpStart Path B Non-Split HW timer override"},
+      "0x00a0baa4": {"bridge": "blbt_timer_stop_bridge", "purpose": "Post-pblTimerStop EXIF ExposureTime & LENR parity"},
+      "0x003f0ad8": {"bridge": "blbt_cap_reject_bridge", "purpose": "CaptureStart rejection exit latch cleanup"},
+      "0x003f14e8": {"bridge": "blbt_end_raw_seq_bridge", "purpose": "EndRawSequence immediate [0x0142c33c] S2 cleanup"},
+      "0x00407740": {"inline_patch": "01d1 -> 00bf", "purpose": "Enable Path A final-split [r4+0x974]=rem_ticks store for Mech/EFCS"},
+      "0x00425efa": {"multiplexed_in": "wfm2_cp_orient_rx_hook", "purpose": "0xE6 BLBT OSAL IPC RX dispatch"}
+    }
+  },
+  "ap": {
+    "sources": [
+      "native/bulb-timer/blbt_ap.c",
+      "native/bulb-timer/blbt_ap.h"
+    ],
+    "builder": "native/usb-ssd-recording/build_usb_ssd_ap_uxc.py",
+    "menu": {
+      "tab": "Shooting",
+      "group": "Drive Mode (Group 0x05[11], relocated from Group 0x10[3])",
+      "mid_sub": "0x01bc",
+      "mid_onoff": "0x01bd",
+      "mid_time": "0x01be",
+      "prm_onoff": "0x065e",
+      "prm_time": "0x23d7",
+      "inhibit_caution_id": "0x0395"
+    },
+    "new_uxc_strings": 0,
+    "shared_caution_sid": "0x0204e910"
+  },
+  "verification": {
+    "offline_emulation": "CP + 2x-ASLR AP Unicorn verification covering Path A Split, Path B Non-Split, 2nd-press abort, LENR/EXIF ticks, Mech/EFCS vs E-Shutter gate, and STR cancel/resync.",
+    "on_camera_verified": true
+  }
+}

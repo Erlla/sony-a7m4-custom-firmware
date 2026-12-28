@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "feature": "ltc-timecode-jam-sync-and-sq-freerun-catchup",
+  "target": "Sony ILCE-7M4 (A7 IV) 6.02-derived unified layout",
+  "protocol": {
+    "header": "native/ltc-timecode-jam-sync/ltc_proto.h",
+    "adt_audio_tap_qid": "0x827f0741",
+    "dmm_free_qid": "0x0061003c",
+    "infrabb_qid": "0x92840747",
+    "infrabb_tc_cmds": {"0x0400": "TC_MODE", "0x0401": "DF_MODE", "0x0402": "TC_RUN", "0x0404": "SET_TC"},
+    "infrabb_audio_cmds": {"0x0322": "OUTPIN_MUTE", "0x0334": "SET_INPUT (0x05 ext 3.5mm)", "0x0339": "REC_LEVEL", "0x033f": "WIND_NR"},
+    "cp_get_tc_ipc": {
+      "cp_queue": "0x90030001",
+      "tag": "0xe9",
+      "magic": "0x5443544c",
+      "req_bytes": 16,
+      "rep_bytes": 32,
+      "checksum": "FNV-1a-32"
+    },
+    "supported_rates": ["23.976", "24", "25", "29.97", "29.97df", "30"]
+  },
+  "cp": {
+    "sources": ["native/ltc-timecode-jam-sync/ltc_tc_cp.c"],
+    "builder": "native/open-gate/build_og_cp_avcam.py",
+    "rw_state_range": "0x00117060..0x0011707f",
+    "read_only_globals": {
+      "live_tc": "0x0106b078",
+      "s_tc_mode": "0x0121fcc0",
+      "fps_idx": "0x0121fcc4",
+      "sq_flag": "0x00f58100"
+    },
+    "hooks": {
+      "0x00425efa": {"multiplexed_in": "wfm2_cp_orient_rx_hook", "purpose": "0xE9 LTCT GET_TC read-only query dispatch"}
+    }
+  },
+  "ap": {
+    "sources": [
+      "native/ltc-timecode-jam-sync/ltc_sync_ap.c",
+      "native/ltc-timecode-jam-sync/ltc_sync_ap.h"
+    ],
+    "builder": "native/usb-ssd-recording/build_usb_ssd_ap_uxc.py",
+    "zero_fp_simd": true,
+    "menu": {
+      "group": "TC/UB (Group 0x0a[6])",
+      "mid": "0x00aa",
+      "public_id": "0x00a9",
+      "leaf_va": "0x05979f50",
+      "inhibit_caution_id": "0x0395",
+      "repaint_prm": "0x1b83"
+    },
+    "sq_freerun_catchup_vtable_hooks": {
+      "0x59dc3a0": "ltc_manual_tc_preset_hook",
+      "0x59dc3f0": "ltc_tc_run_set_hook"
+    },
+    "uxc_strings": {
+      "range": "0x0204e918..0x0204e923",
+      "count": 12,
+      "banks": 34
+    }
+  },
+  "host_tools": {
+    "pc_ltc_generator": "native/ltc-timecode-jam-sync/pc_ltc_generator.py"
+  },
+  "verification": {
+    "offline_emulation": "Host SMPTE 12M encoder/decoder round-trip + CP 0xE9 LTCT + 2x-ASLR AP Unicorn verification (one-shot jam-sync, 3.5mm ext-mic mux, 80 ms pipeline compensation, S&Q Free-Run TC catch-up).",
+    "on_camera_verified": true
+  }
+}

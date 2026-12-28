@@ -110,7 +110,7 @@ wfm2_cp_notify_hook:
     .balign 4
 1:  .word   0x001a8cfb
 
-/* 5. CP queue 0x90030001 early AP->CP orientation (0xe8) intercept at 0x00425efa */
+/* 5. CP queue 0x90030001 early AP->CP LTC GET_TC (0xe9), orientation (0xe8), LensWB (0xe7), & Bulb Timer (0xe6) intercept at 0x00425efa */
 .section .text.wfm2_cp_orient_rx_hook,"ax",%progbits
 .balign 4
 .global wfm2_cp_orient_rx_hook
@@ -118,8 +118,41 @@ wfm2_cp_notify_hook:
 .thumb_func
 wfm2_cp_orient_rx_hook:
     ldrb    r0, [r6]
+    cmp     r0, #0xe9
+    beq     .Lltc_tc_rx
     cmp     r0, #0xe8
+    beq     .Lwfm2_rx
+    cmp     r0, #0xe7
+    beq     .Llenswb_rx
+    cmp     r0, #0xe6
     bne     1f
+    push    {r1, r2, r3, r4, ip, lr}
+    mov     r0, r6
+    mov     r1, r5
+    bl      blbt_cp_handle_rx
+    cmp     r0, #0
+    pop     {r1, r2, r3, r4, ip, lr}
+    beq     1f
+    ldr.w   pc, 2f
+.Lltc_tc_rx:
+    push    {r1, r2, r3, r4, ip, lr}
+    mov     r0, r6
+    mov     r1, r5
+    bl      ltc_tc_cp_handle_rx
+    cmp     r0, #0
+    pop     {r1, r2, r3, r4, ip, lr}
+    beq     1f
+    ldr.w   pc, 2f
+.Llenswb_rx:
+    push    {r1, r2, r3, r4, ip, lr}
+    mov     r0, r6
+    mov     r1, r5
+    bl      lenswb_cp_handle_rx
+    cmp     r0, #0
+    pop     {r1, r2, r3, r4, ip, lr}
+    beq     1f
+    ldr.w   pc, 2f
+.Lwfm2_rx:
     push    {r1, r2, r3, r4, ip, lr}
     mov     r0, r6
     mov     r1, r5

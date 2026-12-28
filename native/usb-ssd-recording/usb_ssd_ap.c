@@ -86,8 +86,8 @@
 
 /* Stock / MAIN_704 external bindings (resolved PC-relatively via linker script; hidden = zero GOT) */
 #pragma GCC visibility push(hidden)
-extern void main_inhibit_caution_get_data(void *mgr, void *arg1, void *out_buf);
-extern void main_inhibit_caution_clear(void *mgr, uint32_t id);
+extern void prev_usb_inhibit_caution_get_data(void *mgr, void *arg1, void *out_buf);
+extern void prev_usb_inhibit_caution_clear(void *mgr, uint32_t id);
 extern void native_inhibit_caution_set(void *mgr, const uint16_t *cid);
 extern void stock_inhibit_caution_clear(void *mgr, uint32_t id);
 extern void *native_caution_mgr_ptr; /* *(void**)0x75aabb8 */
@@ -817,30 +817,39 @@ static int trigger_usb_inhibit_caution(uint32_t kind)
 __attribute__((visibility("default")))
 int usb_check_leaf_disabled_caution(const void *leaf)
 {
-    if (!leaf) return 0;
+    if (!leaf) {
+        __atomic_store_n(&g_usb_caution_kind, 0u, __ATOMIC_RELEASE);
+        return 0;
+    }
     if (leaf == (const void *)&usb_menu_045b_leaf_va ||
         leaf == (const void *)&usb_menu_045e_leaf_va) {
+        __atomic_store_n(&g_usb_caution_kind, 0u, __ATOMIC_RELEASE);
         return 1; /* silent no-op: selectable (orange focus), completely non-clickable! */
     }
     if (leaf == (const void *)&usb_menu_045c_leaf_va) {
         if (!usb_ap_is_enabled()) {
             return trigger_usb_inhibit_caution(2u); /* 请先开启USB硬盘外录。 */
         }
+        __atomic_store_n(&g_usb_caution_kind, 0u, __ATOMIC_RELEASE);
         return 0;
     }
-    if (!usb_ap_is_enabled()) return 0;
+    if (!usb_ap_is_enabled()) {
+        __atomic_store_n(&g_usb_caution_kind, 0u, __ATOMIC_RELEASE);
+        return 0;
+    }
     if (leaf == (const void *)&stock_leaf_1113_addr ||
         leaf == (const void *)&stock_leaf_1120_addr ||
         leaf == (const void *)&stock_leaf_1121_addr) {
         return trigger_usb_inhibit_caution(1u); /* USB硬盘外录开启时不可更改。 */
     }
+    __atomic_store_n(&g_usb_caution_kind, 0u, __ATOMIC_RELEASE);
     return 0;
 }
 
 __attribute__((visibility("default")))
 void usb_inhibit_caution_get_data_hook(void *mgr, void *arg1, void *out_buf)
 {
-    main_inhibit_caution_get_data(mgr, arg1, out_buf);
+    prev_usb_inhibit_caution_get_data(mgr, arg1, out_buf);
     uint32_t kind = __atomic_load_n(&g_usb_caution_kind, __ATOMIC_ACQUIRE);
     if (!kind || !mgr || !out_buf) return;
     uint16_t cur = *(const uint16_t *)((const uint8_t *)mgr + 0x18u);
@@ -858,5 +867,5 @@ void usb_inhibit_caution_clear_hook(void *mgr, uint32_t id)
     if ((uint16_t)id == (uint16_t)USB_INHIBIT_CAUTION_ID) {
         __atomic_store_n(&g_usb_caution_kind, 0u, __ATOMIC_RELEASE);
     }
-    main_inhibit_caution_clear(mgr, id);
+    prev_usb_inhibit_caution_clear(mgr, id);
 }

@@ -18,7 +18,7 @@
  *     mode exit / submit error / token supersession / play-exit / 2s monotonic failsafe — preserving
  *     immediate manual 24p/25p/30p menu exit and MR2 30p gating!
  */
-#include "ack.h"
+#include "../../../无裁切60P_3504/20261126/r328_fault_closure/ack.h"
 struct status { W phase,applied,error,token,private_mode,native,source,argument; };
 struct req_view { W token,private_mode,native,source,argument; };
 struct restore_state {
@@ -104,6 +104,10 @@ extern void previous_start(Q,W,Q,W),previous_stop(Q,W,Q,W),native_fatal_event(W)
 extern W native_get(void),native_prop_pending(W),native_movie_format_ready(const uint8_t *);
 extern void native_model_enter(void *),native_model_leave(void *);
 extern const W *native_f3_exit_flag(void),*native_shoot_mode(void),*native_movie_sub(void);
+extern const W *native_exposure_mode(void),*native_sq_cap_fps_ptr(void);
+extern const W *native_apsc_ptr(void),*native_apsc_set_ptr(void);
+
+#define R359_EXT __attribute__((section(".text.r359_ext"), noinline))
 
 extern const void *r357_hs_ff_desc_ptr(void);
 static const struct menu_u32_pair r357_hs_id_pair = { 0x1607u, 0x1607u };
@@ -150,12 +154,31 @@ static void notify_fault(void){
 static W is_ff_file_format(W f){
  return f==6u || f==7u;
 }
-static W is_normal_movie_mode(void){
- return *native_shoot_mode()==3u && *native_movie_sub()==0u;
+/* Separate Normal Movie {5..9,15} from True S&Q {10..14,16}
+ * and strictly reject Timelapse {24..29} using g_exposure_mode @ 0x02909cc8! */
+R359_EXT W r359_is_normal_movie_mode(void){
+ if(*native_shoot_mode()!=3u || *native_movie_sub()!=0u) return 0u;
+ W em=*native_exposure_mode();
+ return ((em>=5u && em<=9u) || em==15u) ? 1u : 0u;
 }
-static W is_ff_frame_rate(void){
+R359_EXT W r359_is_sq_movie_mode(void){
+ if(*native_shoot_mode()!=3u || *native_movie_sub()!=0u) return 0u;
+ W em=*native_exposure_mode();
+ return ((em>=10u && em<=14u) || em==16u) ? 1u : 0u;
+}
+R359_EXT static W is_ff_capable_mode(void){
+ return r359_is_normal_movie_mode() || r359_is_sq_movie_mode();
+}
+R359_EXT W r359_is_ff_frame_rate(void){
+ if(r359_is_sq_movie_mode()){
+  W cf=*native_sq_cap_fps_ptr();
+  return (cf==4u || cf==5u) ? 1u : 0u; /* PRM 0x055c raw 4=60fps, 5=50fps ONLY */
+ }
  W f=(native_get()==6u)?*native_hs_frame_rate_ptr():*native_frame_rate_ptr();
  return f<=1u;
+}
+static W is_ff_frame_rate(void){
+ return r359_is_ff_frame_rate();
 }
 
 void r359_switch_guard_disarm(void){
@@ -169,7 +192,7 @@ void r359_switch_guard_disarm(void){
 W r359_switch_guard_active(void){
  W tok = __atomic_load_n(&state.r359_switch_guard_token, __ATOMIC_ACQUIRE);
  if(!tok) return 0u;
- if(!is_normal_movie_mode()){
+ if(!is_ff_capable_mode()){
   r359_switch_guard_disarm();
   return 0u;
  }
@@ -246,9 +269,14 @@ W r357_snapshot_rec60_get(void){
  return (native_get()==6u)?native_hs_rec60_get():native_s_rec60_get();
 }
 
-W r352_target_frame(void){
- W prm=(r357_target_file()==6u)?0x52fu:0x530u;
- W f=(ue_native_inh_value(prm,0u)!=0u && ue_native_inh_value(prm,1u)==0u)?1u:0u;
+R359_EXT W r352_target_frame(void){
+ W f;
+ if(r359_is_sq_movie_mode()){
+  f=(*native_sq_cap_fps_ptr()==5u)?1u:0u;
+ } else {
+  W prm=(r357_target_file()==6u)?0x52fu:0x530u;
+  f=(ue_native_inh_value(prm,0u)!=0u && ue_native_inh_value(prm,1u)==0u)?1u:0u;
+ }
  __atomic_store_n(&state.last_target_frame,f,__ATOMIC_RELAXED);
  return f;
 }
@@ -361,7 +389,7 @@ W r326_encode(const Q *frame,const void *packet,Q bytes,W route,W source,void *o
  return rc;
 }
 static W r354_ff_crop_override_active(void){
- if(!is_normal_movie_mode())return 0u;
+ if(!is_ff_capable_mode())return 0u;
  struct status *fs=r350_frontend_state();
  if(fs->phase!=0u && fs->private_mode==1u && is_ff_file_format(fs->native))return 1u;
  if(r359_switch_guard_active()){
@@ -547,17 +575,20 @@ static W movie_restore_ready(void){
  native_model_leave(guard);
  return exit_flag!=1u;
 }
+R359_EXT static W is_manual_apsc_crop(void){
+ return (*native_apsc_ptr()==0u && *native_apsc_set_ptr()==0u) ? 1u : 0u;
+}
 static W should_defer_restore(void){
  struct status f;frontend_snapshot(&f);
  if(f.phase!=0||f.applied||!is_ff_file_format(native_get()))return 0;
  struct restore_state *rs=r334_restore_state();
  if(rs->loaded&&!rs->pending)return 0;
- if(!is_normal_movie_mode() || !is_ff_frame_rate())return 1;
+ if(!is_ff_capable_mode() || !is_ff_frame_rate() || is_manual_apsc_crop())return 1;
  return !movie_restore_ready();
 }
 void r326_flush(uintptr_t frame){
  W guard = r359_switch_guard_active();
- if(!is_normal_movie_mode()){
+ if(!is_ff_capable_mode()){
   r350_rearm_restore();
  } else if(!is_ff_frame_rate()){
   if(guard) __atomic_fetch_add(&state.r359_switch_guard_saves,1u,__ATOMIC_RELAXED);

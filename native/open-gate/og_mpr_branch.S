@@ -7,19 +7,22 @@
  *   - 100% PC-relative ADRP + ADD/LDR/STR: zero relocations, zero .data/.got, ASLR-safe at any load bias.
  *
  * State layout at og_mpr_state (0x650200):
- *   +0x00 u32 mode        (0=OFF/Stock/FF, 1=4K_32, 2=57K_32; LDAR/STLR)
- *   +0x04 u32 family      (0=NTSC, 1=PAL)
- *   +0x08 u32 seq         (monotonic SET_MODE counter)
- *   +0x0c u32 last_flags  (a3 from last SET_MODE)
- *   +0x10 u32 enc_hits    (H1+H2 SetEncOpenParam/2 override count)
- *   +0x14 u32 clip_hits   (H3 SetMediaProfileClipInfoParam override count)
- *   +0x18 u32 mp4_hits    (H4 elst + H5/H6 mp4size override count)
- *   +0x1c u32 prof_hits   (H7 stsd + H8/H9/H10 prof + H11 prof-pas override count)
+ *   +0x00 u32 mode              (0=OFF/Stock/FF, 1=4K_32, 2=57K_32; LDAR/STLR)
+ *   +0x04 u32 family            (0=NTSC, 1=PAL)
+ *   +0x08 u32 seq               (monotonic SET_MODE counter)
+ *   +0x0c u32 last_flags        (a3 from last SET_MODE)
+ *   +0x10 u32 enc_hits          (H1+H2 SetEncOpenParam/2 override count)
+ *   +0x14 u32 clip_hits         (H3 SetMediaProfileClipInfoParam override count)
+ *   +0x18 u32 mp4_hits          (H4 elst + H5/H6 mp4size override count)
+ *   +0x1c u32 prof_hits         (H7 stsd + H8/H9/H10 prof + H11 prof-pas override count)
+ *   +0x20 u32 log_profile_mode  (Path C: 0=Sony S-Log3, 1=ARRI LogC3, 2=RED Log3G10; LDAR/STLR)
+ *   +0x24 u32 meta_nrt_hits     (H22 SetFirstMetaForNRT gamma remap count)
+ *   +0x28 u32 meta_klv_hits     (H23 KlvConverter::ExecuteSerialize_Camera tag 0x3210 remap count)
  *
  * Snapshot written by OG_MPR_OP_GET_STATE (0x4f02, out_ptr, >=40, 0):
  *   +0x00 u32 magic       = 0x4d50474f ('OGPM')
  *   +0x04 u32 version     = 1
- *   +0x08..+0x24: the 8 u32 fields above (40 bytes total)
+ *   +0x08..+0x24: the 8 u32 fields above (+0x00..+0x1c, 40 bytes total)
  */
 .text
 .balign 4
@@ -27,8 +30,10 @@
 /* =========================================================================
  * H0: Control API gate chained at codex_mpr_3504_record_v1_1416 (0x512cd0)
  *   w0 = op, x1 = a1, x2 = a2, x3 = a3
- *   OG_MPR_OP_SET_MODE  (0x4f01): w1=mode(0..2), w2=family(0/1), w3=flags -> 1 or -22
- *   OG_MPR_OP_GET_STATE (0x4f02): x1==0 -> mode(0..2); x1!=0 && w2>=40 -> fill 40B, ret 1 (else -22)
+ *   OG_MPR_OP_SET_MODE        (0x4f01): w1=mode(0..6), w2=family(0/1), w3=flags -> 1 or -22
+ *   OG_MPR_OP_GET_STATE       (0x4f02): x1==0 -> mode(0..6); x1!=0 && w2>=40 -> fill 40B, ret 1 (else -22)
+ *   OG_MPR_OP_SET_LOG_PROFILE (0x4f03): w1=profile(0=S-Log3, 1=ARRI LogC3, 2=RED Log3G10; >2 clamped to 0) -> 0
+ *   OG_MPR_OP_GET_LOG_PROFILE (0x4f04): -> current log_profile_mode (0/1/2)
  *   All other ops: tail-branch to r326_api_gate (0x641338) preserving x0..x7, x29, x30.
  * ========================================================================= */
 .global og_mpr_api_gate
@@ -41,7 +46,30 @@ og_mpr_api_gate:
     mov  w9, #0x4f02
     cmp  w0, w9
     b.eq .L_og_get_state
+    mov  w9, #0x4f03
+    cmp  w0, w9
+    b.eq .L_og_set_log_profile
+    mov  w9, #0x4f04
+    cmp  w0, w9
+    b.eq .L_og_get_log_profile
     b    r326_api_gate
+
+.L_og_set_log_profile:
+    cmp  w1, #2
+    csel w10, w1, wzr, ls         /* unsigned <= 2 -> w1, else clamp to 0 */
+    adrp x9, og_mpr_state
+    add  x9, x9, :lo12:og_mpr_state
+    add  x9, x9, #0x20
+    stlr w10, [x9]
+    mov  w0, wzr
+    ret
+
+.L_og_get_log_profile:
+    adrp x9, og_mpr_state
+    add  x9, x9, :lo12:og_mpr_state
+    add  x9, x9, #0x20
+    ldar w0, [x9]
+    ret
 
 .L_og_set_mode:
     cmp  w1, #6
@@ -842,14 +870,251 @@ og_mpr_match_s4k60_new_info:
     ret
 .size og_mpr_match_s4k60_new_info, .-og_mpr_match_s4k60_new_info
 
+/* =========================================================================
+ * S&Q 4KFF (H17..H20): Match S&Q 4KFF ONLY when is_sq == 1 AND
+ * cap_fps in {50, 60} across rec_fps in {0=23.98p, 2=25p, 3=29.97p, 5=50p, 7=59.94p}
+ * and all verified S&Q 4K (vpc, vq, b82, chroma, bitlen) tuples.
+ * CRITICAL GUARD: Gate r357_match_*_body on is_sq == 0 FIRST so S&Q 2x quick
+ * motion (is_sq=1, cap_fps=30, rec_fps=60p) and Timelapse (is_sq=2) ALWAYS MISS!
+ * ========================================================================= */
+.type og_mpr_load_codec_is_sq, %function
+og_mpr_load_codec_is_sq:
+    /* Returns w9 = u32([x20 + 0x764]) without clobbering w8 (rec_fps)! Clobbers w9, w10. */
+    ldrb w9,  [x20, #0x764]
+    ldrb w10, [x20, #0x765]
+    orr  w9,  w9, w10, lsl #8
+    ldrb w10, [x20, #0x766]
+    orr  w9,  w9, w10, lsl #16
+    ldrb w10, [x20, #0x767]
+    orr  w9,  w9, w10, lsl #24
+    ret
+.size og_mpr_load_codec_is_sq, .-og_mpr_load_codec_is_sq
+
+.type og_mpr_match_sq_4kff_codec, %function
+og_mpr_match_sq_4kff_codec:
+    /* Require cap_fps = u16([x20 + 0x77c]) in {50, 60} */
+    ldrb w9,  [x20, #0x77c]
+    ldrb w10, [x20, #0x77d]
+    orr  w9,  w9, w10, lsl #8
+    cmp  w9,  #60
+    b.eq .L_sqc_cap_ok
+    cmp  w9,  #50
+    b.ne .L_sqc_miss
+.L_sqc_cap_ok:
+    /* Reload rec_fps = u32([x20 + 0x770]) and b80 = u8([x19 + 0x80]):
+     * accepted pairs: (0,0), (2,2), (3,3), (5,4), (7,5). */
+    ldrb w8,  [x20, #0x770]
+    ldrb w9,  [x20, #0x771]
+    orr  w8,  w8, w9, lsl #8
+    ldrb w9,  [x20, #0x772]
+    orr  w8,  w8, w9, lsl #16
+    ldrb w9,  [x20, #0x773]
+    orr  w8,  w8, w9, lsl #24
+    ldrb w9,  [x19, #0x80]
+    cmp  w8,  #0
+    ccmp w9,  #0, #0, eq
+    b.eq .L_sqc_fps_ok
+    cmp  w8,  #2
+    ccmp w9,  #2, #0, eq
+    b.eq .L_sqc_fps_ok
+    cmp  w8,  #3
+    ccmp w9,  #3, #0, eq
+    b.eq .L_sqc_fps_ok
+    cmp  w8,  #5
+    ccmp w9,  #4, #0, eq
+    b.eq .L_sqc_fps_ok
+    cmp  w8,  #7
+    ccmp w9,  #5, #0, eq
+    b.ne .L_sqc_miss
+.L_sqc_fps_ok:
+    /* Load vpc=[x20+0x768], vq=[x20+0x76c], b82=[x19+0x82], chroma=[x19+0x94], bitlen=[x19+0x95] */
+    ldrb w8,  [x20, #0x768]
+    ldrb w9,  [x20, #0x769]
+    orr  w8,  w8, w9, lsl #8
+    ldrb w9,  [x20, #0x76a]
+    orr  w8,  w8, w9, lsl #16
+    ldrb w9,  [x20, #0x76b]
+    orr  w8,  w8, w9, lsl #24
+
+    ldrb w10, [x20, #0x76c]
+    ldrb w9,  [x20, #0x76d]
+    orr  w10, w10, w9, lsl #8
+    ldrb w9,  [x20, #0x76e]
+    orr  w10, w10, w9, lsl #16
+    ldrb w9,  [x20, #0x76f]
+    orr  w10, w10, w9, lsl #24
+
+    ldrb w11, [x19, #0x82]
+    ldrb w12, [x19, #0x94]
+    ldrb w13, [x19, #0x95]
+    cmp  w10, #0xff
+    b.hi .L_sqc_miss
+
+    /* vpc in {2, 7} (AVC/HEVC 4K 4:2:2 10b): ch=2, bit=1 */
+    cmp  w8,  #2
+    b.eq .L_sqc_vpc27
+    cmp  w8,  #7
+    b.ne .L_sqc_chk_vpc0
+.L_sqc_vpc27:
+    cmp  w12, #2
+    ccmp w13, #1, #0, eq
+    b.ne .L_sqc_miss
+    orr  w12, w10, w11, lsl #8
+    mov  w9,  #((0x51 << 8) | 0x16)
+    cmp  w12, w9
+    b.eq .L_sqc_hit
+    mov  w9,  #((0x4f << 8) | 0x25)
+    cmp  w12, w9
+    b.eq .L_sqc_hit
+    mov  w9,  #((0x31 << 8) | 0x0c)
+    cmp  w12, w9
+    b.eq .L_sqc_hit
+    mov  w9,  #((0x34 << 8) | 0x0e)
+    cmp  w12, w9
+    b.eq .L_sqc_hit
+    b    .L_sqc_miss
+
+.L_sqc_chk_vpc0:
+    /* vpc == 0 (AVC 4K 4:2:0 8b): ch=0, bit=0 */
+    cbnz w8,  .L_sqc_chk_vpc5
+    orr  w9,  w12, w13
+    cbnz w9,  .L_sqc_miss
+    orr  w12, w10, w11, lsl #8
+    mov  w9,  #((0x30 << 8) | 0x0d)
+    cmp  w12, w9
+    b.eq .L_sqc_hit
+    mov  w9,  #((0x31 << 8) | 0x0c)
+    cmp  w12, w9
+    b.eq .L_sqc_hit
+    mov  w9,  #((0x33 << 8) | 0x0a)
+    cmp  w12, w9
+    b.eq .L_sqc_hit
+    mov  w9,  #((0x34 << 8) | 0x0e)
+    cmp  w12, w9
+    b.eq .L_sqc_hit
+    b    .L_sqc_miss
+
+.L_sqc_chk_vpc5:
+    /* vpc == 5 (HEVC 4K 4:2:0 10b): ch=0, bit=1 */
+    cmp  w8,  #5
+    b.ne .L_sqc_miss
+    cbnz w12, .L_sqc_miss
+    cmp  w13, #1
+    b.ne .L_sqc_miss
+    orr  w12, w10, w11, lsl #8
+    mov  w9,  #((0x30 << 8) | 0x0d)
+    cmp  w12, w9
+    b.eq .L_sqc_hit
+    mov  w9,  #((0x31 << 8) | 0x0c)
+    cmp  w12, w9
+    b.eq .L_sqc_hit
+    mov  w9,  #((0x4b << 8) | 0x23)
+    cmp  w12, w9
+    b.eq .L_sqc_hit
+    mov  w9,  #((0x34 << 8) | 0x0e)
+    cmp  w12, w9
+    b.eq .L_sqc_hit
+    mov  w9,  #((0x49 << 8) | 0x2c)
+    cmp  w12, w9
+    b.eq .L_sqc_hit
+    mov  w9,  #((0x37 << 8) | 0x29)
+    cmp  w12, w9
+    b.ne .L_sqc_miss
+
+.L_sqc_hit:
+    mov  w8,  #1
+    ret
+.L_sqc_miss:
+    mov  w8,  wzr
+    ret
+.size og_mpr_match_sq_4kff_codec, .-og_mpr_match_sq_4kff_codec
+
+.type og_mpr_match_sq_4kff_info, %function
+og_mpr_match_sq_4kff_info:
+    /* Require cap_fps = u32([x10 + 0x1f0]) in {50, 60} */
+    ldr  w11, [x10, #0x1f0]
+    cmp  w11, #60
+    b.eq .L_sqi_cap_ok
+    cmp  w11, #50
+    b.ne .L_sqi_miss
+.L_sqi_cap_ok:
+    ldr  w11, [x10, #0x1d8]
+    cbz  w11, .L_sqi_fps_ok
+    cmp  w11, #2
+    b.eq .L_sqi_fps_ok
+    cmp  w11, #3
+    b.eq .L_sqi_fps_ok
+    cmp  w11, #5
+    b.eq .L_sqi_fps_ok
+    cmp  w11, #7
+    b.ne .L_sqi_miss
+.L_sqi_fps_ok:
+    ldr  w11, [x10, #0x1d0]
+    ldr  w12, [x10, #0x1d4]
+    cmp  w11, #2
+    b.eq .L_sqi_vpc27
+    cmp  w11, #7
+    b.ne .L_sqi_vpc0
+.L_sqi_vpc27:
+    cmp  w12, #0x16
+    b.eq .L_sqi_hit
+    cmp  w12, #0x25
+    b.eq .L_sqi_hit
+    cmp  w12, #0x0c
+    b.eq .L_sqi_hit
+    cmp  w12, #0x0e
+    b.eq .L_sqi_hit
+    b    .L_sqi_miss
+.L_sqi_vpc0:
+    cbnz w11, .L_sqi_vpc5
+    cmp  w12, #0x0d
+    b.eq .L_sqi_hit
+    cmp  w12, #0x0c
+    b.eq .L_sqi_hit
+    cmp  w12, #0x0a
+    b.eq .L_sqi_hit
+    cmp  w12, #0x0e
+    b.eq .L_sqi_hit
+    b    .L_sqi_miss
+.L_sqi_vpc5:
+    cmp  w11, #5
+    b.ne .L_sqi_miss
+    cmp  w12, #0x0d
+    b.eq .L_sqi_hit
+    cmp  w12, #0x0c
+    b.eq .L_sqi_hit
+    cmp  w12, #0x23
+    b.eq .L_sqi_hit
+    cmp  w12, #0x0e
+    b.eq .L_sqi_hit
+    cmp  w12, #0x2c
+    b.eq .L_sqi_hit
+    cmp  w12, #0x29
+    b.ne .L_sqi_miss
+.L_sqi_hit:
+    mov  w11, #1
+    ret
+.L_sqi_miss:
+    mov  w11, wzr
+    ret
+.size og_mpr_match_sq_4kff_info, .-og_mpr_match_sq_4kff_info
+
 .global og_mpr_hook_ff_apply
 .hidden og_mpr_hook_ff_apply
 .type og_mpr_hook_ff_apply, %function
 og_mpr_hook_ff_apply:
     mov  x14, x30
+    bl   og_mpr_load_codec_is_sq
+    cbnz w9,  .L_ff_apply_sq
     bl   r357_match_codec_body
     cbnz w8,  .L_ff_apply_hit
     bl   og_mpr_match_s4k60_new_codec
+    b    .L_ff_apply_hit
+.L_ff_apply_sq:
+    mov  w8,  wzr
+    cmp  w9,  #1
+    b.ne .L_ff_apply_hit
+    bl   og_mpr_match_sq_4kff_codec
 .L_ff_apply_hit:
     mov  x30, x14
     cbz  w8,  .L_ff_apply_miss
@@ -863,9 +1128,17 @@ og_mpr_hook_ff_apply:
 .type og_mpr_hook_ff_observe, %function
 og_mpr_hook_ff_observe:
     mov  x14, x30
+    bl   og_mpr_load_codec_is_sq
+    cbnz w9,  .L_ff_obs_sq
     bl   r357_match_codec_body
     cbnz w8,  .L_ff_obs_hit
     bl   og_mpr_match_s4k60_new_codec
+    b    .L_ff_obs_hit
+.L_ff_obs_sq:
+    mov  w8,  wzr
+    cmp  w9,  #1
+    b.ne .L_ff_obs_hit
+    bl   og_mpr_match_sq_4kff_codec
 .L_ff_obs_hit:
     mov  x30, x14
     cbz  w8,  .L_ff_obs_miss
@@ -879,9 +1152,17 @@ og_mpr_hook_ff_observe:
 .type og_mpr_hook_ff_info_4912, %function
 og_mpr_hook_ff_info_4912:
     mov  x14, x30
+    ldr  w11, [x10, #0x94]
+    cbnz w11, .L_ff_i4912_sq
     bl   r357_match_info_body
     cbnz w11, .L_ff_i4912_hit
     bl   og_mpr_match_s4k60_new_info
+    b    .L_ff_i4912_hit
+.L_ff_i4912_sq:
+    cmp  w11, #1
+    mov  w11, wzr
+    b.ne .L_ff_i4912_hit
+    bl   og_mpr_match_sq_4kff_info
 .L_ff_i4912_hit:
     mov  x30, x14
     cbz  w11, .L_ff_i4912_miss
@@ -895,9 +1176,17 @@ og_mpr_hook_ff_info_4912:
 .type og_mpr_hook_ff_info_6011, %function
 og_mpr_hook_ff_info_6011:
     mov  x14, x30
+    ldr  w11, [x10, #0x94]
+    cbnz w11, .L_ff_i6011_sq
     bl   r357_match_info_body
     cbnz w11, .L_ff_i6011_hit
     bl   og_mpr_match_s4k60_new_info
+    b    .L_ff_i6011_hit
+.L_ff_i6011_sq:
+    cmp  w11, #1
+    mov  w11, wzr
+    b.ne .L_ff_i6011_hit
+    bl   og_mpr_match_sq_4kff_info
 .L_ff_i6011_hit:
     mov  x30, x14
     cbz  w11, .L_ff_i6011_miss
@@ -993,5 +1282,87 @@ og_mpr_hook_mr_alloc:
 .L_mr_drop:
     b    mr_alloc_drop
 .size og_mpr_hook_mr_alloc, .-og_mpr_hook_mr_alloc
+
+/* =========================================================================
+ * Path C (H22): Remap CaptureGammaEquation inside xavcsMovieMeta::SetFirstMetaForNRT
+ * (@ 0x107f64, replacing `uxtb w0, w23` right before table lookup 0x2d5888 / 0x2d5a88).
+ *
+ * Live at 0x107f64: x1 = adrp(0x2d5000) [MUST PRESERVE], w23 = mcif_gamma,
+ *                   x19..x26, x29, x30. Clobbers only dead w0, x9, x10, x11.
+ * Behavior:
+ *   - ONLY when incoming mcif_gamma == 0x53 (S-Log3) AND log_profile_mode in {1, 2}:
+ *       mode 1 (ARRI LogC3)   -> w0 = 0x30 (RDD18 0x0041 user1, XML 0x17 "user1")
+ *       mode 2 (RED Log3G10)  -> w0 = 0x31 (RDD18 0x0042 user2, XML 0x18 "user2")
+ *   - mode == 0 or mcif_gamma != 0x53: 100% stock pass-through.
+ * ========================================================================= */
+.global og_mpr_hook_nrt_gamma
+.hidden og_mpr_hook_nrt_gamma
+.type og_mpr_hook_nrt_gamma, %function
+og_mpr_hook_nrt_gamma:
+    uxtb w0, w23
+    cmp  w0, #0x53
+    b.ne .L_nrt_gamma_done
+    adrp x9, og_mpr_state
+    add  x9, x9, :lo12:og_mpr_state
+    add  x10, x9, #0x20
+    ldar w11, [x10]
+    cmp  w11, #1
+    b.eq .L_nrt_gamma_arri
+    cmp  w11, #2
+    b.ne .L_nrt_gamma_done
+    mov  w0, #0x31                /* user2 -> 0x2d5888=0x0042, 0x2d5a88=0x18 ("user2") */
+    b    .L_nrt_gamma_hit
+.L_nrt_gamma_arri:
+    mov  w0, #0x30                /* user1 -> 0x2d5888=0x0041, 0x2d5a88=0x17 ("user1") */
+.L_nrt_gamma_hit:
+    ldr  w11, [x9, #0x24]
+    add  w11, w11, #1
+    str  w11, [x9, #0x24]
+.L_nrt_gamma_done:
+    b    nrt_gamma_ret
+.size og_mpr_hook_nrt_gamma, .-og_mpr_hook_nrt_gamma
+
+/* =========================================================================
+ * Path C (H23): Remap per-frame RTMD KLV tag 0x3210 (CaptureGammaEquation SMPTE UL)
+ * inside mpr::KlvConverter::ExecuteSerialize_Camera (@ 0x19df24, replacing
+ * `bl #0x198be8` right after `add x0, x20, #0x238`).
+ *
+ * Keeps RTMD `rtmd` track 100% consistent with NRT XML + SIDB so Album Playback
+ * (`XavcsMovieReader::GetMetadata @ 0x10ea4c`) reads 0x0041 (user1) / 0x0042 (user2).
+ * Never mutates caller's McIf::MetaInfo; redirects x0 to const RX byte via PC-relative ADR
+ * and tail-branches to klv_gamma_ul_conv (0x198be8) preserving x1, x2, x30.
+ * ========================================================================= */
+.global og_mpr_hook_klv_gamma
+.hidden og_mpr_hook_klv_gamma
+.type og_mpr_hook_klv_gamma, %function
+og_mpr_hook_klv_gamma:
+    ldrb w9, [x0]
+    cmp  w9, #0x53
+    b.ne .L_klv_gamma_pass
+    adrp x9, og_mpr_state
+    add  x9, x9, :lo12:og_mpr_state
+    add  x10, x9, #0x20
+    ldar w11, [x10]
+    cmp  w11, #1
+    b.eq .L_klv_gamma_arri
+    cmp  w11, #2
+    b.ne .L_klv_gamma_pass
+    adr  x0, .L_mcif_user2        /* 0x31 -> UL 060e2b34040101060e06040101010402 (user2) */
+    b    .L_klv_gamma_hit
+.L_klv_gamma_arri:
+    adr  x0, .L_mcif_user1        /* 0x30 -> UL 060e2b34040101060e06040101010401 (user1) */
+.L_klv_gamma_hit:
+    ldr  w11, [x9, #0x28]
+    add  w11, w11, #1
+    str  w11, [x9, #0x28]
+.L_klv_gamma_pass:
+    b    klv_gamma_ul_conv
+.balign 4
+.L_mcif_user1:
+    .byte 0x30
+.L_mcif_user2:
+    .byte 0x31
+    .byte 0x00, 0x00
+.size og_mpr_hook_klv_gamma, .-og_mpr_hook_klv_gamma
 
 .section .note.GNU-stack,"",%progbits

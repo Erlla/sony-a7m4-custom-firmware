@@ -1,11 +1,12 @@
-"""Build pure firmware-branch OpenGate + 3.5K OG/HD + 4K60 FF libmpr.so from locally supplied base libmpr.so.
+"""Build pure firmware-branch OpenGate + 3.5K OG/HD + 4K60 FF + ARRI/RED Log libmpr.so from locally supplied base libmpr.so.
 
 Compiles og_mpr_branch.S into PHDR[15] (va=0x642000), places zero-init og_mpr_state in
-PHDR[16] .bss tail (va=0x650200..0x650240), installs 22 single-instruction B hooks (H0..H21:
+PHDR[16] .bss tail (va=0x650200..0x650240), installs 24 single-instruction B/BL hooks (H0..H23:
 OpenGate/3.5K muxing & playback, H17..H20 4K FF H.264 140M/50M validation, H21 MR FIFO slot
-reclamation), enables VideoParamComb==8 (HEVC FHD 4:2:2 10-bit LongGOP) across M1..M8 bitmasks,
-and optionally applies M9_MediaRateInhBypass (enabled by default; disable with
---no-bypass-media-speed-check) while leaving all stock .rodata g_videoParamComb untouched.
+reclamation, H22..H23 ARRI LogC3 / RED Log3G10 CaptureGammaEquation NRT & RTMD KLV tagging),
+enables VideoParamComb==8 (HEVC FHD 4:2:2 10-bit LongGOP) across M1..M8 bitmasks, and optionally
+applies M9_MediaRateInhBypass (enabled by default; disable with --no-bypass-media-speed-check)
+while leaving all stock .rodata g_videoParamComb untouched.
 """
 from __future__ import annotations
 
@@ -74,6 +75,9 @@ BINDINGS = {
     "mr_alloc_normal": 0x5110E0,
     "mr_alloc_zero_and_init": 0x511114,
     "mr_alloc_drop": 0x5111A8,
+    # H22/H23: ARRI LogC3 / RED Log3G10 CaptureGammaEquation NRT + RTMD KLV bindings
+    "nrt_gamma_ret": 0x107F68,
+    "klv_gamma_ul_conv": 0x198BE8,
 }
 
 HOOKS = [
@@ -99,6 +103,8 @@ HOOKS = [
     ("H19_ff_info_4912", 0x4912A0, "og_mpr_hook_ff_info_4912", bytes.fromhex("3b620314")),
     ("H20_ff_info_6011", 0x601150, "og_mpr_hook_ff_info_6011", bytes.fromhex("94a2fd17")),
     ("H21_mr_alloc",     0x5110D8, "og_mpr_hook_mr_alloc",     bytes.fromhex("1f430071")),
+    ("H22_nrt_gamma",    0x107F64, "og_mpr_hook_nrt_gamma",    bytes.fromhex("e01e0053"), "B"),
+    ("H23_klv_gamma",    0x19DF24, "og_mpr_hook_klv_gamma",    bytes.fromhex("31ebff97"), "BL"),
 ]
 
 # Enable VideoParamComb==8 (HEVC FHD 4:2:2 10-bit LongGOP, bit 8 = 0x0100) in all 8 bitmask getters
@@ -167,7 +173,7 @@ def build_mpr(input_mpr: Path, output_mpr: Path, zig: str, *, bypass_media_speed
             encoding="ascii",
         )
         elf_path = work / "og_mpr_branch.elf"
-        entries = [sym for _, _, sym, _ in HOOKS]
+        entries = [h[2] for h in HOOKS]
         cmd = [
             zig, "cc", "-target", "aarch64-freestanding-none",
             "-mgeneral-regs-only", "-mno-outline-atomics", "-mstrict-align",
@@ -200,13 +206,15 @@ def build_mpr(input_mpr: Path, output_mpr: Path, zig: str, *, bypass_media_speed
     struct.pack_into("<Q", out, elf["e_phoff"] + rw_idx * elf["e_phentsize"] + 40, NEW_RW_MEMSZ)
 
     hook_rows = []
-    for name, pc, sym, expected in HOOKS:
+    for hook in HOOKS:
+        name, pc, sym, expected = hook[:4]
+        kind = hook[4] if len(hook) > 4 else "B"
         at = v2o(elf, pc)
         actual = raw[at:at + 4]
         assert actual == expected, (name, hex(pc), actual.hex(), expected.hex())
-        ins = branch(pc, sy[sym], call=False)
+        ins = branch(pc, sy[sym], call=(kind == "BL"))
         out[at:at + 4] = ins
-        hook_rows.append({"name": name, "va": hex(pc), "target": sym, "target_va": hex(sy[sym]), "bytes": ins.hex()})
+        hook_rows.append({"name": name, "va": hex(pc), "target": sym, "target_va": hex(sy[sym]), "kind": kind, "bytes": ins.hex()})
 
     inline_patches = list(COMB8_MASK_PATCHES)
     if bypass_media_speed_check:

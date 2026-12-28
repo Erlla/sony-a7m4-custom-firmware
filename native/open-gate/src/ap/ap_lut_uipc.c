@@ -13,6 +13,7 @@
  */
 #include <stdint.h>
 #include "ap_common_util.h"
+#include "og_fw_sync.h"
 
 typedef uint32_t u32;
 typedef uint64_t u64;
@@ -45,7 +46,7 @@ extern volatile u32 dword_8A8B0FC;
 extern volatile u32 dword_8A8B114;
 extern volatile u64 qword_8A8B100;
 /* Live AP model globals (verified from SetLut_ctor 0x3231984 / ISO ctor 0x3222FEC / getters) */
-extern volatile u32 g_shoot_mode;         /* 0x7FDB4B8: 0..2=Photo, 3=Movie, 4..6=S&Q */
+extern volatile u32 g_shoot_mode;         /* 0x7FDB4B8: model::system_mode_t (2=REC_STILL, 3=REC_MOVIE/S&Q, 4=PLAY_STILL, 5=PLAY_MOVIE_STREAM, 6=THUMBNAIL) */
 extern volatile u32 g_direct_rec;         /* 0x7FE28D8: 0=Direct Rec ON (from Photo), 1=OFF */
 extern volatile u32 g_still_movie_switch; /* 0x8002328: 0=Still dial, 1=Movie/S&Q dial */
 extern volatile u32 g_log_shooting;       /* 0x7FEC770: 0=OFF, 1=Flexible ISO */
@@ -55,30 +56,37 @@ extern volatile u32 g_display_lut;        /* 0x7FF1908: Display LUT (PRMID 2068:
 extern volatile u32 g_iso;                /* 0x7FEE2D8: setting_iso_sensitivity_t (0..41) */
 extern volatile u32 g_picture_prof;       /* 0x7FEEAC8: 0=OFF, 1..11=PP, 12..15=PPLUT1..4 */
 extern volatile u32 g_select_lut;         /* 0x7FEEAF8: 0=S-Log3, 1=s709, 2=709(800%), 3..18=User1..16 */
+extern volatile u32 g_creative_style_plus;/* 0x7FEEA70: PRM 0x0690 .act style_mode (0..15, 16=OFF, 17..18) */
+extern volatile u32 g_creative_look_opt[];/* 0x802CE08: PRM 0x163A..164B .act look_id[18] (0..11) */
+extern volatile u32 g_auto_customize_mode;/* 0x80752D0: PRM 0x240B .act (1=Auto Customize / My Image Style) */
 extern volatile u32 g_iso_min;            /* 0x802ED68: Auto ISO min (0..41) */
 extern volatile u32 g_iso_max;            /* 0x802EE40: Auto ISO max (0..41) */
 extern volatile u32 g_exist_user_lut[];   /* 0x806A250: u32[16] */
 extern volatile u32 g_user_lut_gamut[];   /* 0x806C3E8: u32[16] (1=SG3.Cine, 0=SG3) */
 extern volatile u32 g_pplut_link[];       /* 0x806CF78: 4 slots, stride 0x38 (14 u32) */
-extern volatile u32 g_system_mode;        /* 0x8003360: 0xB=PB Single, 0xC=PB Movie */
+extern volatile u32 g_pb_gamma_enum;      /* 0x8003360: PRM 0x10FB decoded PB clip gamma (0xB=S-Log3/ARRI/RED, 0xC=S-Log2) */
 
-/* Owned 4 x u32 zero-initialized state in unified RW PT_LOAD[27] .bss: [2]=sent_on */
+/* Owned 4 x u32 zero-initialized state in unified RW PT_LOAD[27] .bss:
+ * [2]=sent_on, [3]=last_sent_log_profile (0=Sony, 1=ARRI LogC3, 2=RED Log3G10) */
 volatile u32 g_lut_isp_state[4];
+volatile u32 g_log_profile_mode; /* 0=Sony S-Log3, 1=ARRI LogC3/AWG3, 2=RED Log3G10/RWG */
 
 /* Main 6.10: Cache Sony's last real (pre-override) Movie/S&Q DRO (0x4010), Creative Look (0x402F),
  * PP1..PP11 (0x4056), and ISO pp_min/pp_max (0x4029) payloads so exiting Log Shooting or PPLUT1..4
  * cleanly restores CP DRO, Creative Look, pre-existing PP1..PP11, and ISO limits! */
-static uint8_t g_saved_dro_valid;
-static uint8_t g_saved_dro_val;
-static uint8_t g_saved_cl_valid;
-static uint8_t g_saved_cl_val;
-static uint8_t g_saved_iso_valid;
-static uint8_t g_saved_iso_pp_id;
-static uint8_t g_saved_iso_pp_min;
-static uint8_t g_saved_iso_pp_max;
-static uint8_t g_saved_pp_valid;
-static uint8_t g_saved_pp_id;
-static uint8_t g_saved_pp_payload[48];
+static struct {
+    uint8_t dro_valid;
+    uint8_t cl_valid;
+    uint8_t iso_valid;
+    uint8_t pp_valid;
+    uint8_t dro_val;
+    uint8_t cl_val;
+    uint8_t iso_pp_id;
+    uint8_t iso_pp_min;
+    uint8_t iso_pp_max;
+    uint8_t pp_id;
+    uint8_t pp_payload[48];
+} g_saved;
 
 #define MLUT_REMOTE_QID 0x92AE085Au
 #define MLUT_CTL_MAGIC  0x4C555431u  /* 'LUT1' */
@@ -86,6 +94,8 @@ static uint8_t g_saved_pp_payload[48];
 
 static u32 resolve_live_apply_mode(void);
 static u32 resolve_rec_gamut(void);
+u32 ap_lut_effective_log_profile(void);
+void ap_lut_send_log_profile_now(void);
 
 static void send_lut_words(u32 op, const u32 *src, u32 count, u32 *a2)
 {
@@ -113,7 +123,7 @@ void ap_lut_apply(const u32 *a1, u32 *a2)
     (void)a1;
     u32 mode = resolve_live_apply_mode();
     send_lut_words(2u, &mode, 1u, a2);
-    if (g_system_mode == 0xBu || g_system_mode == 0xCu)
+    if ((g_shoot_mode - 4u) <= 1u)
         ap_pblut_sync(1u);
 }
 
@@ -206,7 +216,7 @@ static void send_iso_uipc_restore(u32 tok, u32 pp)
 {
     /* For PP1..PP11, only send 0x4029 if we hold the matching PP's cached pp_min/pp_max;
      * otherwise let Sony's own SetPictureProfile / MR recall sequence own 0x4029! */
-    if (pp >= 1u && pp <= 11u && (!g_saved_iso_valid || g_saved_iso_pp_id != pp))
+    if (pp >= 1u && pp <= 11u && (!g_saved.iso_valid || g_saved.iso_pp_id != pp))
         return;
     union {
         u32 w[4];
@@ -216,8 +226,8 @@ static void send_iso_uipc_restore(u32 tok, u32 pp)
     iso.w[1] = tok;
     fill_iso_payload(&iso.b[8], 0u);
     if (pp >= 1u && pp <= 11u) {
-        iso.b[8u + 3u] = g_saved_iso_pp_min;
-        iso.b[8u + 4u] = g_saved_iso_pp_max;
+        iso.b[8u + 3u] = g_saved.iso_pp_min;
+        iso.b[8u + 4u] = g_saved.iso_pp_max;
     }
     ap_uipc_trace(0x4029u, &iso.b[8], 8u);
     (void)ap_infra_exec_wait(INFRA_CP_DEST, iso.b, 16u, 0u, 0, 0u);
@@ -226,32 +236,26 @@ static void send_iso_uipc_restore(u32 tok, u32 pp)
 static void send_log_isp_restore(u32 pp)
 {
     u32 tok = ap_next_seq_token();
-    if (pp == 0u) {
+    if (pp == 0u || (pp <= 11u && g_saved.pp_valid && g_saved.pp_id == pp)) {
         union {
             u32 w[14];
             uint8_t b[56];
         } pp_msg;
         pp_msg.w[0] = 0x40560005u;
         pp_msg.w[1] = tok;
-        fill_pp_payload(&pp_msg.b[8], 0u, 0u);
-        ap_uipc_trace(0x4056u, &pp_msg.b[8], 48u);
-        (void)ap_infra_exec_wait(INFRA_CP_DEST, pp_msg.b, 56u, 0u, 0, 0u);
-    } else if (pp <= 11u && g_saved_pp_valid && g_saved_pp_id == pp) {
-        union {
-            u32 w[14];
-            uint8_t b[56];
-        } pp_msg;
-        pp_msg.w[0] = 0x40560005u;
-        pp_msg.w[1] = tok;
-        for (u32 i = 0u; i < 48u; ++i)
-            pp_msg.b[8u + i] = g_saved_pp_payload[i];
+        if (pp == 0u) {
+            fill_pp_payload(&pp_msg.b[8], 0u, 0u);
+        } else {
+            for (u32 i = 0u; i < 48u; ++i)
+                pp_msg.b[8u + i] = g_saved.pp_payload[i];
+        }
         ap_uipc_trace(0x4056u, &pp_msg.b[8], 48u);
         (void)ap_infra_exec_wait(INFRA_CP_DEST, pp_msg.b, 56u, 0u, 0, 0u);
     }
-    if (g_saved_dro_valid)
-        send_u32_infra(0x4010u, tok, (u32)g_saved_dro_val);
-    if (g_saved_cl_valid)
-        send_u32_infra(0x402Fu, tok, (u32)g_saved_cl_val);
+    if (g_saved.dro_valid)
+        send_u32_infra(0x4010u, tok, (u32)g_saved.dro_val);
+    if (g_saved.cl_valid)
+        send_u32_infra(0x402Fu, tok, (u32)g_saved.cl_val);
     send_iso_uipc_restore(tok, pp);
 }
 
@@ -274,13 +278,48 @@ static void send_log_isp_uipc(u32 on, u32 gamut_cine)
     send_iso_uipc(tok, on);
 }
 
+static u32 is_movie_live(void)
+{
+    return (g_still_movie_switch && g_direct_rec && g_shoot_mode == 3u) ? 1u : 0u;
+}
+
 /* Live stateless check: returns 1 iff Log Shooting is active in Movie/S&Q (not Photo/Direct-Rec).
  * Used to disable Custom Creative Look (MID 1589) in menus AND force n6_capture domain_ok = 0. */
 u32 ap_lut_log_shooting_active(void)
 {
-    if (!g_still_movie_switch || !g_direct_rec || (g_shoot_mode - 3u) > 3u)
+    return (is_movie_live() && g_log_shooting) ? 1u : 0u;
+}
+
+/* Effective custom Log profile (0=Sony S-Log3, 1=ARRI LogC3/AWG3, 2=RED Log3G10/RWG).
+ * Strictly gated to Movie/S&Q with Log Shooting ON (never Photo, Direct-Rec, PPLUT, or Log OFF). */
+u32 ap_lut_effective_log_profile(void)
+{
+    u32 m = __atomic_load_n(&g_log_profile_mode, __ATOMIC_ACQUIRE);
+    if (m == 0u || m > 2u)
         return 0u;
-    return g_log_shooting ? 1u : 0u;
+    return ap_lut_log_shooting_active() ? m : 0u;
+}
+
+void ap_lut_send_log_profile_now(void)
+{
+    u32 eff = ap_lut_effective_log_profile();
+    g_lut_isp_state[3] = eff;
+    (void)og_fw_cp_set_log_profile(eff);
+    (void)og_fw_mpr_set_log_profile(eff);
+}
+
+/* Set CP VEF Album Playback L1D bypass flag (0=Sony S-Log3, 1=ARRI 0x41/RED 0x42) via LUT1 op=3
+ * unused word m[5] (bit1=VEF-only, bit0=bypass), leaving Camera Shooting g[0x68..0x70] untouched. */
+void ap_lut_send_vef_bypass(u32 bypass)
+{
+    u32 w[4] = { 0u, 0u, 0u, 2u | (bypass ? 1u : 0u) };
+    send_lut_words(3u, w, 4u, 0);
+}
+
+static void sync_log_profile_if_needed(void)
+{
+    if (ap_lut_effective_log_profile() != 0u || g_lut_isp_state[3] != 0u)
+        ap_lut_send_log_profile_now();
 }
 
 /* Main 6.07: Disable/gray-out Custom Creative Look (MID 1589) AND suppress its CP 3D-grid whenever
@@ -292,43 +331,67 @@ u32 ap_custcl_menu_disabled(void)
 
 static volatile u32 g_custcl_sync_busy;
 
+static void call_n6_capture_pair(u32 sm, u32 lk)
+{
+    if (__atomic_exchange_n(&g_custcl_sync_busy, 1u, __ATOMIC_ACQ_REL))
+        return;
+    u32 tuple[3] = { lut_n6_context_words[0], sm, lk };
+    lut_n6_capture(tuple);
+    __atomic_store_n(&g_custcl_sync_busy, 0u, __ATOMIC_RELEASE);
+}
+
 /* Immediately resync Custom Creative Look n6_control.domain_ok whenever Log Shooting, Picture Profile
  * (including MR1..3 <-> M dial load via CMD 0x4057 or direct PP menu toggle), or Movie <-> Photo
- * switches, so Native DCP ctl (10ms tick) sends P3G_OFF / restores bank without delay. */
+ * switches, so Native DCP ctl (10ms tick) sends P3G_OFF / restores bank without delay.
+ * When restoring (!suppress && !dom) in live shooting (g_shoot_mode in {2,3}), read Sony's live .act
+ * Creative Look PRMs (0x7FEEA70 / 0x802CE08, matching seq 0x00e4 & Bulk4063) so CMD 0x4057-only MR
+ * recall from MR1(Log ON, stale words[1]==16) -> MR2(Log OFF + Custom CL) cleanly restores domain_ok=1
+ * while genuine Creative Look OFF (live style_mode==16) and Playback ({4,5}) stay untouched. */
 void ap_lut_sync_custcl_domain(void)
 {
     u32 s1 = __atomic_load_n(&lut_n6_context_sequence, __ATOMIC_ACQUIRE);
     if (!s1 || (s1 & 1u))
         return;
-    u32 tuple[3];
-    tuple[0] = lut_n6_context_words[0];
-    tuple[1] = lut_n6_context_words[1];
-    tuple[2] = lut_n6_context_words[2];
+    u32 sm = lut_n6_context_words[1];
+    u32 lk = lut_n6_context_words[2];
     u32 dom = __atomic_load_n(&lut_n6_domain_ok, __ATOMIC_ACQUIRE);
-    u32 s2 = __atomic_load_n(&lut_n6_context_sequence, __ATOMIC_ACQUIRE);
-    if (s1 != s2)
+    if (s1 != __atomic_load_n(&lut_n6_context_sequence, __ATOMIC_ACQUIRE))
         return;
     u32 suppress = ap_custcl_menu_disabled();
-    if ((suppress && dom) || (!suppress && !dom && tuple[1] != 16u && tuple[2] <= 11u)) {
-        if (__atomic_exchange_n(&g_custcl_sync_busy, 1u, __ATOMIC_ACQ_REL))
-            return;
-        lut_n6_capture(tuple);
-        __atomic_store_n(&g_custcl_sync_busy, 0u, __ATOMIC_RELEASE);
+    if (suppress) {
+        if (dom)
+            call_n6_capture_pair(sm, lk);
+        return;
     }
+    if (dom || (g_shoot_mode - 2u) > 1u)
+        return;
+    if (g_auto_customize_mode != 1u) {
+        sm = g_creative_style_plus;
+        if (sm == 16u || sm > 18u)
+            return;
+        u32 idx = sm - (sm > 16u);
+        lk = g_creative_look_opt[idx];
+        if (idx >= 16u && !lk)
+            lk = idx - 6u; /* matches 0x290e6ac -> 0x9008800 lazy init ([16]->10, [17]->11) */
+    } else if (sm == 16u) {
+        return;
+    }
+    if (lk <= 11u)
+        call_n6_capture_pair(sm, lk);
 }
 
-/* Live stateless check from AP model globals: returns 1 iff Movie/S&Q dial (not Photo/Direct-Rec)
+/* Live stateless check from AP model globals: returns 1 iff Movie/S&Q dial (not Photo/Direct-Rec/Playback)
  * AND (Log Shooting ON || PPLUT1..4). Mirrors Sony sub_35143C8 (switch!=0 && direct_rec!=0). */
 static u32 is_log_isp_active(u32 *out_cine)
 {
-    if (!g_still_movie_switch || !g_direct_rec || (g_shoot_mode - 3u) > 3u)
+    if (!is_movie_live())
         return 0u;
     u32 pp = g_picture_prof;
     u32 log = g_log_shooting;
     if (!log && (pp - 12u) >= 4u)
         return 0u;
     if (out_cine)
-        *out_cine = !log || resolve_rec_gamut() == 0u;
+        *out_cine = (!log || (ap_lut_effective_log_profile() == 0u && resolve_rec_gamut() == 0u)) ? 1u : 0u;
     return 1u;
 }
 
@@ -364,9 +427,9 @@ void ap_pp_hook(u32 cmd_id, uint8_t *payload, u64 sz)
         u32 pp = g_picture_prof;
         if (pp >= 1u && pp <= 11u && payload[46] != 0u) {
             for (u32 i = 0u; i < 48u; ++i)
-                g_saved_pp_payload[i] = payload[i];
-            g_saved_pp_id = (uint8_t)pp;
-            g_saved_pp_valid = 1u;
+                g_saved.pp_payload[i] = payload[i];
+            g_saved.pp_id = (uint8_t)pp;
+            g_saved.pp_valid = 1u;
         }
         /* Main 6.10: Always inject S-Log3 PP when Log Shooting / PPLUT1..4 is active,
          * even if pre-existing PP1..PP11 left payload[46] == 1! */
@@ -380,9 +443,9 @@ void ap_pp_hook(u32 cmd_id, uint8_t *payload, u64 sz)
 void ap_cl_hook(u32 cmd_id, uint8_t *payload, u64 sz)
 {
     if (payload) {
-        if (g_still_movie_switch && g_direct_rec && (g_shoot_mode - 3u) <= 3u) {
-            g_saved_cl_val = payload[0];
-            g_saved_cl_valid = 1u;
+        if (is_movie_live()) {
+            g_saved.cl_val = payload[0];
+            g_saved.cl_valid = 1u;
         }
         if (is_log_isp_active(0))
             payload[0] = 0xFFu;
@@ -394,9 +457,9 @@ void ap_cl_hook(u32 cmd_id, uint8_t *payload, u64 sz)
 void ap_dro_hook(u32 cmd_id, uint8_t *payload, u64 sz)
 {
     if (payload) {
-        if (g_still_movie_switch && g_direct_rec && (g_shoot_mode - 3u) <= 3u) {
-            g_saved_dro_val = payload[0];
-            g_saved_dro_valid = 1u;
+        if (is_movie_live()) {
+            g_saved.dro_val = payload[0];
+            g_saved.dro_valid = 1u;
         }
         if (is_log_isp_active(0))
             payload[0] = 0u;
@@ -408,13 +471,13 @@ void ap_dro_hook(u32 cmd_id, uint8_t *payload, u64 sz)
 void ap_iso_hook(u32 cmd_id, uint8_t *payload, u64 sz)
 {
     if (payload && sz >= 5u) {
-        if (g_still_movie_switch && g_direct_rec && (g_shoot_mode - 3u) <= 3u) {
+        if (is_movie_live()) {
             u32 pp = g_picture_prof;
             if (pp <= 11u) {
-                g_saved_iso_pp_id = (uint8_t)pp;
-                g_saved_iso_pp_min = payload[3];
-                g_saved_iso_pp_max = payload[4];
-                g_saved_iso_valid = 1u;
+                g_saved.iso_pp_id = (uint8_t)pp;
+                g_saved.iso_pp_min = payload[3];
+                g_saved.iso_pp_max = payload[4];
+                g_saved.iso_valid = 1u;
             }
         }
         if (is_log_isp_active(0))
@@ -428,24 +491,25 @@ void ap_iso_hook(u32 cmd_id, uint8_t *payload, u64 sz)
 void ap_bulk4063_hook(u32 cmd_id, uint8_t *buf, u64 sz)
 {
     u32 cine = 1u;
+    sync_log_profile_if_needed();
     if (buf && sz >= 0x710u) {
-        if (g_still_movie_switch && g_direct_rec && (g_shoot_mode - 3u) <= 3u) {
-            g_saved_dro_val = buf[0xB0];
-            g_saved_dro_valid = 1u;
-            g_saved_cl_val = buf[0x1C0];
-            g_saved_cl_valid = 1u;
+        if (is_movie_live()) {
+            g_saved.dro_val = buf[0xB0];
+            g_saved.dro_valid = 1u;
+            g_saved.cl_val = buf[0x1C0];
+            g_saved.cl_valid = 1u;
             u32 pp = g_picture_prof;
             if (pp <= 11u) {
-                g_saved_iso_pp_id = (uint8_t)pp;
-                g_saved_iso_pp_min = buf[0x198u + 3u];
-                g_saved_iso_pp_max = buf[0x198u + 4u];
-                g_saved_iso_valid = 1u;
+                g_saved.iso_pp_id = (uint8_t)pp;
+                g_saved.iso_pp_min = buf[0x198u + 3u];
+                g_saved.iso_pp_max = buf[0x198u + 4u];
+                g_saved.iso_valid = 1u;
             }
             if (pp >= 1u && pp <= 11u && buf[0x2A4u + 46u] != 0u) {
                 for (u32 i = 0u; i < 48u; ++i)
-                    g_saved_pp_payload[i] = buf[0x2A4u + i];
-                g_saved_pp_id = (uint8_t)pp;
-                g_saved_pp_valid = 1u;
+                    g_saved.pp_payload[i] = buf[0x2A4u + i];
+                g_saved.pp_id = (uint8_t)pp;
+                g_saved.pp_valid = 1u;
             }
         }
         if (is_log_isp_active(&cine)) {
@@ -547,17 +611,41 @@ static void send_apply_lut_cur(u32 en)
     ap_lut_apply(0, 0);
 }
 
-static void send_boot_lut(void)
+static void send_boot_lut_core(void)
 {
     u32 a1[12];
     u32 en = is_log_isp_active(0);
+    u32 eff = ap_lut_effective_log_profile();
     fill_bulk_lut_a1(a1, en);
-    /* Main 6.10: PPLUT1..4 always outputs S-Gamut3.Cine from ISP, so force rec_gamut=0 (SG3.Cine) */
-    a1[7] = (!a1[4] && (a1[3] - 12u) < 4u) ? 0u : resolve_rec_gamut();
+    a1[5] = eff;
+    /* Main 6.10: PPLUT1..4 always outputs S-Gamut3.Cine from ISP, so force rec_gamut=0 (SG3.Cine).
+     * Path C: Custom Log (ARRI/RED) always uses S-Gamut3 carrier (r_gamut=1 -> lookname 12) and
+     * bypasses Sony built-in s709/709(800%) presets (sel 1..2 -> 0 pass-through). */
+    if (eff != 0u) {
+        if (a1[0] == 1u || a1[0] == 2u)
+            a1[0] = 0u;
+        a1[7] = 1u;
+    } else {
+        a1[7] = (!a1[4] && (a1[3] - 12u) < 4u) ? 0u : resolve_rec_gamut();
+    }
     if (en)
         ensure_boot_user_lut(a1[0], a1[1]);
     send_apply_lut_cur(en);
     send_lut_words(1u, a1, 12u, 0);
+}
+
+static void send_boot_lut(void)
+{
+    sync_log_profile_if_needed();
+    send_boot_lut_core();
+}
+
+void ap_lut_sync_log_profile_live(void)
+{
+    ap_lut_send_log_profile_now();
+    if (is_log_isp_active(0) || g_lut_isp_state[2])
+        (void)sync_log_isp(0);
+    send_boot_lut_core();
 }
 
 /* Main 6.10: Resync CustCL domain AND S-Log3/3D-LUT CP state after MR1..3 <-> M recall (CMD 0x4057)
@@ -565,29 +653,33 @@ static void send_boot_lut(void)
  * switching MR1(Log ON) -> MR2(Log OFF) never overwrites MR2's freshly loaded CP settings! */
 void ap_lut_sync_after_mr_load(void)
 {
-    g_saved_dro_valid = 0u;
-    g_saved_cl_valid = 0u;
-    g_saved_iso_valid = 0u;
-    g_saved_pp_valid = 0u;
+    g_saved.dro_valid = 0u;
+    g_saved.cl_valid = 0u;
+    g_saved.iso_valid = 0u;
+    g_saved.pp_valid = 0u;
     ap_lut_sync_custcl_domain();
+    sync_log_profile_if_needed();
     u32 en = is_log_isp_active(0);
     if (en || g_lut_isp_state[2])
         (void)sync_log_isp(0);
     /* Main 6.12: Always push live LUT1 op=2/1 to CP Task 160 on every MR switch even if
      * g_lut_isp_state[2] was already 0 (e.g. M PPLUT4 -> MR1 PP=OFF after prior sync). */
-    send_boot_lut();
+    send_boot_lut_core();
 }
 
 /* Hook at 0x359EFB4 (BL ap_Imaging_SetBulkSettings4063_Detail inside ap_Imaging_SetBulkSettings4063):
- * Runs on Cold Boot, Sleep-Wake, Photo<->Movie/S&Q, and Playback->Rec.
- * After the bulk reply, restore the live slot and replay LUT1 op=3/2/1. */
+ * Runs on Cold Boot, Sleep-Wake, Photo<->Movie/S&Q, and Playback<->Rec.
+ * After the bulk reply, restore the live slot and replay LUT1 op=3/2/1.
+ * Gate Custom CL resync on live shooting (C2=2 REC_STILL, C3=3 REC_MOVIE) so Playback C4/C5
+ * (g_shoot_mode in {4,5}) never clears completed_key=0 or posts spurious EV_E4 in Playback. */
 void ap_bulk4063_post_lut(const u32 *input, u32 *status)
 {
     ap_bulk4063_detail(input, status);
     if (input) {
         ap_pblut_force_off();
         send_boot_lut();
-        ap_lut_sync_custcl_domain();
+        if ((g_shoot_mode - 2u) <= 1u)
+            call_n6_capture_pair(input[0x3eu], input[0x3fu]);
     }
 }
 
@@ -596,13 +688,26 @@ void ap_bulk4063_post_lut(const u32 *input, u32 *status)
 void ap_lut_set_param(const u32 *a1, u32 *a2)
 {
     u32 n = 12u;
+    u32 tmp[12];
+    const u32 *send_src = a1;
     if (a1) {
-        if (!sync_log_isp(a1))
+        for (u32 i = 0u; i < 12u; ++i)
+            tmp[i] = a1[i];
+        u32 eff = ap_lut_effective_log_profile();
+        tmp[5] = eff;
+        if (eff != 0u) {
+            if (tmp[0] == 1u || tmp[0] == 2u)
+                tmp[0] = 0u;
+            tmp[7] = 1u;
+        }
+        send_src = tmp;
+        sync_log_profile_if_needed();
+        if (!sync_log_isp(tmp))
             n = 9u; /* zero-pads en(a1[9])=0, is_pp=0, smode=0 in send_lut_words */
-        ap_lut_apply(a1, 0);
+        ap_lut_apply(tmp, 0);
         ap_lut_sync_custcl_domain();
     }
-    send_lut_words(1u, a1, n, a2);
+    send_lut_words(1u, send_src, n, a2);
 }
 
 /* Main 6.11: Hook 0x3527420 (BL 0x37258d4 "Initial lut_data:%d", slot1=1..16) inside Sony's

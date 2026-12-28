@@ -173,6 +173,31 @@ hsb_opt_dispatch_tramp:
     movw r1, #0xB35B
     cmp r0, r1
     beq .Lgo_endread0_sleep
+    /* Fast E-Shutter 1/10000-1/25600 (8 BL sites sharing hsb_opt_dispatch_bridge) */
+    movw r1, #0xE761
+    cmp r0, r1
+    beq .Lgo_es_gate_d6a
+    movw r1, #0xC00F
+    cmp r0, r1
+    beq .Lgo_es_ae_9c
+    movw r1, #0xC429
+    cmp r0, r1
+    beq .Lgo_es_ae_ceiling1
+    movw r1, #0xC733
+    cmp r0, r1
+    beq .Lgo_es_ae_ceiling2
+    movw r1, #0x6A55
+    cmp r0, r1
+    beq .Lgo_es_manual_max_tv
+    movw r1, #0x913D
+    cmp r0, r1
+    beq .Lgo_es_2c9138
+    movw r1, #0x923B
+    cmp r0, r1
+    beq .Lgo_es_2c9236
+    movw r1, #0x988D
+    cmp r0, r1
+    beq .Lgo_es_2c9888
     pop {r0, r1}
     b hsb_de_flag_tramp
 .Lgo_capinit:
@@ -211,6 +236,30 @@ hsb_opt_dispatch_tramp:
 .Lgo_endread0_sleep:
     pop {r0, r1}
     b hsb_endread0_sleep_tramp
+.Lgo_es_gate_d6a:
+    pop {r0, r1}
+    b.w es_gate_d6a_tramp
+.Lgo_es_ae_9c:
+    pop {r0, r1}
+    b.w es_ae_9c_tramp
+.Lgo_es_ae_ceiling1:
+    pop {r0, r1}
+    b.w es_ae_ceiling1_tramp
+.Lgo_es_ae_ceiling2:
+    pop {r0, r1}
+    b.w es_ae_ceiling2_tramp
+.Lgo_es_manual_max_tv:
+    pop {r0, r1}
+    b.w es_manual_max_tv_tramp
+.Lgo_es_2c9138:
+    pop {r0, r1}
+    b.w es_2c9138_tramp
+.Lgo_es_2c9236:
+    pop {r0, r1}
+    b.w es_2c9236_tramp
+.Lgo_es_2c9888:
+    pop {r0, r1}
+    b.w es_2c9888_tramp
 
 /*
  * Hook 8a: 0x0041062A (Stage_CaptureInit, right before 0x0041067E CalcIntervalTime)

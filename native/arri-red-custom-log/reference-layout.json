@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "feature": "native-arri-logc3-and-red-log3g10",
+  "target": "Sony ILCE-7M4 (A7 IV) 6.02-derived unified layout",
+  "modes": {
+    "1": {"name": "ARRI LogC3 / AWG3", "base_iso": 800, "menu_alias": 5654, "mpr_capture_gamma_code": "0x41"},
+    "2": {"name": "RED Log3G10 / RWG", "base_iso": 800, "menu_alias": 5655, "mpr_capture_gamma_code": "0x42"}
+  },
+  "table_generator": {
+    "script": "native/arri-red-custom-log/gen_custom_log_tables.py",
+    "output_header": "native/arri-red-custom-log/custom_log_tables.h",
+    "stock_gamma_row31_va": "0x00cb3f88",
+    "stock_iq_resource_nflasha6_off": "0x001a0c00",
+    "gamma_table_bytes": 8008,
+    "matrix_table_bytes": 312,
+    "gamma_contexts": 7,
+    "matrix_illuminants": 13
+  },
+  "cp": {
+    "sources": [
+      "native/arri-red-custom-log/custom_log_cp.c",
+      "native/arri-red-custom-log/custom_log_cp_hooks.S",
+      "native/arri-red-custom-log/custom_log_tables.h"
+    ],
+    "builder": "native/open-gate/build_og_cp_avcam.py",
+    "mode_state_va": "0x01566830",
+    "ipc_cmd": "0x4000",
+    "ipc_magic": "0x5043474f",
+    "ipc_op": 5,
+    "hooks": {
+      "0x003d072a": {"bridge": "custom_log_gamma_bridge", "purpose": "GetMainGamma Row 31 7-ctx swap to ARRI LogC3 / RED Log3G10"},
+      "0x006a4d4a": {"bridge": "custom_log_matrix_bridge", "purpose": "13-illuminant ISP 3x3 matrix swap SG3 (0x25/0x11) -> AWG3 / RWG"}
+    }
+  },
+  "ap": {
+    "source": "native/arri-red-custom-log/log_profile_ap.c",
+    "builder": "native/usb-ssd-recording/build_usb_ssd_ap_uxc.py",
+    "persistence_path": "/setting/log_profile.bin",
+    "persistence_bytes": 32,
+    "persistence_schema": 2,
+    "mr_slots": 16,
+    "color_gamut_prmid": 1439,
+    "uxc_strings": {
+      "range": "0x0204e8ff..0x0204e902",
+      "count": 4,
+      "banks": 34
+    },
+    "embed_lut_suppress_hook_va": "0x032e1eb8",
+    "builtin_preset_greyout_relas": ["0x5111048", "0x5111050"]
+  },
+  "mpr": {
+    "source": "native/open-gate/og_mpr_branch.S",
+    "builder": "native/open-gate/build_og_mpr.py",
+    "control_ops": {"set_log_profile": "0x4f03", "get_log_profile": "0x4f04"},
+    "hooks": {
+      "H22_nrt_gamma": {"va": "0x107f64", "symbol": "og_mpr_hook_nrt_gamma", "kind": "B"},
+      "H23_klv_gamma": {"va": "0x19df24", "symbol": "og_mpr_hook_klv_gamma", "kind": "BL"}
+    }
+  },
+  "playback_lut_integration": {
+    "source": "native/album-playback-3d-lut/ap_playback_lut.c",
+    "capture_gamma_codes": {"0x41": "ARRI LogC3 / AWG3", "0x42": "RED Log3G10 / RWG"}
+  },
+  "verification": {
+    "offline_emulation": "Table self-checks (S-Log3 <=1 LSB, SG3->SG3.Cine <=0.0013, Q10 <0.001) + CP/MPR/AP 2x-ASLR Unicorn verification.",
+    "on_camera_verified": true
+  }
+}

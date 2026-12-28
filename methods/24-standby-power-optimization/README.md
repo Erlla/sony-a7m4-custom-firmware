@@ -50,7 +50,7 @@ flowchart TD
 | 优化对象 | 修改位置 / 钩子 | 优化前 | 优化后 | 零延迟 / 无回归保障 |
 |---|---|---|---|---|
 | **废弃 `Uncropped video` 线程** | `0x09061ed4`（`2cfdff97 → 00008052`） | 常驻空转线程（已被纯分支主线取代） | 跳过 `uw_start`，零线程创建 | 保留 `n6_boot` / `n6_global_input` 与 `.rela.dyn` |
-| **自定义声音 `CSNDSysnd`** | `0x09049238`（`e8050054 → 2f000014`）；`0x08fb0410`（`port_csnd_admit_wake`）；`0x08fb096c`（`port_csnd_worker_sleep`） | 500 Hz `usleep(2000)` + 2 Hz 空闲 `R_QUERY` CP IPC | Dekker 序 `FUTEX_WAIT_PRIVATE(100 ms)` 兜底；取消空闲 2 Hz `R_QUERY` | 快门/对焦声 `admit()` 与 STR 唤醒 `< 0.1 ms` 立即 `FUTEX_WAKE_PRIVATE`；传输期保持 2 ms |
+| **自定义声音 `CSNDSysnd`** | `0x09049238`（`e8050054 → 2f000014`）；`0x08fb0410`（`port_csnd_admit_wake`）；`0x08fb096c`（`port_csnd_worker_sleep`）；`0x09049108` / `0x08fb0cc4` / `0x08fb06d8`（100 ms 策略节拍对齐） | 500 Hz `usleep(2000)` + 2 Hz 空闲 `R_QUERY` CP IPC | Dekker 序 `FUTEX_WAIT_PRIVATE(100 ms)`（10 Hz 空闲，保留 100 ms 策略重扫且零额外唤醒）；取消空闲 2 Hz `R_QUERY` | 快门/对焦声 `admit()` 与 STR 唤醒 `< 0.1 ms` 立即 `FUTEX_WAKE_PRIVATE`；传输期保持 2 ms |
 | **自定义 LUT `M4 JSON IO`** | `0x09032abc`（`port_m4_io_step`）；`0x09032acc`（`port_m4_sleep`） | 100 Hz 持续拷贝 2,400 B snapshot | 菜单关闭且队列/句柄全稳态时跳过 snapshot 并降至 `10 Hz`（`100 ms`） | 打开 LUT 界面、读写或恢复期间自动保持 100 Hz |
 | **原生 DCP 控制 `Native DCP ctl`** | `0x09007a68`（`port_n6_worker_sleep`） | 100 Hz 空闲轮询 | 菜单关闭且 `p3`/`p4`/`n6` 全稳态时降至 `10 Hz`（`100 ms`） | 活跃 `WRITE` 突发期保持原厂 1 ms / 10 ms 节拍 |
 | **主线调度 `tick_worker`** | `tick_runtime.c`、`movie_adapter.c`、`native_menu.c`、`ap_dcal_bridge.c`、`hsb_ap.c`、`cdng_ap_bridge.c` | 固定 50 Hz（20 ms）全量轮询 `*.req` 与 SD 卡 | 活跃 `20 ms` / 全模块稳态空闲 `100 ms`；`/tmp_wbshd` 2 Hz `newfstatat` 目录门控（含 3 tick 同 jiffy 追检，空闲 0 次 `*.req` openat）；SD 仅换卡/冷启/STR 及 30 s 兜底扫描 | 任一倒计时、录屏、切模式、校色 UI 打开时自动切回 20 ms |

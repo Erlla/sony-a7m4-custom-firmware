@@ -7,6 +7,8 @@
 #define OG_NATIVE_ALIAS_FF_S4K     5638u
 #define OG_NATIVE_ALIAS_FF_HS4K    5639u
 #define OG_NATIVE_ALIAS_4K         5641u
+#define OG_NATIVE_ALIAS_57K        5642u
+#define OG_NATIVE_ALIAS_35K_HS_OG  5643u
 #define OG_NATIVE_ALIAS_35K_S_OG   5644u
 #define OG_NATIVE_ALIAS_35K_S_HD   5645u
 #define OG_NATIVE_ALIAS_35K_HS_HD  5646u
@@ -34,7 +36,12 @@
 #define OG_NATIVE_CDNG_RES_EXTRA_ROWS  2u
 #define OG_NATIVE_ALIAS_CDNG_7K_FF     5652u
 #define OG_NATIVE_ALIAS_CDNG_7K_OG     5653u
-#define OG_NATIVE_CACHE_MAX_ALIAS      OG_NATIVE_ALIAS_CDNG_7K_OG
+/* Path C: ColorGamut_0x9d (PRMID 1439) native custom Log options (table in PH[28]):
+ *   5654 (0x1616): ARRI LogC3 / AWG3  (raw=3, mode=1)
+ *   5655 (0x1617): RED Log3G10 / RWG  (raw=4, mode=2) */
+#define OG_NATIVE_ALIAS_LOG_ARRI       5654u
+#define OG_NATIVE_ALIAS_LOG_RED        5655u
+#define OG_NATIVE_CACHE_MAX_ALIAS      OG_NATIVE_ALIAS_LOG_RED
 
 #define OG_NATIVE_RAW_4K           0x80000001u
 #define OG_NATIVE_RAW_58K_HD       0x80000008u
@@ -53,6 +60,7 @@
 #define OG_NATIVE_DISABLE_INDEX_CDNG_FPS30 0xfff3u
 #define OG_NATIVE_DISABLE_INDEX_CDNG_FPS50 0xfff2u
 #define OG_NATIVE_DISABLE_INDEX_CDNG_FPS60 0xfff1u
+#define OG_NATIVE_DISABLE_INDEX_35K_OG     0xfff0u
 
 static inline og_mode og_alias_to_mode(uint32_t alias)
 {
@@ -103,6 +111,7 @@ void og_native_menu_set(uint32_t);
 int og_native_menu_commit(uint32_t);
 typedef int (*og_native_predicate)(void);
 int og_native_menu_disabled(void);
+int og_native_menu_disabled_35k_og(void);
 int og_native_menu_disabled_hd(void);
 int og_native_menu_disabled_ff_s4k(void);
 int og_native_menu_disabled_ff_hs4k(void);

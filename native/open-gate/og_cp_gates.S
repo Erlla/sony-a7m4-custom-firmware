@@ -1245,3 +1245,106 @@ og_cp_r356_tcalc_proxy:
     .p2align 2
 og_cp_r356_tcalc_proxy_target:
     .word   0
+
+/* 8 B Thumb-2 literal bridge for LensWB exit hook @ 0x00982cf0 -> lenswb_cp_wb_tramp (.cp_ext_stream). */
+    .p2align 2
+    .global lenswb_wb_bridge
+    .global lenswb_wb_bridge_target
+    .thumb_func
+lenswb_wb_bridge:
+    ldr.w   pc, lenswb_wb_bridge_target
+    .p2align 2
+lenswb_wb_bridge_target:
+    .word   0
+
+/* 5 x 8 B = 40 B Thumb-2 literal bridges for Mechanical/EFCS Bulb Timer -> .cp_ext_stream. */
+    .p2align 2
+    .global blbt_cap_start_bridge
+    .global blbt_cap_start_bridge_target
+    .thumb_func
+blbt_cap_start_bridge:
+    ldr.w   pc, blbt_cap_start_bridge_target
+    .p2align 2
+blbt_cap_start_bridge_target:
+    .word   0
+
+    .p2align 2
+    .global blbt_cap_end_bridge
+    .global blbt_cap_end_bridge_target
+    .thumb_func
+blbt_cap_end_bridge:
+    ldr.w   pc, blbt_cap_end_bridge_target
+    .p2align 2
+blbt_cap_end_bridge_target:
+    .word   0
+
+    .p2align 2
+    .global blbt_split_sec_bridge
+    .global blbt_split_sec_bridge_target
+    .thumb_func
+blbt_split_sec_bridge:
+    ldr.w   pc, blbt_split_sec_bridge_target
+    .p2align 2
+blbt_split_sec_bridge_target:
+    .word   0
+
+    .p2align 2
+    .global blbt_nonsplit_start_bridge
+    .global blbt_nonsplit_start_bridge_target
+    .thumb_func
+blbt_nonsplit_start_bridge:
+    ldr.w   pc, blbt_nonsplit_start_bridge_target
+    .p2align 2
+blbt_nonsplit_start_bridge_target:
+    .word   0
+
+    .p2align 2
+    .global blbt_timer_stop_bridge
+    .global blbt_timer_stop_bridge_target
+    .thumb_func
+blbt_timer_stop_bridge:
+    ldr.w   pc, blbt_timer_stop_bridge_target
+    .p2align 2
+blbt_timer_stop_bridge_target:
+    .word   0
+
+    .p2align 2
+    .global blbt_cap_reject_bridge
+    .global blbt_cap_reject_bridge_target
+    .thumb_func
+blbt_cap_reject_bridge:
+    ldr.w   pc, blbt_cap_reject_bridge_target
+    .p2align 2
+blbt_cap_reject_bridge_target:
+    .word   0
+
+    .p2align 2
+    .global blbt_end_raw_seq_bridge
+    .global blbt_end_raw_seq_bridge_target
+    .thumb_func
+blbt_end_raw_seq_bridge:
+    ldr.w   pc, blbt_end_raw_seq_bridge_target
+    .p2align 2
+blbt_end_raw_seq_bridge_target:
+    .word   0
+
+/* 2 x 8 B = 16 B Thumb-2 literal bridges for Fast E-Shutter leaf getters -> .cp_ext_stream. */
+    .p2align 2
+    .global es_maxtv1_bridge
+    .global es_maxtv1_bridge_target
+    .thumb_func
+es_maxtv1_bridge:
+    ldr.w   pc, es_maxtv1_bridge_target
+    .p2align 2
+es_maxtv1_bridge_target:
+    .word   0
+
+    .p2align 2
+    .global es_maxtv2_bridge
+    .global es_maxtv2_bridge_target
+    .thumb_func
+es_maxtv2_bridge:
+    ldr.w   pc, es_maxtv2_bridge_target
+    .p2align 2
+es_maxtv2_bridge_target:
+    .word   0

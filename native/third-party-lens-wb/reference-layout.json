@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "feature": "third-party-lens-wb-calibration",
+  "target": "Sony ILCE-7M4 (A7 IV) 6.02-derived unified layout",
+  "upstream_attribution": {
+    "project": "Hearts-Ace/sony-a7r5-custom-firmware",
+    "url": "https://github.com/Hearts-Ace/sony-a7r5-custom-firmware",
+    "scope": "LENSWB.BIN (LWBC v1) file format, LensWB-Studio compatibility, and 0xE7 LWBC optical-transmittance WB compensation architecture"
+  },
+  "protocol": {
+    "header": "native/third-party-lens-wb/lenswb_proto.h",
+    "file_magic": "0x4342574c",
+    "file_version": 1,
+    "max_entries": 10,
+    "entry_bytes": 68,
+    "table_path": "/setting/LENSWB.BIN",
+    "config_path": "/setting/LENSWB_CFG.BIN",
+    "config_bytes": 16,
+    "ipc_cp_queue": "0x90030001",
+    "ipc_ap_queue": "0x80020002",
+    "ipc_tag": "0xe7",
+    "ipc_ops": {
+      "1": "LENS_NOTIFY (CP->AP, 80 B)",
+      "2": "SET_WB (AP->CP, 24 B)",
+      "3": "QUERY_LENS (AP->CP, 16 B)"
+    },
+    "cp_gain_q8_bounds": {"min": 209, "max": 303, "unity": 256, "bk4_prm_va": "0x01229218"}
+  },
+  "cp": {
+    "sources": [
+      "native/third-party-lens-wb/lenswb_cp.c",
+      "native/third-party-lens-wb/lenswb_cp_hooks.S"
+    ],
+    "builder": "native/open-gate/build_og_cp_avcam.py",
+    "rw_state_range": "0x00117020..0x0011703f",
+    "hooks": {
+      "0x00982cf0": {"bridge": "lenswb_wb_bridge", "tramp": "lenswb_cp_wb_tramp", "purpose": "E-mount lens WB transmittance exit hook"},
+      "0x00425efa": {"multiplexed_in": "wfm2_cp_orient_rx_hook", "purpose": "0xE7 LWBC OSAL IPC RX dispatch"}
+    }
+  },
+  "ap": {
+    "sources": [
+      "native/third-party-lens-wb/lenswb_ap.c",
+      "native/third-party-lens-wb/lenswb_ap.h"
+    ],
+    "builder": "native/usb-ssd-recording/build_usb_ssd_ap_uxc.py",
+    "menu": {
+      "parent_pub_id": "0x00b6 (Lens Compensation)",
+      "mid": "0x00a9",
+      "public_id": "0x00a8",
+      "inhibit_caution_id": "0x0395"
+    },
+    "uxc_strings": {
+      "range": "0x0204e911..0x0204e917",
+      "count": 7,
+      "banks": 34
+    }
+  },
+  "verification": {
+    "offline_emulation": "CP + 2x-ASLR AP Unicorn verification (LENSWB.BIN CRC-32 parser, SD auto-import, E-mount hot-swap, BK4 209..303 clamp, STR wake).",
+    "on_camera_verified": true
+  }
+}

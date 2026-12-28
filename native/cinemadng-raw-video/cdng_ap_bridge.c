@@ -21,6 +21,7 @@
 #include "cdng_prfile_io.h"
 #include "cdng_audio.h"
 #include "cdng_gyro.h"
+#include "ap_common_util.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -599,15 +600,7 @@ static void cdng_fast_copy(uint8_t *dst, const uint8_t *src, size_t n) {
     }
 }
 
-static uint32_t cdng_crc32(const uint8_t *data, size_t len) {
-    uint32_t crc = 0xFFFFFFFFu;
-    for (size_t i = 0u; i < len; i++) {
-        crc ^= (uint32_t)data[i];
-        for (unsigned b = 0u; b < 8u; b++)
-            crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
-    }
-    return ~crc;
-}
+#define cdng_crc32 ap_util_crc32
 
 static uint64_t cdng_monotonic_us(void) {
     cdng_timespec_t ts;
@@ -699,10 +692,10 @@ static int cdng_is_ntsc_live(void) {
     return (!ntsc_p || *ntsc_p == 0u) ? 1 : 0;
 }
 
-/* v6.54 Bug A fix: STRICTLY require Movie/S&Q dial != 0 AND Photo Direct REC OFF (g_direct_rec != 0)
- * AND live Movie LiveView so Photo-mode Direct Movie REC NEVER freezes or triggers CDNG! */
+/* STRICTLY require Normal Movie LiveView (exclude Photo Direct REC
+ * AND exclude S&Q/Timelapse so RAW Video never hijacks S&Q REC, menus, carrier, or Pre-RAW restore)! */
 static int cdng_normal_movie_live(void) {
-    if (g_still_movie_switch == 0u || g_direct_rec == 0u)
+    if (g_still_movie_switch == 0u || g_direct_rec == 0u || og_sq_mode_active())
         return 0;
     return og_live_movie_active() ? 1 : 0;
 }
@@ -1358,21 +1351,7 @@ static int cdng_validate_cfg(const cdng_cfg_file_t *c) {
     return (cdng_crc32((const uint8_t *)c + 16u, sizeof(*c) - 16u) == c->crc32) ? 1 : 0;
 }
 
-static int cdng_read_exact(const char *path, void *buf, size_t len) {
-    long fd = cdng_sys4(CDNG_NR_OPENAT, CDNG_AT_FDCWD, (long)path, CDNG_O_RDONLY | CDNG_O_CLOEXEC, 0);
-    if (fd < 0) return 0;
-    size_t got = 0u;
-    uint8_t *dst = (uint8_t *)buf;
-    while (got < len) {
-        long r = cdng_sys3(CDNG_NR_READ, fd, (long)(dst + got), (long)(len - got));
-        if (r <= 0) break;
-        got += (size_t)r;
-    }
-    uint8_t extra = 0u;
-    long more = (got == len) ? cdng_sys3(CDNG_NR_READ, fd, (long)&extra, 1) : -1;
-    (void)cdng_sys3(CDNG_NR_CLOSE, fd, 0, 0);
-    return (got == len && more == 0) ? 1 : 0;
-}
+#define cdng_read_exact ap_util_read_exact_file
 
 static int cdng_read_prefix(const char *path, void *buf, size_t len) {
     long fd = cdng_sys4(CDNG_NR_OPENAT, CDNG_AT_FDCWD, (long)path, CDNG_O_RDONLY | CDNG_O_CLOEXEC, 0);
@@ -1390,34 +1369,7 @@ static int cdng_read_prefix(const char *path, void *buf, size_t len) {
 
 static int cdng_write_atomic(const char *tmp_path, const char *dst_path, const char *sync_dir,
                              const void *buf, size_t len) {
-    long fd = cdng_sys4(CDNG_NR_OPENAT, CDNG_AT_FDCWD, (long)tmp_path,
-                        CDNG_O_WRONLY | CDNG_O_CREAT | CDNG_O_TRUNC | CDNG_O_CLOEXEC, 0600);
-    if (fd < 0) return 0;
-    size_t sent = 0u;
-    const uint8_t *src = (const uint8_t *)buf;
-    while (sent < len) {
-        long w = cdng_sys3(CDNG_NR_WRITE, fd, (long)(src + sent), (long)(len - sent));
-        if (w <= 0) {
-            (void)cdng_sys3(CDNG_NR_CLOSE, fd, 0, 0);
-            (void)cdng_sys3(CDNG_NR_UNLINKAT, CDNG_AT_FDCWD, (long)tmp_path, 0);
-            return 0;
-        }
-        sent += (size_t)w;
-    }
-    (void)cdng_sys3(CDNG_NR_FSYNC, fd, 0, 0);
-    (void)cdng_sys3(CDNG_NR_CLOSE, fd, 0, 0);
-    if (cdng_sys4(CDNG_NR_RENAMEAT, CDNG_AT_FDCWD, (long)tmp_path, CDNG_AT_FDCWD, (long)dst_path) < 0) {
-        (void)cdng_sys3(CDNG_NR_UNLINKAT, CDNG_AT_FDCWD, (long)tmp_path, 0);
-        return 0;
-    }
-    if (sync_dir) {
-        long dfd = cdng_sys4(CDNG_NR_OPENAT, CDNG_AT_FDCWD, (long)sync_dir, CDNG_O_RDONLY | CDNG_O_CLOEXEC, 0);
-        if (dfd >= 0) {
-            (void)cdng_sys3(CDNG_NR_FSYNC, dfd, 0, 0);
-            (void)cdng_sys3(CDNG_NR_CLOSE, dfd, 0, 0);
-        }
-    }
-    return 1;
+    return ap_util_write_atomic_file(tmp_path, dst_path, sync_dir, buf, len, 0600, 1);
 }
 
 /* ============================================================================
@@ -7713,6 +7665,45 @@ static uint32_t cdng_carrier_sig(uint32_t res_id, uint32_t fps_id) {
     return (1u << 16) | ((res_id & 0xFFu) << 8) | (fps_id & 0xFFu);
 }
 
+/* Hookable PH[26] -> PH[28] pre-RAW snapshot/restore seam.
+ * Standalone mainline builds retain the legacy OG-only 137 exit fallback;
+ * Stage 1C patches the single BL site of each function to PH[28] full snapshot/restore. */
+__attribute__((noinline))
+void cdng_prev_on_toggle(uint32_t prev_en, uint32_t en, uint32_t prev_res) {
+    __asm__ volatile("" ::: "memory");
+    if (en != 0u) {
+        __atomic_store_n(&cdng_exit_og_pending, 0u, __ATOMIC_RELEASE);
+    } else if (prev_en != 0u &&
+               (prev_res == CDNG_RES_35K_OG || prev_res == CDNG_RES_58K_12X ||
+                prev_res == CDNG_RES_7K_OG || cdng_mode_is_raw_og(og_movie_adapter_active_mode()))) {
+        __atomic_store_n(&cdng_exit_og_steps, 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&cdng_exit_og_pending, 1u, __ATOMIC_RELEASE);
+    }
+}
+
+__attribute__((noinline))
+int cdng_prev_poll_step(int live_movie) {
+    __asm__ volatile("" ::: "memory");
+    if (!__atomic_load_n(&cdng_exit_og_pending, __ATOMIC_ACQUIRE) || og_sq_mode_active())
+        return 0;
+    if (!__atomic_load_n(&cdng_rec_thread_alive, __ATOMIC_ACQUIRE) && !og_movie_adapter_busy()) {
+        if (!cdng_mode_is_raw_og(og_movie_adapter_active_mode()) ||
+            ++cdng_exit_og_steps > 6u) {
+            __atomic_store_n(&cdng_exit_og_pending, 0u, __ATOMIC_RELEASE);
+        } else if (live_movie || og_movie_dial_active()) {
+            (void)og_native_menu_commit(CDNG_ALIAS_XAVC_S_4K);
+        }
+    }
+    return 1;
+}
+
+__attribute__((noinline))
+int cdng_prev_is_pending(void) {
+    __asm__ volatile("" ::: "memory");
+    return (__atomic_load_n(&cdng_exit_og_pending, __ATOMIC_ACQUIRE) != 0u &&
+            !og_sq_mode_active()) ? 1 : 0;
+}
+
 static void cdng_menu_persist_and_sync(uint32_t prev_en, uint32_t prev_res) {
     uint32_t en   = __atomic_load_n(&cdng_menu_enabled, __ATOMIC_ACQUIRE);
     uint32_t comp = cdng_active_comp_id();
@@ -7726,9 +7717,9 @@ static void cdng_menu_persist_and_sync(uint32_t prev_en, uint32_t prev_res) {
     cdng_cfg_apply_4row(&cdng_cfg, en, res, fps, comp);
     cdng_cfg.crc32 = cdng_crc32((const uint8_t *)&cdng_cfg + 16u, sizeof(cdng_cfg) - 16u);
 
+    __atomic_store_n(&cdng_disarm_pending, (en == 0u) ? 1u : 0u, __ATOMIC_RELEASE);
+    cdng_prev_on_toggle(prev_en, en, prev_res);
     if (en != 0u) {
-        __atomic_store_n(&cdng_disarm_pending, 0u, __ATOMIC_RELEASE);
-        __atomic_store_n(&cdng_exit_og_pending, 0u, __ATOMIC_RELEASE);
         __atomic_store_n(&cdng_carrier_synced_sig, 0u, __ATOMIC_RELEASE);
         __atomic_store_n(&cdng_carrier_step_cnt, 0u, __ATOMIC_RELEASE);
         __atomic_store_n(&cdng_carrier_wait_ticks, 0u, __ATOMIC_RELEASE);
@@ -7738,13 +7729,6 @@ static void cdng_menu_persist_and_sync(uint32_t prev_en, uint32_t prev_res) {
     } else {
         __atomic_store_n(&cdng_carrier_sync_pending, 0u, __ATOMIC_RELEASE);
         __atomic_store_n(&cdng_carrier_synced_sig, 0u, __ATOMIC_RELEASE);
-        __atomic_store_n(&cdng_disarm_pending, 1u, __ATOMIC_RELEASE);
-        if (prev_en != 0u &&
-            (prev_res == CDNG_RES_35K_OG || prev_res == CDNG_RES_58K_12X ||
-             prev_res == CDNG_RES_7K_OG || cdng_mode_is_raw_og(og_movie_adapter_active_mode()))) {
-            __atomic_store_n(&cdng_exit_og_steps, 0u, __ATOMIC_RELEASE);
-            __atomic_store_n(&cdng_exit_og_pending, 1u, __ATOMIC_RELEASE);
-        }
         __atomic_store_n(&cdng_rec_disarm_on_exit, 1u, __ATOMIC_RELEASE);
         __atomic_store_n(&cdng_rec_stop_req, 1u, __ATOMIC_RELEASE);
         __atomic_store_n(&cdng_rec_state_val, CDNG_REC_IDLE, __ATOMIC_RELEASE);
@@ -7976,10 +7960,9 @@ uint32_t ap_cdng_want_apsc_val(void) {
 int ap_cdng_interlock_active(void) {
     if (__atomic_load_n(&cdng_menu_enabled, __ATOMIC_ACQUIRE) == 0u)
         return 0;
-    /* #273 Layer 1 Item 4: og_movie_dial_active() temporarily flips 0->1 mid-Photo-Direct-Movie-REC
-     * during [set_setting_load]0x0; strictly gate on physical Movie dial + !direct_rec so
-     * cdng_set_super_35mm_hook never blocks APS-C transitions during Photo Direct REC! */
-    if (g_still_movie_switch == 0u || g_direct_rec == 0u)
+    /* Strictly gate on physical Normal Movie dial (!direct_rec && !S&Q)
+     * so True S&Q menus/APS-C/REC are never interlocked when RAW Video == On! */
+    if (g_still_movie_switch == 0u || g_direct_rec == 0u || og_sq_mode_active())
         return 0;
     return og_movie_dial_active() ? 1 : 0;
 }
@@ -8370,7 +8353,7 @@ int ap_cdng_is_idle(void) {
         __atomic_load_n(&cdng_ui_notify_pending, __ATOMIC_ACQUIRE) != 0u ||
         __atomic_load_n(&cdng_beep_pending, __ATOMIC_ACQUIRE) != 0u ||
         __atomic_load_n(&cdng_disarm_pending, __ATOMIC_ACQUIRE) != 0u ||
-        __atomic_load_n(&cdng_exit_og_pending, __ATOMIC_ACQUIRE) != 0u ||
+        cdng_prev_is_pending() ||
         __atomic_load_n(&cdng_carrier_sync_pending, __ATOMIC_ACQUIRE) != 0u)
         return 0;
     return 1;
@@ -8632,36 +8615,31 @@ void ap_cdng_poll(void) {
                 cdng_publish_state();
             }
         }
-    } else if (cur_en == 0u && __atomic_load_n(&cdng_exit_og_pending, __ATOMIC_ACQUIRE)) {
-        if (!__atomic_load_n(&cdng_rec_thread_alive, __ATOMIC_ACQUIRE) && !og_movie_adapter_busy()) {
-            if (!cdng_mode_is_raw_og(og_movie_adapter_active_mode()) ||
-                ++cdng_exit_og_steps > 6u) {
-                __atomic_store_n(&cdng_exit_og_pending, 0u, __ATOMIC_RELEASE);
-            } else if (live_movie || og_movie_dial_active()) {
-                (void)og_native_menu_commit(CDNG_ALIAS_XAVC_S_4K);
-            }
-        }
-    } else if (cur_en != 0u) {
-        if (!live_movie) {
-            if (__atomic_load_n(&cdng_rec_thread_alive, __ATOMIC_ACQUIRE) ||
-                __atomic_load_n(&cdng_rec_active, __ATOMIC_ACQUIRE)) {
-                cdng_stop_worker_bounded(1, CDNG_REC_STOP_WAIT_MS);
-            } else if (__atomic_load_n(&cdng_cp_armed_live, __ATOMIC_ACQUIRE)) {
-                (void)cdng_disarm_cp_only();
-            }
-            __atomic_store_n(&cdng_carrier_synced_sig, 0u, __ATOMIC_RELEASE);
-            __atomic_store_n(&cdng_carrier_sync_pending, 0u, __ATOMIC_RELEASE);
-        } else if (!ap_cdng_is_recording()) {
-            uint32_t cur_sig = cdng_carrier_sig(cdng_active_res_id(),
-                                                cdng_active_fps_id());
-            if (!cdng_last_live_movie ||
-                __atomic_load_n(&cdng_carrier_synced_sig, __ATOMIC_ACQUIRE) != cur_sig) {
-                if (!__atomic_load_n(&cdng_carrier_sync_pending, __ATOMIC_ACQUIRE)) {
-                    cdng_carrier_step_cnt = 0u;
-                    __atomic_store_n(&cdng_carrier_sync_pending, 1u, __ATOMIC_RELEASE);
+    } else {
+        if (!ap_cdng_is_recording())
+            (void)cdng_prev_poll_step(live_movie);
+        if (cur_en != 0u) {
+            if (!live_movie) {
+                if (__atomic_load_n(&cdng_rec_thread_alive, __ATOMIC_ACQUIRE) ||
+                    __atomic_load_n(&cdng_rec_active, __ATOMIC_ACQUIRE)) {
+                    cdng_stop_worker_bounded(1, CDNG_REC_STOP_WAIT_MS);
+                } else if (__atomic_load_n(&cdng_cp_armed_live, __ATOMIC_ACQUIRE)) {
+                    (void)cdng_disarm_cp_only();
                 }
+                __atomic_store_n(&cdng_carrier_synced_sig, 0u, __ATOMIC_RELEASE);
+                __atomic_store_n(&cdng_carrier_sync_pending, 0u, __ATOMIC_RELEASE);
+            } else if (!ap_cdng_is_recording()) {
+                uint32_t cur_sig = cdng_carrier_sig(cdng_active_res_id(),
+                                                    cdng_active_fps_id());
+                if (!cdng_last_live_movie ||
+                    __atomic_load_n(&cdng_carrier_synced_sig, __ATOMIC_ACQUIRE) != cur_sig) {
+                    if (!__atomic_load_n(&cdng_carrier_sync_pending, __ATOMIC_ACQUIRE)) {
+                        cdng_carrier_step_cnt = 0u;
+                        __atomic_store_n(&cdng_carrier_sync_pending, 1u, __ATOMIC_RELEASE);
+                    }
+                }
+                cdng_carrier_enforce_step();
             }
-            cdng_carrier_enforce_step();
         }
     }
     cdng_last_live_movie = live_movie ? 1u : 0u;

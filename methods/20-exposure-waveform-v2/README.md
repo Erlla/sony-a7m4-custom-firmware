@@ -2,7 +2,7 @@
 
 [English](README.en.md) · [原生源码与构建说明](../../native/exposure-waveform-v2/README.md) · [布局清单](../../native/exposure-waveform-v2/reference-layout.json) · [返回新增功能](../../README.md#二修改方法)
 
-本方法移植并适配自 [`Hearts-Ace/sony-a7r5-custom-firmware`](https://github.com/Hearts-Ace/sony-a7r5-custom-firmware) 的**实时曝光波形图 V2（Real-Time Exposure Waveform V2）**与 **`显示选项` 内的「直方图水平线」叠加开关**，针对 Sony ILCE-7M4（A7 IV）统一主线完成底层地址、纵横比与 OpenGate 3:2 感知、EVF/LCD DISP 可见性表及 34 语种原生 UXC 菜单适配（不含上游 LensWB `0xe7 LWBC`）。
+本方法移植并适配自 [`Hearts-Ace/sony-a7r5-custom-firmware`](https://github.com/Hearts-Ace/sony-a7r5-custom-firmware) 的**实时曝光波形图 V2（Real-Time Exposure Waveform V2）**与 **`显示选项` 内的「直方图水平线」叠加开关**，针对 Sony ILCE-7M4（A7 IV）统一主线完成底层地址、纵横比与 OpenGate 3:2 感知、EVF/LCD DISP 可见性表及 34 语种原生 UXC 菜单适配（同源的副厂镜头白平衡矫正见[方法 27](../27-third-party-lens-wb/README.md)）。
 
 ---
 
@@ -73,9 +73,10 @@ LCD @ 0x02195FE4 (8 列表, w1==5)"]
 
 ### 2. 「直方图水平线」叠加开关（`设置 → 显示选项 → 直方图水平线`）
 
-- 位于 `设置 → 显示选项` 中 **`波形图显示` 正下方**（将原厂休眠槽位 `MID 0x0444` 与 `MID 0x0446` 交换至 `Group 0x3a[12]`，默认关闭以兼容出厂 NVRAM `0`）。
+- 位于 `设置 → 显示选项` 中 **`波形图显示` 正下方**（将原厂休眠槽位 `MID 0x0444` 与 `MID 0x0446` 交换至 `Group 0x3a[12]` 并同步更新 `TableA`，默认关闭以兼容出厂 NVRAM `0`）。
 - 分别挂钩 A7M4 的 **EVF（`0x0218538c`，5 列可见性表 `x1 == 30`）** 与 **LCD（`0x02195fe4`，8 列可见性表 `w1 == 5`）** DISP 直方图列可见性检查（注意：A7M4 的 EVF/LCD 表结构与 A7R5 相反）。
-- 开启后，无论是使用**原厂直方图**还是**实时曝光波形图 V2**，切到 DISP 直方图页都会同时叠加显示索尼原厂双轴电子水平仪；照片与视频模式均可见可用。
+- 开启后，无论是使用**原厂直方图**还是**实时曝光波形图 V2**，切到 DISP 直方图页都会同时叠加显示索尼原厂双轴电子水平仪；已将 `wfm2_native_081d_val` 绑定至 `APID 0x081d .set`（`0x07ff1a40`）、移除 `master_rules[0x0d03]` 省电互斥岛并解除 `MID 0x0446` 置灰，确保照片、视频待机以及 **视频录制期间** 均持续可见可用。
+- CP 侧共享接收钩子 [`wfm2_cp_hooks.S`](../../native/exposure-waveform-v2/wfm2_cp_hooks.S)（`0x00425efa`）同步多路复用分发 `0xE8 "WFMO"`（波形图方向/开关）、`0xE7 "LWBC"`（[方法 27](../27-third-party-lens-wb/README.md)）、`0xE6 "BLBT"`（[方法 28](../28-bulb-timer/README.md)）与 `0xE9 "LTCT"`（[方法 30](../30-ltc-timecode-jam-sync/README.md)），零新增桥接开销。
 
 ### 3. 原生 34 语种 UXC 集成（零字体挂钩）
 
@@ -104,7 +105,7 @@ LCD @ 0x02195FE4 (8 列表, w1==5)"]
 - **边界说明**：
   - 仅适用于已核对的 Sony ILCE-7M4（A7 IV）`6.02` 衍生统一主线布局；
   - 波形数据来源于 CP 硬件 1200+ 分区 OPD 测光矩阵（近似实时曝光分布与高光趋势），并非像素级 10-bit SDI 外录波形示波器；
-  - 本移植不包含上游 A7R5 项目的 LensWB（`0xe7 LWBC`）功能。
+  - 同源的副厂镜头白平衡矫正功能独立成篇，见[方法 27：副厂镜头白平衡矫正](../27-third-party-lens-wb/README.md)。
 
 ## 致谢
 

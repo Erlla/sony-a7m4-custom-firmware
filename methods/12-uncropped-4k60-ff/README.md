@@ -234,3 +234,5 @@ AP 临时置 PRM[0x643]=0 显示原厂红色录制框"]
 
 - **Log 拍摄监看分离**：在 `XAVC S 4K FF` / `XAVC HS 4K FF` 开启 Log 拍摄 + `显示 LUT` 时，`k60_4kff_apply_4slot` 保持主编码流（`IMYCO0 / SRC1` `3840×2160`）为纯净 S-Log3，同时将 LCD / EVF / HDMI 监看流（`IMYCO1`）路由至已套用 17³ 3D-LUT 的 `SRC2`（开启 720p 代理时自动分流至 `SRC3`），实现录制与监看分离（已实机验收）。
 - **精简菜单命名与跨模式保真**：菜单统一显示为 **`XAVC S 4K FF`** 与 **`XAVC HS 4K FF`**；CP 侧 `k60_stream_select` 对非 5.8K 路径采用零栈偏移尾跳至原厂 `0x0042feb5`，保证使用 `5.8K PAL 50p` 后切回 `4K FF` 时 R356 Gate 8（`0x00112a8e`）仍稳定锁定 `0x5002` 全画幅读出，且 `4K FF → 4K OG` 退菜单即时刷新 3:2 布局（已实机验收）。
+- **静态照片拨盘直录（Photo Direct REC）全画幅 `4K FF`（[`direct_rec_4kff_ap.c`](../../native/uncropped-4k60-ff/src/ap/direct_rec_4kff_ap.c)）**：在静态拍照模式（非 MR 槽位、未手动开启 APS-C 且视频格式预选为 `XAVC S/HS 4K FF`）直接按录像键时，经无锁 64 位原子状态机等待待机就绪并在开录前暂屏蔽 `ue_check_file7` 的 `0x0A` 聚合/直录掩码（严格保留写卡与逐项互斥检测），自动激活全画幅 `0x5002` 录制并在停录返回拍照后自动安全撤防，确保不影响常规视频切换。
+- **S&Q 60p/50p 支持（[`sq_custom_ap.c`](../../native/open-gate/src/ap/sq_custom_ap.c)）**：在真 S&Q 模式下支持 **`XAVC S 4K FF`** 与 **`XAVC HS 4K FF`** 全画幅 `60/50 fps` 拍摄（`1–30 fps` 拍摄帧率自动停靠、延时拍摄 Timelapse 自动无损暂退并在切回视频模式时保持 `4K FF` 选择不丢失），并享有独立的 S&Q 9 槽帧率/码率记忆。

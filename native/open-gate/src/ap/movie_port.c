@@ -13,6 +13,7 @@ extern uint32_t previous_cached_option_disabled(void *, uint32_t);
 extern int og_movie_or_still_menu_allowed(void);
 extern int og_manual_apsc_crop_active(void);
 extern uint32_t ap_cdng_option_disabled_reason(uint32_t alias);
+extern uint32_t ap_lut_effective_log_profile(void);
 
 static void *maps[OG_REG_COUNT];
 static unsigned collected;
@@ -20,8 +21,12 @@ static int installed;
 
 static int custom_option_disabled(uint32_t alias, uint32_t *out)
 {
-    if (alias >= OG_NATIVE_ALIAS_4K && alias <= OG_NATIVE_ALIAS_35K_S_OG) {
+    if (alias == OG_NATIVE_ALIAS_4K || alias == OG_NATIVE_ALIAS_57K) {
         *out = (uint32_t)og_native_menu_disabled();
+        return 1;
+    }
+    if (alias == OG_NATIVE_ALIAS_35K_HS_OG || alias == OG_NATIVE_ALIAS_35K_S_OG) {
+        *out = (uint32_t)og_native_menu_disabled_35k_og();
         return 1;
     }
     if (alias == OG_NATIVE_ALIAS_35K_S_HD || alias == OG_NATIVE_ALIAS_35K_HS_HD) {
@@ -55,6 +60,22 @@ static int custom_option_disabled(uint32_t alias, uint32_t *out)
         (alias >= 0x007au && alias <= 0x007du) ||
         alias == 5652u || alias == 5653u) {
         *out = ap_cdng_option_disabled_reason(alias) ? 1u : 0u;
+        return 1;
+    }
+    /* Path C: Live-disable Sony built-in Select LUT presets s709 (0x878) & 709(800%) (0x879)
+     * whenever ARRI LogC3 or RED Log3G10 is active (bypasses stale vtB menu cache too). */
+    if ((alias == 0x0878u || alias == 0x0879u) && ap_lut_effective_log_profile() != 0u) {
+        *out = 1u;
+        return 1;
+    }
+    /* Bypass stale vtB cache ([0x5a53150]) for PRM 0x055c
+     * S&Q Frame Rate (0x015b/0x015c=120/100fps, 0x0161..0x0168=15..1fps) & PRM 0x0558 S&Q Rec FPS
+     * (0x0143/0x0144=120p/100p) -> evaluate og_native_option_predicate(alias - 0x36) live! */
+    if (alias == 0x0143u || alias == 0x0144u ||
+        alias == 0x015bu || alias == 0x015cu ||
+        (alias >= 0x0161u && alias <= 0x0168u)) {
+        og_native_predicate fn = og_native_option_predicate(alias - 0x36u);
+        *out = (fn && fn()) ? 1u : 0u;
         return 1;
     }
     return 0;

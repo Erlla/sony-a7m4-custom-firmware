@@ -8,14 +8,17 @@
 #include "og.h"
 
 enum {
-    OG_MPR_OP_SET_MODE  = 0x4f01u,
-    OG_MPR_OP_GET_STATE = 0x4f02u,
+    OG_MPR_OP_SET_MODE        = 0x4f01u,
+    OG_MPR_OP_GET_STATE       = 0x4f02u,
+    OG_MPR_OP_SET_LOG_PROFILE = 0x4f03u,
+    OG_MPR_OP_GET_LOG_PROFILE = 0x4f04u,
     OG_CP_IPC_DEST      = 0x90030001u,
     OG_CP_IPC_CMD       = 0x4000u,
-    OG_CP_OP_SET_MODE   = 1u,
-    OG_CP_OP_GET_STATE  = 2u,
-    OG_CP_OP_SET_PROXY  = 3u,
-    OG_CP_OP_GET_PROXY  = 4u,
+    OG_CP_OP_SET_MODE        = 1u,
+    OG_CP_OP_GET_STATE       = 2u,
+    OG_CP_OP_SET_PROXY       = 3u,
+    OG_CP_OP_GET_PROXY       = 4u,
+    OG_CP_OP_SET_LOG_PROFILE = 5u,
     OG_PROXY_OFF        = 0u,
     OG_PROXY_1080P      = 1u,
     OG_PROXY_720P       = 2u,
@@ -65,10 +68,12 @@ og_status og_carrier_slots_save(const og_carrier_slots *slots);
 
 og_status og_fw_mpr_set_mode(og_mode mode, int ntsc);
 int og_fw_mpr_get_mode(uint32_t *out_mode);
+og_status og_fw_mpr_set_log_profile(uint32_t mode);
 og_status og_fw_cp_set_mode(og_mode mode, int ntsc);
 int og_fw_cp_get_mode(uint32_t *out_mode);
 og_status og_fw_cp_set_proxy(uint32_t proxy_mode);
 int og_fw_cp_get_proxy(void); /* -1 until a matching IMYCO1 frame is observed */
+og_status og_fw_cp_set_log_profile(uint32_t mode);
 og_status og_fw_cp_hd_park(int ntsc);
 og_status og_fw_apply(og_mode mode, og_mode prev_mode, int ntsc);
 

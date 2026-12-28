@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "feature": "fast-electronic-shutter-25600",
+  "target": "Sony ILCE-7M4 (A7 IV) 6.02-derived unified layout",
+  "stateless_rw_bytes": 0,
+  "td_flag_kept_zero_va": "0x0148a4d2",
+  "tv_ceilings": {
+    "mechanical_efcs_or_movie_sq": {"tv_hex": "0x1d00", "shutter": "1/8000 s"},
+    "electronic_uncompressed_raw": {"tv_hex": "0x1d55", "shutter": "1/10000 s (14-bit only)"},
+    "electronic_craw_lossless_jpeg_heif": {"tv_hex": "0x1eaa", "shutter": "1/25600 s (12-bit auto-promotion above 1/12800 s / 0x1daa)"}
+  },
+  "cp": {
+    "sources": [
+      "native/fast-electronic-shutter/es_cp.c",
+      "native/fast-electronic-shutter/es_cp_hooks.S"
+    ],
+    "interop_12bit_promotion_source": "native/high-speed-burst/hsb_cp.c",
+    "builder": "native/open-gate/build_og_cp_avcam.py",
+    "hooks": {
+      "0x0077e75c": {"dispatcher": "hsb_opt_dispatch_bridge", "tramp": "es_gate_d6a_tramp", "purpose": "Still Electronic Shutter [ae_ctx+0xd6a] gate (rejects Movie/S&Q)"},
+      "0x002cc00a": {"dispatcher": "hsb_opt_dispatch_bridge", "tramp": "es_ae_9c_tramp", "purpose": "Still LV AE ceiling cap to dynamic max Tv"},
+      "0x002cc424": {"dispatcher": "hsb_opt_dispatch_bridge", "tramp": "es_ae_ceiling1_tramp", "purpose": "AE ceiling1 [sp,#0x94] dynamic max Tv"},
+      "0x002cc72e": {"dispatcher": "hsb_opt_dispatch_bridge", "tramp": "es_ae_ceiling2_tramp", "purpose": "AE ceiling2 min(dynamic max Tv, sp94)"},
+      "0x002e6a50": {"dispatcher": "hsb_opt_dispatch_bridge", "tramp": "es_manual_max_tv_tramp", "purpose": "Manual dial max_tv instant re-clamp"},
+      "0x002c9138": {"dispatcher": "hsb_opt_dispatch_bridge", "tramp": "es_2c9138_tramp", "purpose": "r8[] upper clamp loop dynamic max Tv"},
+      "0x002c9236": {"dispatcher": "hsb_opt_dispatch_bridge", "tramp": "es_2c9236_tramp", "purpose": "Skip [0x0148b80e+0x16] re-clamp -> 0x002c926f"},
+      "0x002c9888": {"dispatcher": "hsb_opt_dispatch_bridge", "tramp": "es_2c9888_tramp", "purpose": "Skip mech aperture Tv table clamp -> 0x002c9a49"},
+      "0x0077de54": {"bridge": "es_maxtv1_bridge", "tramp": "es_maxtv1_tramp", "purpose": "Leaf max-Tv getter 1"},
+      "0x0077de7e": {"bridge": "es_maxtv2_bridge", "tramp": "es_maxtv2_tramp", "purpose": "Leaf max-Tv getter 2"}
+    }
+  },
+  "verification": {
+    "offline_emulation": "CP Unicorn verification across all 10 hooks + HSB 12-bit auto-promotion interop (Mech/EFCS, Movie/S&Q, Uncomp RAW 1/10000, cRAW/Lossless/JPEG/HEIF 1/25600).",
+    "on_camera_verified": true
+  }
+}

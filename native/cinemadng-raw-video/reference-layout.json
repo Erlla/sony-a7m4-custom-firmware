@@ -104,6 +104,10 @@
       "count": 45,
       "banks": 34
     },
+    "pre_raw_restore_and_mid34_lock": {
+      "pre_raw_snapshot_restore": "Snapshots active Movie/S&Q custom or stock format before RAW=ON and restores cleanly on RAW=OFF via cdng_prev_{on_toggle,poll_step,is_pending}_hook",
+      "mid34_ui_lock_while_raw_on": "Locks greyed-out MID 34 File Format display text to pre-RAW title SID via cdng_get_menu_value_text_hook and tracks user-initiated commits via cdng_og_native_menu_commit_entry_hook"
+    },
     "storage_pipelines": {
       "route_b_exfat_aio": "Zero-copy direct /dev/sda O_DIRECT Linux AIO (QD=28, 4-chunk FIFO sub-waves, 44 MiB O_DIRECT RAM reserve -> 3-slot 7K OG / 5-slot 5.8K 50p) for exFAT .SRAW v3 (auto-fallback to PrFILE2 on FAT32/non-standard geometry)",
       "upin_pinned_wring_dng": "libInfraMediaCommon.so .text.upin_abi @ 0x00080200 (UPIN) zero-copy cross-file async DNG (QD=24..28 sliding-window, 4 KiB USB_PIN_AIO_MIN_BYTES sub-2MiB RU-split pass-through, 0x0239c0 VPG pgMode preservation, 48 MiB O_DIRECT RAM reserve -> 7-8 slots, O(1) Fsys_Open 0x206 fast-create in fresh clip dirs)",

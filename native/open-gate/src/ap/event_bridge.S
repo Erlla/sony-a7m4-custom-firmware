@@ -1066,8 +1066,8 @@ stock_movie_rec_time_resume:
  * Safety proof (appFw.so):
  *   - All 580 callers of 0x024506b8 are strictly RemotePresenter (79) +
  *     ptp::is_device_prop_supported (501); 0 in-camera MenuDB UI callers, 0 .rela.dyn refs.
- *   - All 12 filtered pub_ids had col19 == 0 in stock A7M4 6.02 (0 stock PTP properties lost).
- *   - Pure ARMv8.0-A ALU/branch (92 B RX, 0 LSE, 0 FP/SIMD, 100% ASLR-safe PC-relative). */
+ *   - All 13 filtered pub_ids had col19 == 0 in stock A7M4 6.02 (0 stock PTP properties lost).
+ *   - Pure ARMv8.0-A ALU/branch (100 B RX, 0 LSE, 0 FP/SIMD, 100% ASLR-safe PC-relative). */
     .global og_remote_presenter_is_menu_supported_hook
     .type og_remote_presenter_is_menu_supported_hook,%function
 og_remote_presenter_is_menu_supported_hook:
@@ -1079,7 +1079,14 @@ og_remote_presenter_is_menu_supported_hook:
     b.eq 1f
     cmp  w0,#0x09a              /* CDNG MID 154   (RAW视频)        — stops bogus PTP exposure */
     b.eq 1f
+    sub  w8,w0,#0x0a8           /* LENSWB MID 169 (0x0a8) + LTC MID 170 (0x0a9) */
+    cmp  w8,#1
+    b.ls 1f
     cmp  w0,#0x122              /* HSB  MID 0x123 (高速连拍)       — stops bogus PTP 0xD12F */
+    b.eq 1f
+    cmp  w0,#0x1b0              /* BLBT MID 0x1bc (BULB定时器设置) — hides unverified PTP 0xD2A4..0xD2A8 */
+    b.eq 1f
+    cmp  w0,#0x1e7              /* DBL  MID 0x1f3 (多重曝光)       — stops bogus PTP exposure */
     b.eq 1f
     cmp  w0,#0x41a              /* DCAL MID 0x42c (LCD Calibration) */
     b.eq 1f
@@ -1096,3 +1103,56 @@ og_remote_presenter_is_menu_supported_hook:
     mov  w0,#0
     ret
     .size og_remote_presenter_is_menu_supported_hook,.-og_remote_presenter_is_menu_supported_hook
+
+/* Path C: Map ARRI LogC3 (0x41) / RED Log3G10 (0x42) CaptureGammaEquation -> 0x0b (S-Log3)
+ * at all 6 sidb::Select default `mov w0, #0x15` sites (0x3612c68/0x3613ea8/0x36150e8/
+ * 0x360dcfc/0x360ee4c/0x360ffb4) so g_pb_gamma_enum (0x8003360) passes all 6 Sony playback
+ * gates (seq 0x1c4/0x1c5/OSD/ap_playback_lut.c) while g_pb_content_info+0xACC retains raw
+ * 0x41/0x42. Pure ARMv8.0-A (24 B RX, 0 LSE, 0 FP/SIMD, clobbers only w0/x30/NZCV). */
+    .global og_pblut_map_unknown_gamma
+    .type og_pblut_map_unknown_gamma,%function
+og_pblut_map_unknown_gamma:
+    sub  w0,w1,#0x41
+    cmp  w0,#1
+    mov  w0,#0x15
+    b.hi 1f
+    mov  w0,#0x0b
+1:
+    ret
+    .size og_pblut_map_unknown_gamma,.-og_pblut_map_unknown_gamma
+
+/* PH[26] -> PH[28] (Stage 1C sq_custom_ap.c) S&Q policy seam stubs (36 B total;
+ * each called via exactly 1 BL in PH[26] and exported in ap_build.json sq_seam_sites). */
+    .global sq_is_true_sq_stub
+    .type sq_is_true_sq_stub,%function
+sq_is_true_sq_stub:
+    mov  w0,#0
+    ret
+    .size sq_is_true_sq_stub,.-sq_is_true_sq_stub
+
+    .global sq_mode_allowed_stub
+    .type sq_mode_allowed_stub,%function
+sq_mode_allowed_stub:
+    mov  w0,#0
+    ret
+    .size sq_mode_allowed_stub,.-sq_mode_allowed_stub
+
+    .global sq_ff_crop_override_stub
+    .type sq_ff_crop_override_stub,%function
+sq_ff_crop_override_stub:
+    mov  w0,#0
+    ret
+    .size sq_ff_crop_override_stub,.-sq_ff_crop_override_stub
+
+    .global sq_on_enter_policy_stub
+    .type sq_on_enter_policy_stub,%function
+sq_on_enter_policy_stub:
+    b    og_sq_suspend_ff
+    .size sq_on_enter_policy_stub,.-sq_on_enter_policy_stub
+
+    .global sq_cap_fps_option_disabled_stub
+    .type sq_cap_fps_option_disabled_stub,%function
+sq_cap_fps_option_disabled_stub:
+    mov  x0,#0
+    ret
+    .size sq_cap_fps_option_disabled_stub,.-sq_cap_fps_option_disabled_stub

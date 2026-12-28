@@ -2,8 +2,10 @@
  *
  * Bridges A7M4 Album Movie Playback (appFw.so) to Sony's live CP InfraBB -> VEF
  * PathProcessPbResize 3D-LUT pipeline (QID 0x92840747, cmds 0x0166/0x0167/0x0165/0x0162):
- *   - Strictly gated to Album Playback (g_system_mode == 0xB || 0xC) AND Movie clips
- *     (g_pb_content_info[0] == 1 || 2) AND Display LUT ON (g_display_lut == 0).
+ *   - Strictly gated to true Album Playback (g_shoot_mode 0x7FDB4B8 == 4 PLAY_STILL ||
+ *     5 PLAY_MOVIE_STREAM, never Live Rec 2/3) AND Log clip gamma (g_pb_gamma_enum
+ *     0x8003360 == 0xB S-Log3/ARRI/RED || 0xC S-Log2) AND Movie clips (g_pb_content_info[0] == 1 || 2)
+ *     AND Display LUT ON (g_display_lut == 0).
  *   - Priority 1 (Embedded LUT metadata, b_isLutDataEmbedded != 0 at +0xFFC / filename +0xFFD):
  *       1) Built-in preset cube names (SL3SG3Ctos709 / SL3SG3tos709 / SL3SG3CtoR709-800 / SL3SG3toR709-800)
  *       2) Matching registered User LUT slot 1..16 (/log/lut/LUT%03d.LUT -> Playback DMM 0x62A dword_8A8B114)
@@ -28,11 +30,13 @@ extern void ap_bb_ipc_send(u32 qid, const void *msg, u32 msg_len, void *reply, u
 extern u32  ap_bb_ipc_err(u32 raw_status);
 extern u32  ap_send_lut_dmm(u32 sel, u32 exist, u32 *out_h, u32 *out_sz);
 extern u32  native_send_lut_dmm_buf(void *lut_buf);
+extern void ap_lut_send_vef_bypass(u32 bypass);
 
 /* Stock appFw.so model globals (bound via module.ld) */
 extern volatile u32     dword_8A8B0FC;        /* 0x8A8B0FC: DMM 0x62A CP-side LUT handle (idx 1, DMA dst) */
 extern volatile u32     dword_8A8B114;        /* 0x8A8B114: DMM 0x62A AP-side staging handle (idx 0, DMA src) */
-extern volatile u32     g_system_mode;        /* 0x8003360: 0xB=PB Single, 0xC=PB Movie */
+extern volatile u32     g_shoot_mode;         /* 0x7FDB4B8: true model::system_mode_t (2=REC_STILL, 3=REC_MOVIE, 4=PLAY_STILL, 5=PLAY_MOVIE_STREAM, 6=THUMBNAIL) */
+extern volatile u32     g_pb_gamma_enum;      /* 0x8003360: PRM 0x10FB decoded PB clip gamma (0xB=S-Log3/ARRI/RED, 0xC=S-Log2, 0xE=HLG, 0x15=Unknown) */
 extern volatile u32     g_display_lut;        /* 0x7FF1908: PRM 2068 (0=ON, 1=OFF) */
 extern volatile u32     g_select_lut;         /* 0x7FEEAF8: 0=S-Log3, 1=s709, 2=709(800%), 3..18=User1..16 */
 extern volatile u32     g_setting_gamut;      /* 0x7FEC798: 0=SG3.Cine, 1=SG3, 2=sub */
@@ -64,6 +68,8 @@ enum {
     CI_OFF_COLOR_PRIM    = 0xAD0u,  /* u32: ColorPrimaries (0x34=S-Gamut3, 0x35=S-Gamut3.Cine) */
     CI_OFF_LUT_EMBEDDED  = 0xFFCu,  /* u8:  b_isLutDataEmbedded (0/1) */
     CI_OFF_LUT_FILENAME  = 0xFFDu,  /* char[64]: embedded LUT filename */
+    GAMMA_USER1_LOGC3    = 0x41u,   /* ARRI LogC3 / AWG3 (libmpr SetFirstMetaForNRT) */
+    GAMMA_USER2_LOG3G10  = 0x42u,   /* RED Log3G10 / RWG (libmpr SetFirstMetaForNRT) */
     GAMMA_SLOG3          = 0x54u,   /* libmpr 0x10eae8 -> 0x11016c (Sony UL 06.04) */
     GAMMA_SLOG3_CINE     = 0x55u,   /* libmpr 0x10eaf0 -> 0x10eaf8 (Sony UL 06.05) */
     PRIM_SGAMUT3         = 0x34u,   /* libmpr 0x10ffa4 (Sony UL 03.01.04) */
@@ -87,10 +93,9 @@ static u32     g_pblut_ext_handle;
 static u32     g_pblut_ext_gen;
 static uint8_t g_pblut_ext_name[64];
 
-static inline u32 is_playback_mode(void)
+static __attribute__((noinline)) u32 is_playback_mode(void)
 {
-    u32 m = g_system_mode;
-    return (m == 0xBu || m == 0xCu) ? 1u : 0u;
+    return ((g_shoot_mode - 4u) <= 1u && (g_pb_gamma_enum - 0xBu) <= 1u) ? 1u : 0u;
 }
 
 static inline u32 rd_ci_u32(u32 off)
@@ -243,29 +248,38 @@ static u32 resolve_menu_rec_gamut(void)
 }
 
 /* Commit desired Playback LUT state to CP InfraBB with exact ordering (0x0166 -> 0x0167 -> 0x0165 -> 0x0162)
- * and deduplication cache so repeated sync calls emit zero redundant IPCs. */
-static void commit_pblut_state(u32 on, u32 gamut, u32 is_user, u32 look_id,
+ * and deduplication cache so repeated sync calls emit zero redundant IPCs.
+ * user_mode: 0 = preset, 1 = Sony S-Log3 User LUT (vef_bypass_l1d=0), 2 = ARRI 0x41/RED 0x42 User LUT (vef_bypass_l1d=1). */
+static void commit_pblut_state(u32 on, u32 gamut, u32 user_mode, u32 look_id,
                                u32 dmm_handle, u32 user_key, u32 force_refresh)
 {
     if (!on) {
         if (g_pblut_sent_on || (force_refresh && g_pblut_sent_valid)) {
             (void)bb_send_set_lut(0u, 0u, 0u);
         }
+        if (g_pblut_sent_is_user > 1u) {
+            ap_lut_send_vef_bypass(0u);
+            g_pblut_sent_is_user = 0u;
+        }
         g_pblut_sent_valid = 1u;
         g_pblut_sent_on = 0u;
         return;
     }
 
+    u32 is_user = (user_mode != 0u) ? 1u : 0u;
+    u32 vef_bypass = (user_mode > 1u) ? 1u : 0u;
     u32 need_cfg = force_refresh ||
                    !g_pblut_sent_valid ||
                    !g_pblut_base_sent ||
                    g_pblut_sent_gamut != gamut ||
-                   g_pblut_sent_is_user != is_user ||
+                   g_pblut_sent_is_user != user_mode ||
                    g_pblut_sent_look != look_id ||
                    g_pblut_sent_handle != dmm_handle ||
                    g_pblut_sent_user_key != user_key;
 
     if (need_cfg) {
+        if (is_user || g_pblut_sent_is_user > 1u)
+            ap_lut_send_vef_bypass(vef_bypass);
         (void)bb_send_input_gamut(gamut);
         if (!g_pblut_base_sent) {
             (void)bb_send_base_setting(0u, 0u);
@@ -274,7 +288,7 @@ static void commit_pblut_state(u32 on, u32 gamut, u32 is_user, u32 look_id,
         (void)bb_send_lookname(is_user, look_id, is_user ? dmm_handle : 0u,
                                is_user ? PB_USER_LUT_BYTES : 0u);
         g_pblut_sent_gamut    = gamut;
-        g_pblut_sent_is_user  = is_user;
+        g_pblut_sent_is_user  = user_mode;
         g_pblut_sent_look     = look_id;
         g_pblut_sent_handle   = dmm_handle;
         g_pblut_sent_user_key = user_key;
@@ -338,8 +352,12 @@ void ap_pblut_force_off(void)
     if (g_pblut_sent_on) {
         (void)bb_send_set_lut(0u, 0u, 0u);
     }
+    if (g_pblut_sent_is_user > 1u) {
+        ap_lut_send_vef_bypass(0u);
+    }
     g_pblut_sent_on      = 0u;
     g_pblut_sent_valid   = 0u;
+    g_pblut_sent_is_user = 0u;
     g_pblut_dmm_slot_key = 0u;
     g_pblut_ext_valid    = 0u;
 }
@@ -367,6 +385,7 @@ void ap_pblut_sync(u32 force_refresh)
 
     u32 gamma = rd_ci_u32(CI_OFF_GAMMA_EQ);
     u32 is_slog3 = (gamma == GAMMA_SLOG3 || gamma == GAMMA_SLOG3_CINE) ? 1u : 0u;
+    u32 is_custom_log = (gamma == GAMMA_USER1_LOGC3 || gamma == GAMMA_USER2_LOG3G10) ? 1u : 0u;
     u32 b_embedded = (u32)g_pb_content_info[CI_OFF_LUT_EMBEDDED];
 
     /* Priority 1: Embedded LUT metadata (sidecar/registered User LUT or built-in preset). */
@@ -374,21 +393,23 @@ void ap_pblut_sync(u32 force_refresh)
         uint8_t fname[64];
         copy_name_64(fname, g_pb_content_info + CI_OFF_LUT_FILENAME);
 
-        if (str_eq_64(fname, "SL3SG3Ctos709.cube")) {
-            commit_pblut_state(1u, CP_GAMUT_SG3_CINE, 0u, CP_LOOK_S709, 0u, 0u, force_refresh);
-            return;
-        }
-        if (str_eq_64(fname, "SL3SG3tos709.cube")) {
-            commit_pblut_state(1u, CP_GAMUT_SG3, 0u, CP_LOOK_S709, 0u, 0u, force_refresh);
-            return;
-        }
-        if (str_eq_64(fname, "SL3SG3CtoR709-800.cube")) {
-            commit_pblut_state(1u, CP_GAMUT_SG3_CINE, 0u, CP_LOOK_709_800, 0u, 0u, force_refresh);
-            return;
-        }
-        if (str_eq_64(fname, "SL3SG3toR709-800.cube")) {
-            commit_pblut_state(1u, CP_GAMUT_SG3, 0u, CP_LOOK_709_800, 0u, 0u, force_refresh);
-            return;
+        if (!is_custom_log) {
+            if (str_eq_64(fname, "SL3SG3Ctos709.cube")) {
+                commit_pblut_state(1u, CP_GAMUT_SG3_CINE, 0u, CP_LOOK_S709, 0u, 0u, force_refresh);
+                return;
+            }
+            if (str_eq_64(fname, "SL3SG3tos709.cube")) {
+                commit_pblut_state(1u, CP_GAMUT_SG3, 0u, CP_LOOK_S709, 0u, 0u, force_refresh);
+                return;
+            }
+            if (str_eq_64(fname, "SL3SG3CtoR709-800.cube")) {
+                commit_pblut_state(1u, CP_GAMUT_SG3_CINE, 0u, CP_LOOK_709_800, 0u, 0u, force_refresh);
+                return;
+            }
+            if (str_eq_64(fname, "SL3SG3toR709-800.cube")) {
+                commit_pblut_state(1u, CP_GAMUT_SG3, 0u, CP_LOOK_709_800, 0u, 0u, force_refresh);
+                return;
+            }
         }
 
         /* Check registered User LUT slots 1..16 (indices 0..15). */
@@ -401,10 +422,11 @@ void ap_pblut_sync(u32 force_refresh)
                 continue;
             u32 h = 0u;
             if (load_user_slot_to_pb_dmm(i + 3u, force_refresh, &h)) {
-                /* g_user_lut_gamut[i]: 1=SG3.Cine -> CP 1; 0=SG3 -> CP 0 */
+                /* g_user_lut_gamut[i]: 1=SG3.Cine -> CP 1; 0=SG3 -> CP 0.
+                 * Custom LogC3/Log3G10 clips force CP_GAMUT_SG3 (0 -> lookname 12). */
                 u32 fb_gamut = (g_user_lut_gamut[i] == 1u) ? CP_GAMUT_SG3_CINE : CP_GAMUT_SG3;
-                u32 gamut = resolve_clip_gamut(fb_gamut);
-                commit_pblut_state(1u, gamut, 1u, 0u, h, 0x100u + i, force_refresh);
+                u32 gamut = is_custom_log ? CP_GAMUT_SG3 : resolve_clip_gamut(fb_gamut);
+                commit_pblut_state(1u, gamut, 1u + is_custom_log, 0u, h, 0x100u + i, force_refresh);
                 return;
             }
             break;
@@ -413,21 +435,21 @@ void ap_pblut_sync(u32 force_refresh)
         /* External SD sidecar /PRIVATE/M4ROOT/GENERAL/LUT/<name>.cube loaded by sequence_embedded_lut_apply. */
         if (g_pblut_ext_valid && g_pblut_ext_handle && str_eq_u8_64(fname, g_pblut_ext_name)) {
             u32 fb_gamut = (gamma == GAMMA_SLOG3_CINE) ? CP_GAMUT_SG3_CINE : resolve_menu_rec_gamut();
-            u32 gamut = resolve_clip_gamut(fb_gamut);
-            commit_pblut_state(1u, gamut, 1u, 0u, g_pblut_ext_handle,
+            u32 gamut = is_custom_log ? CP_GAMUT_SG3 : resolve_clip_gamut(fb_gamut);
+            commit_pblut_state(1u, gamut, 1u + is_custom_log, 0u, g_pblut_ext_handle,
                                0x20000u + g_pblut_ext_gen, force_refresh);
             return;
         }
     }
 
-    /* Priority 2: Log movie (S-Log3 / S-Log3.Cine) without resolved embedded LUT -> active Select LUT. */
-    if (!is_slog3) {
+    /* Priority 2: Log movie (S-Log3 / S-Log3.Cine / ARRI LogC3 / RED Log3G10) -> active Select LUT. */
+    if (!is_slog3 && !is_custom_log) {
         commit_pblut_state(0u, 0u, 0u, 0u, 0u, 0u, force_refresh);
         return;
     }
 
     u32 sel = g_select_lut;
-    if (sel == 1u || sel == 2u) {
+    if (!is_custom_log && (sel == 1u || sel == 2u)) {
         u32 fb_gamut = (gamma == GAMMA_SLOG3_CINE) ? CP_GAMUT_SG3_CINE : resolve_menu_rec_gamut();
         u32 gamut = resolve_clip_gamut(fb_gamut);
         u32 cp_look = (sel == 1u) ? CP_LOOK_S709 : CP_LOOK_709_800;
@@ -440,8 +462,8 @@ void ap_pblut_sync(u32 force_refresh)
             u32 h = 0u;
             if (load_user_slot_to_pb_dmm(sel, force_refresh, &h)) {
                 u32 fb_gamut = (g_user_lut_gamut[idx] == 1u) ? CP_GAMUT_SG3_CINE : CP_GAMUT_SG3;
-                u32 gamut = resolve_clip_gamut(fb_gamut);
-                commit_pblut_state(1u, gamut, 1u, 0u, h, 0x100u + idx, force_refresh);
+                u32 gamut = is_custom_log ? CP_GAMUT_SG3 : resolve_clip_gamut(fb_gamut);
+                commit_pblut_state(1u, gamut, 1u + is_custom_log, 0u, h, 0x100u + idx, force_refresh);
                 return;
             }
         }

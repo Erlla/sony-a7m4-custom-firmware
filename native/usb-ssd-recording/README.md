@@ -1,6 +1,6 @@
 # External USB-C SSD Recording (Stage 1A / 1B / 1C + UASP Kernel Module) Source & Builders
 
-Self-contained authored C / ARM64 assembly sources, standalone CLI builders, and exact layout manifest for **Method 19: External USB-C SSD Recording** on Sony ILCE-7M4 (A7 IV). `build_usb_ssd_ap_uxc.py` also co-hosts native menu integration in `appFw.so` `PH[28..29]` and shared UXC string banks for [Method 20: Waveform V2 & Level on Histogram](../exposure-waveform-v2/README.md), [Method 22: High-Speed Continuous Burst](../high-speed-burst/README.md), and [Method 23: Internal CinemaDNG & `.SRAW v3` RAW Video](../cinemadng-raw-video/README.md).
+Self-contained authored C / ARM64 assembly sources, standalone CLI builders, and exact layout manifest for **Method 19: External USB-C SSD Recording** on Sony ILCE-7M4 (A7 IV). `build_usb_ssd_ap_uxc.py` also co-hosts Stage 1C `appFw.so` `PH[28..29]` native menu/runtime integration and shared UXC string banks for [Method 20: Waveform V2 & Level on Histogram](../exposure-waveform-v2/README.md), [Method 22: High-Speed Continuous Burst](../high-speed-burst/README.md), [Method 23: Internal CinemaDNG & `.SRAW v3` RAW Video](../cinemadng-raw-video/README.md), [Method 25: ARRI/RED Custom Log](../arri-red-custom-log/README.md), [Method 26: Double Exposure](../double-exposure/README.md), [Method 27: Third-Party Lens WB](../third-party-lens-wb/README.md), [Method 28: Bulb Timer](../bulb-timer/README.md), [Method 30: 3.5mm LTC Timecode Jam-Sync](../ltc-timecode-jam-sync/README.md), S&Q custom format slot policy ([`sq_custom_ap.c`](../open-gate/src/ap/sq_custom_ap.c)), and Still-dial Photo Direct REC 4KFF ([`direct_rec_4kff_ap.c`](../uncropped-4k60-ff/src/ap/direct_rec_4kff_ap.c)).
 
 See:
 - [Method 19: External USB-C SSD Recording](../../methods/19-usb-ssd-recording/README.md) ([English](../../methods/19-usb-ssd-recording/README.en.md))
@@ -14,7 +14,7 @@ See:
 - `media_common_hook.c`, `media_detect_hook.c` & `build_usb_ssd_media.py` (**Stage 1B**):
   - `libInfraMediaCommon.so`: Freestanding PIC AArch64 hooks (`mcmn_drv_rm_mount/open/reject` plus `mcmn_drv_default_updatepginfo_write @ 0x0239c0` preserving `dev+0x67c` `pgMode` on owned USB-SSD slots), `16 MiB` `max_io_bytes`, zero-copy `1 MiB` UASP-aligned `O_DIRECT` Linux AIO with zero `memcpy_plt`, `pg_mode == 0` real `fsync`, virtual CFexpress Type A VPG200 on Slot 1 or SDXC UHS-II V90 on Slot 2, exact LBA-overlap coherency, and hot-unplug `-ENODEV` fast-fail. Exposes the fixed 24 B `.text.upin_abi` dispatch table (`"UPIN"`) at VA `0x80200` for zero-copy pinned-wring cross-file async CinemaDNG writes (`USB_PIN_QD_CAP = 28`, `USB_PIN_SUBWAVE_MIN = 4` sliding-window `QD = 24..28`, `USB_PIN_AIO_MIN_BYTES = 4096` keeping sub-2 MiB RU-split DNG fragments 100% async).
   - `libInfraMediaDetect.so`: Zero extra threads (reuses `CyclicHander @ 0xc4a0` with dynamic `1000 ms` idle / `100 ms` active `m_cycle_time`), online-gated takeover, 300 ms handoff settle gap, and 3-layer hot-unplug hardening (bounded `active_open_count` wait up to `50 × 100 ms`).
-- `usb_ssd_ap.c`, `usb_ssd_hooks.S` & `build_usb_ssd_ap_uxc.py` (**Stage 1C**): Pure native A7M4 menu integration (`appFw.so` `PH[28..29]` compiled with `--gc-sections`, invoking `main_cp_power_suspend` strictly before `USB_SSD_CMD_SUSPEND` on power-off and locking USB menus while `ap_cdng_is_recording()`, plus **84 localized strings** across all 34 shared `string_*.uxc` banks: 27 for Method 19 `0x0204E8A5..0x0204E8BF`, 8 for Method 20 `0x0204E8C0..0x0204E8C7`, 4 for Method 22 `0x0204E8C8..0x0204E8CB`, and 45 for Method 23 `0x0204E8D0..0x0204E8F0` & `0x0204E8F3..0x0204E8FE`).
+- `usb_ssd_ap.c`, `usb_ssd_hooks.S` & `build_usb_ssd_ap_uxc.py` (**Stage 1C**): Pure native A7M4 menu & runtime integration (`appFw.so` `PH[28..29]` compiled with `--gc-sections`, enforcing MenuDB `0x03EB07A0..0x03EBB658` immutability, WFM2/Level TableA swap, `drec_ue_check_file7_hook` `0x0A` mask unblock, CSND `100 ms` policy cadence patches `0x09049108`/`0x08FB0CC4`/`0x08FB06D8`, `main_cp_power_suspend` strictly before `USB_SSD_CMD_SUSPEND`, and locking USB menus while `ap_cdng_is_recording()`, plus **121 localized strings** across all 34 shared `string_*.uxc` banks: `0x0204E8A5..0x0204E923` with sparse `0x0204E8CC..CF` & `0x0204E8F1..F2`).
 
 ## Reproduction Commands (Using Your Own Extracted Baseline Binaries)
 
@@ -41,14 +41,15 @@ python native/usb-ssd-recording/build_usb_ssd_media.py `
   --out-dir      output/usb-ssd-recording/lib `
   --zig          zig
 
-# 4. Layer Stage 1C onto unified main appFw.so and extend 34 shared string_*.uxc banks (84 strings)
+# 4. Layer Stage 1C onto unified main appFw.so and extend 34 shared string_*.uxc banks (121 strings)
 python native/usb-ssd-recording/build_usb_ssd_ap_uxc.py `
-  --input-appfw   local/unified/appFw.so `
-  --main-symbols  local/unified/ap_build.json `
-  --output-appfw  output/usb-ssd-recording/lib/appFw.so `
-  --input-uxc-dir local/unified/uxc-common `
-  --output-uxc-dir output/usb-ssd-recording/share/app `
-  --zig           zig
+  --input-appfw     local/unified/appFw.so `
+  --main-symbols    local/unified/ap_build.json `
+  --main-module-elf local/unified/module.elf `
+  --output-appfw    output/usb-ssd-recording/lib/appFw.so `
+  --input-uxc-dir   local/unified/uxc-common `
+  --output-uxc-dir  output/usb-ssd-recording/share/app `
+  --zig             zig
 ```
 
 No Sony firmware binaries or compiled `.ko` modules are bundled in this repository.
