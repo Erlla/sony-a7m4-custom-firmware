@@ -1444,11 +1444,8 @@ SHUTTER_ANGLE_STEP_HOOK = (SHUTTER_ANGLE_STEP, 'fd7bbca9', 'shutter_angle_step',
 SHUTTER_ANGLE_SHUT_DRIVE = 0x035f60ac
 SHUTTER_ANGLE_SHUT_DRIVE_HOOK = (SHUTTER_ANGLE_SHUT_DRIVE, 'fd7bbda9', 'shutter_angle_shut_drive', False)
 SHUTTER_ANGLE_STOCK_MODE_COMMIT = 0x01cd40d8
-# Sony's system-mode setter (one vtable slot, no direct callers) -> shutter_angle_system_mode_set, which also sends the
-# code when the camera leaves or re-enters movie. The B replaces its `adrp x1, 0x7fdb000`; the wrapper does its store.
-SHUTTER_ANGLE_SYSTEM_MODE_SET_HOOK = (0x027e4204, 'a1bf02f0', 'shutter_angle_system_mode_set', False)
 SHUTTER_ANGLE_HOOKS = (SHUTTER_ANGLE_GATE_HOOK, SHUTTER_ANGLE_VALUE_CHECK_HOOK, SHUTTER_ANGLE_STEP_HOOK,
-                       SHUTTER_ANGLE_SHUT_DRIVE_HOOK, SHUTTER_ANGLE_SYSTEM_MODE_SET_HOOK)
+                       SHUTTER_ANGLE_SHUT_DRIVE_HOOK)
 # r_offset -> (expected_old_addend, symbol, also_patch_slot), merged into patch_appfw's rela_updates.
 SHUTTER_ANGLE_RELA: dict[int, tuple[int, str, bool]] = {
     SHUTTER_ANGLE_LEAF + 0xa8: (SHUTTER_ANGLE_STOCK_DISABLED, 'shutter_angle_menu_disabled', True),
@@ -1479,7 +1476,7 @@ SHUTTER_ANGLE_BINDINGS: dict[str, int] = {
 }
 SHUTTER_ANGLE_GC_ROOTS = ['shutter_angle_gate', 'shutter_angle_menu_disabled', 'shutter_angle_value_menu_disabled',
                           'shutter_angle_value_disabled', 'shutter_angle_value_check', 'shutter_angle_step',
-                          'shutter_angle_shut_drive', 'shutter_angle_mode_commit', 'shutter_angle_system_mode_set']
+                          'shutter_angle_shut_drive', 'shutter_angle_mode_commit']
 # CP side (native/shutter-angle/shutter_angle_cp.S) for the CPAPP-B.BIN of Erlla's v0.1.7-alpha2 package, VA = file
 # offset + 0x108000. The code goes in a zero gap of the executable 0xBAxxxxx segment, between a literal pool ending at
 # 0x00ba4980 and the function at 0x00ba4a00, clear of the lens-AF helper (0x00ba4e00 / 0x00ba5718).

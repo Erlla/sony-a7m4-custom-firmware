@@ -348,24 +348,3 @@ shutter_angle_mode_commit:
     ldp     x29, x30, [sp], #32
     ret
     .size shutter_angle_mode_commit, . - shutter_angle_mode_commit
-
-/* Replaces Sony's system-mode setter 0x027e4204 (`str w0, [system mode word]; ret`, reached only through a vtable
- * slot, so its callers assume the full call ABI). Leaving movie sends code 0, so photo gets Sony's shutter back; coming
- * back to movie on Angle sends the angle's code. The first set after boot (from 0) sends nothing: the CP link may not
- * be up yet. */
-    .section .text.shutter_angle_system_mode_set, "ax", %progbits
-    .balign 4
-    .global shutter_angle_system_mode_set
-    .type shutter_angle_system_mode_set, %function
-shutter_angle_system_mode_set:
-    adrp    x1, shutter_angle_system_mode_word
-    ldr     w2, [x1, :lo12:shutter_angle_system_mode_word]
-    str     w0, [x1, :lo12:shutter_angle_system_mode_word]
-    cmp     w2, w0
-    ccmp    w2, #0, #4, ne                              /* Z set when unchanged or from boot's 0 */
-    b.eq    1f
-    cmp     w2, #3
-    ccmp    w0, #3, #4, ne                              /* Z set when leaving or entering movie */
-    b.eq    shutter_angle_send_current
-1:  ret
-    .size shutter_angle_system_mode_set, . - shutter_angle_system_mode_set
