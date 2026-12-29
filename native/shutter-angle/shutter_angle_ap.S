@@ -99,9 +99,10 @@ shutter_angle_value_menu_disabled:
     adrp    x0, shutter_angle_system_mode_word
     ldr     w0, [x0, :lo12:shutter_angle_system_mode_word]
     ccmp    w0, #3, #0, eq                              /* movie; Z clear when not Angle */
-    b.ne    shutter_angle_stock_value_menu_disabled
+    b.ne    1f                                          /* Sony's code is out of b.cond range */
     mov     w0, #0
     ret
+1:  b       shutter_angle_stock_value_menu_disabled
     .size shutter_angle_value_menu_disabled, . - shutter_angle_value_menu_disabled
 
 /* int shutter_angle_value_disabled(void): angle-value availability getter (table entry 0x0510fec8). */
