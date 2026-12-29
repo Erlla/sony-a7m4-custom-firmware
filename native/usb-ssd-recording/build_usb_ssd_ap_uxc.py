@@ -1439,10 +1439,17 @@ SHUTTER_ANGLE_VALUE_STOCK_DISABLED = 0x01c6a8f4  # reads the angle-value propert
 # A7 IV. shutter_angle_step replaces its first instruction and sets the stepped angle through the direct setter.
 SHUTTER_ANGLE_STEP = 0x026e8a08
 SHUTTER_ANGLE_STEP_HOOK = (SHUTTER_ANGLE_STEP, 'fd7bbca9', 'shutter_angle_step', False)  # stp x29, x30, [sp, #-0x40]!
-SHUTTER_ANGLE_HOOKS = (SHUTTER_ANGLE_GATE_HOOK, SHUTTER_ANGLE_VALUE_CHECK_HOOK, SHUTTER_ANGLE_STEP_HOOK)
+# The exposure: Sony's set_shut_drive builder 0x035f60ac (every 0x401C to the CP) -> shutter_angle_shut_drive, which in
+# movie on Angle sends the exact shutter code that shutter_angle_cp.S teaches the CP to take.
+SHUTTER_ANGLE_SHUT_DRIVE = 0x035f60ac
+SHUTTER_ANGLE_SHUT_DRIVE_HOOK = (SHUTTER_ANGLE_SHUT_DRIVE, 'fd7bbda9', 'shutter_angle_shut_drive', False)
+SHUTTER_ANGLE_STOCK_MODE_COMMIT = 0x01cd40d8
+SHUTTER_ANGLE_HOOKS = (SHUTTER_ANGLE_GATE_HOOK, SHUTTER_ANGLE_VALUE_CHECK_HOOK, SHUTTER_ANGLE_STEP_HOOK,
+                       SHUTTER_ANGLE_SHUT_DRIVE_HOOK)
 # r_offset -> (expected_old_addend, symbol, also_patch_slot), merged into patch_appfw's rela_updates.
 SHUTTER_ANGLE_RELA: dict[int, tuple[int, str, bool]] = {
     SHUTTER_ANGLE_LEAF + 0xa8: (SHUTTER_ANGLE_STOCK_DISABLED, 'shutter_angle_menu_disabled', True),
+    SHUTTER_ANGLE_LEAF + 0x88: (SHUTTER_ANGLE_STOCK_MODE_COMMIT, 'shutter_angle_mode_commit', True),
     SHUTTER_ANGLE_VALUE_LEAF + 0xa8: (SHUTTER_ANGLE_VALUE_STOCK_DISABLED, 'shutter_angle_value_menu_disabled', True),
     SHUTTER_ANGLE_VALUE_TABLE_SLOT: (SHUTTER_ANGLE_STOCK_VALUE_DISABLED, 'shutter_angle_value_disabled', True),
 }
@@ -1458,9 +1465,18 @@ SHUTTER_ANGLE_BINDINGS: dict[str, int] = {
     'shutter_angle_value_word': 0x07fee258,        # angle row index, read by the item's getter 0x01c6af84
     'shutter_angle_set_value': 0x026e8c68,         # Sony's direct angle setter, called by the item's commit
     'shutter_angle_step_cont': SHUTTER_ANGLE_STEP + 4,
+    'shutter_angle_exposure_mode_word': 0x08002e68,  # getter 0x02909cc8; S&Q = 10..14, 16 (Sony's test 0x02e28e20)
+    'shutter_angle_sq_rate_word': 0x07feb8f0,        # getter 0x028f4660; S&Q capture rate 0..15 = 240..1 fps
+    'shutter_angle_file_format_word': 0x07feaed0,    # 6..10 = XAVC HS 4K, S 4K, S HD, S-I 4K, S-I HD
+    'shutter_angle_movie_rate_words': 0x07feaf48,    # the record rate of each of those formats, 0x28 apart
+    'shutter_angle_cp_send': 0x035ed6e0,             # Sony's AP->CP send (queue, msg, len, 0, 0, 0); copies msg
+    'shutter_angle_request_id': 0x035e7de4,          # Sony's CP request-id counter
+    'shutter_angle_shut_drive_cont': SHUTTER_ANGLE_SHUT_DRIVE + 4,
+    'shutter_angle_stock_mode_commit': SHUTTER_ANGLE_STOCK_MODE_COMMIT,
 }
 SHUTTER_ANGLE_GC_ROOTS = ['shutter_angle_gate', 'shutter_angle_menu_disabled', 'shutter_angle_value_menu_disabled',
-                          'shutter_angle_value_disabled', 'shutter_angle_value_check', 'shutter_angle_step']
+                          'shutter_angle_value_disabled', 'shutter_angle_value_check', 'shutter_angle_step',
+                          'shutter_angle_shut_drive', 'shutter_angle_mode_commit']
 
 
 def patch_shutter_angle_menu(getva, putva) -> None:

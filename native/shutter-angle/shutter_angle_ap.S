@@ -30,6 +30,11 @@
  *   shutter_angle_value_word        u32 angle row index (0..28) of the Shutter Angle item
  *   shutter_angle_set_value         Sony's direct angle setter void(void **ctx, u32 index)
  *   shutter_angle_step_cont         0x026e8a0c, after the angle step's first instruction
+ *   shutter_angle_exposure_mode_word, shutter_angle_sq_rate_word, shutter_angle_file_format_word,
+ *   shutter_angle_movie_rate_words  exposure mode, S&Q capture rate, movie file format and its record rates
+ *   shutter_angle_cp_send           Sony's AP->CP send 0x035ed6e0; shutter_angle_request_id its request-id counter
+ *   shutter_angle_shut_drive_cont   0x035f60b0, after the set_shut_drive builder's first instruction
+ *   shutter_angle_stock_mode_commit Sony's Shutter Mode commit
  *
  * The angle value itself is gated by the same property's +0x16 flag ("angle value unavailable"), which the A7 IV also
  * keeps set: the availability-getter table entry (0x0510fec8) and the direct setter's read (0x026e8bd0, used by
@@ -175,3 +180,156 @@ shutter_angle_step:
 2:  stp     x29, x30, [sp, #-0x40]!
     b       shutter_angle_step_cont
     .size shutter_angle_step, . - shutter_angle_step
+
+/* The exposure. The A7 IV's CP has no shutter-angle exposure: its shutter is a 16-bit APEX code (0x1000 = 1 s, 256 per
+ * stop) that the AP only steps through set_shut_drive (CP command 0x401C), and Sony's angle sequence sends a step of 0.
+ * shutter_angle_cp.S teaches the CP's set_shut_drive handler an absolute form, marked by 0xA5 in the flag byte with the
+ * code in bytes 10..11 (0 = off), which feeds Sony's own shutter-code override.
+ *
+ * u32 shutter_angle_code(void): the code for the current angle and frame rate in movie on Angle, else 0.
+ *   code = 0x1000 + 256*log2(frame rate) + 256*log2(360 / angle), each term rounded (<= 1/256 stop off; NTSC's 1/1.001
+ *   is 0.4/256 stop and is left out). S&Q uses its capture rate. */
+    .section .text.shutter_angle_code, "ax", %progbits
+    .balign 4
+    .global shutter_angle_code
+    .type shutter_angle_code, %function
+shutter_angle_code:
+    adrp    x9, shutter_angle_mode_word
+    ldr     w9, [x9, :lo12:shutter_angle_mode_word]
+    cmp     w9, #1                                      /* Angle */
+    adrp    x9, shutter_angle_system_mode_word
+    ldr     w9, [x9, :lo12:shutter_angle_system_mode_word]
+    ccmp    w9, #3, #0, eq                              /* movie; Z clear when not Angle */
+    b.ne    9f
+    adrp    x9, shutter_angle_value_word
+    ldr     w9, [x9, :lo12:shutter_angle_value_word]
+    subs    w9, w9, #10                                 /* angle row -> 0 = 360 deg */
+    csel    w9, wzr, w9, lt
+    cmp     w9, #18
+    mov     w10, #18
+    csel    w9, w10, w9, gt
+    adr     x10, shutter_angle_angle_log
+    ldrh    w0, [x10, w9, uxtw #1]
+    adrp    x9, shutter_angle_exposure_mode_word
+    ldr     w9, [x9, :lo12:shutter_angle_exposure_mode_word]
+    sub     w10, w9, #10                                /* S&Q: 10..14 (P..AUTO), 16 (flexible) */
+    cmp     w10, #4
+    ccmp    w9, #16, #4, hi                             /* Z set when 10..14, else compare with 16 */
+    b.ne    1f
+    adrp    x9, shutter_angle_sq_rate_word
+    ldr     w9, [x9, :lo12:shutter_angle_sq_rate_word]
+    cmp     w9, #16
+    b.hs    9f
+    adr     x10, shutter_angle_sq_rate_log
+    b       2f
+1:  adrp    x9, shutter_angle_file_format_word
+    ldr     w9, [x9, :lo12:shutter_angle_file_format_word]
+    sub     w9, w9, #6                                  /* 6..10 = HS 4K, S 4K, S HD, S-I 4K, S-I HD */
+    cmp     w9, #4
+    b.hi    9f
+    mov     w10, #0x28                                  /* their rate words are 0x28 apart */
+    adrp    x11, shutter_angle_movie_rate_words
+    add     x11, x11, :lo12:shutter_angle_movie_rate_words
+    umaddl  x11, w9, w10, x11
+    ldr     w9, [x11]
+    cmp     w9, #8
+    b.hs    9f
+    adr     x10, shutter_angle_movie_rate_log
+2:  ldrh    w9, [x10, w9, uxtw #1]
+    add     w0, w0, w9
+    add     w0, w0, #0x1000
+    ret
+9:  mov     w0, #0
+    ret
+    .size shutter_angle_code, . - shutter_angle_code
+
+    .section .rodata.shutter_angle_logs, "a", %progbits
+    .balign 2
+shutter_angle_angle_log:        /* 256*log2(360/angle): 360 300 270 240 216 210 180 172.8 150 144 120 90 86.4 72 45 30
+                                 * 22.5 11.25 5.6 */
+    .hword  0, 67, 106, 150, 189, 199, 256, 271, 323, 338, 406, 512, 527, 594, 768, 918, 1024, 1280, 1538
+shutter_angle_movie_rate_log:   /* 256*log2(fps), movie rate enum: 59.94 50 29.97 25 23.976 119.88 100 24 */
+    .hword  1512, 1445, 1256, 1189, 1174, 1768, 1701, 1174
+shutter_angle_sq_rate_log:      /* S&Q capture rate enum: 240 200 120 100 60 50 30 25 15 12 8 6 4 3 2 1 */
+    .hword  2024, 1957, 1768, 1701, 1512, 1445, 1256, 1189, 1000, 918, 768, 662, 512, 406, 256, 0
+
+/* void shutter_angle_send(u32 request_id, u32 code): an absolute set_shut_drive to the CP (code 0 = override off). */
+    .section .text.shutter_angle_send, "ax", %progbits
+    .balign 4
+    .global shutter_angle_send
+    .type shutter_angle_send, %function
+shutter_angle_send:
+    stp     x29, x30, [sp, #-32]!
+    mov     x29, sp
+    mov     w9, #5                                      /* {u8 5, u8 0, u16 0x401C} */
+    movk    w9, #0x401c, lsl #16
+    stp     w9, w0, [sp, #16]                           /* + u32 request id */
+    mov     w9, #0xa500                                 /* step 0, flag 0xA5, u16 code */
+    orr     w9, w9, w1, lsl #16
+    str     w9, [sp, #24]
+    mov     w0, #1
+    movk    w0, #0x9003, lsl #16                        /* CP queue 0x90030001 */
+    add     x1, sp, #16
+    mov     x2, #12
+    mov     w3, #0
+    mov     x4, #0
+    mov     x5, #0
+    bl      shutter_angle_cp_send
+    ldp     x29, x30, [sp], #32
+    ret
+    .size shutter_angle_send, . - shutter_angle_send
+
+/* Replaces `stp x29, x30, [sp, #-0x30]!` at Sony's set_shut_drive builder 0x035f60ac(params, out), which every 0x401C
+ * goes through (Sony's angle sequence after each angle change, and the speed dial). In movie on Angle it sends the
+ * absolute code under Sony's request id (params[0]) instead of Sony's step. */
+    .section .text.shutter_angle_shut_drive, "ax", %progbits
+    .balign 4
+    .global shutter_angle_shut_drive
+    .type shutter_angle_shut_drive, %function
+shutter_angle_shut_drive:
+    adrp    x9, shutter_angle_mode_word
+    ldr     w9, [x9, :lo12:shutter_angle_mode_word]
+    cmp     w9, #1                                      /* Angle */
+    adrp    x9, shutter_angle_system_mode_word
+    ldr     w9, [x9, :lo12:shutter_angle_system_mode_word]
+    ccmp    w9, #3, #0, eq                              /* movie; Z clear when not Angle */
+    b.ne    1f
+    stp     x29, x30, [sp, #-32]!
+    mov     x29, sp
+    stp     x19, x20, [sp, #16]
+    ldr     w19, [x0]                                   /* Sony's request id */
+    mov     x20, x1
+    bl      shutter_angle_code
+    mov     w1, w0
+    mov     w0, w19
+    bl      shutter_angle_send
+    str     wzr, [x20]                                  /* as Sony's builder */
+    ldp     x19, x20, [sp, #16]
+    ldp     x29, x30, [sp], #32
+    ret
+1:  stp     x29, x30, [sp, #-0x30]!
+    b       shutter_angle_shut_drive_cont
+    .size shutter_angle_shut_drive, . - shutter_angle_shut_drive
+
+/* The Shutter Mode item's commit (leaf +0x88): Sony's commit, then the code for Angle or 0 for Speed. */
+    .section .text.shutter_angle_mode_commit, "ax", %progbits
+    .balign 4
+    .global shutter_angle_mode_commit
+    .type shutter_angle_mode_commit, %function
+shutter_angle_mode_commit:
+    stp     x29, x30, [sp, #-32]!
+    mov     x29, sp
+    stp     x19, x20, [sp, #16]
+    bl      shutter_angle_stock_mode_commit
+    mov     w19, w0
+    bl      shutter_angle_request_id
+    mov     w20, w0
+    bl      shutter_angle_code
+    mov     w1, w0
+    mov     w0, w20
+    bl      shutter_angle_send
+    mov     w0, w19
+    ldp     x19, x20, [sp, #16]
+    ldp     x29, x30, [sp], #32
+    ret
+    .size shutter_angle_mode_commit, . - shutter_angle_mode_commit
