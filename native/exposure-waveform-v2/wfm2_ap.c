@@ -13,10 +13,14 @@
  *   - Menu strings for MID 0x0443 (波形图显示) and MID 0x0446 (直方图水平线) are provided
  *     natively via A7M4's 34 shared UXC string banks (0x0204e8c0..0x0204e8c7), requiring
  *     zero TextSprite::setString hook.
+ *   - Layout presets (Setup > Display Option > Waveform Position / Waveform Size) move the
+ *     LiveView waveform to any screen corner and scale it 1x / 1.5x / 2x; the choice persists
+ *     in /setting/wfm2_layout.dat.
  */
 #include <stddef.h>
 #include <stdint.h>
 #include "wfm2_protocol.h"
+#include "../open-gate/src/ap/ap_common_util.h"
 
 #define WFM2_AP_READY_BIT       0x80000000u
 /* Tight non-truncating Sprite slot upper bound for WFM3 (48 cols x 89 bins, <= 30 samples/col):
@@ -38,6 +42,35 @@
 #define WFM2_LV_PAD_R           5
 #define WFM2_LV_PAD_T           6
 #define WFM2_LV_PAD_B           6
+
+/* AP UI logical screen space shared by the rear LCD and EVF layouts. */
+#define WFM2_SCREEN_W           640
+#define WFM2_SCREEN_H           480
+#define WFM2_CORNER_MARGIN      10
+
+/* Waveform Position presets (menu raw values). Bit 0 = left edge, bit 1 = top edge. */
+#define WFM2_POS_BOTTOM_RIGHT   0u
+#define WFM2_POS_BOTTOM_LEFT    1u
+#define WFM2_POS_TOP_RIGHT      2u
+#define WFM2_POS_TOP_LEFT       3u
+#define WFM2_POS_COUNT          4u
+#define WFM2_POS_LEFT_BIT       1u
+#define WFM2_POS_TOP_BIT        2u
+
+/* Waveform Size presets (menu raw values): Small 1x, Medium 1.5x, Large 2x. */
+#define WFM2_SIZE_SMALL         0u
+#define WFM2_SIZE_COUNT         3u
+
+/* Option aliases of the reused MenuDB option arrays (passed to the commit callbacks). */
+#define WFM2_MENU_POS_ALIAS0    0x0cceu /* MID 0x043f options 0..3 */
+#define WFM2_MENU_SIZE_ALIAS0   0x0cc9u /* MID 0x043d options 0..2 */
+
+/* Box placement inside the LiveView container (wfm2_ap_widget_cache.place). */
+#define WFM2_PLACE_CENTERED     0x01u
+#define WFM2_PLACE_LEFT         0x02u
+#define WFM2_PLACE_TOP          0x04u
+
+#define WFM2_LAYOUT_MAGIC       0x4c4d4657u /* "WFML" little-endian */
 
 _Static_assert(WFM2_TOTAL_RECTS == 2938u, "WFM2_TOTAL_RECTS must equal exact non-truncating bound 58+2832+48");
 _Static_assert(WFM2_SPRITE_STAMP == 0x0b7a0b7au, "WFM2_SPRITE_STAMP must equal 0x0b7a0b7a");
@@ -212,9 +245,9 @@ struct wfm2_ap_widget_cache {
     uint8_t drawn_flags;
     uint8_t draw_state;   /* 0 = dirty, 1 = empty graticule drawn, 2 = waveform drawn */
     uint8_t aspect_id;    /* Last rendered aspect_id (0..9) */
-    uint8_t centered;     /* 1 when geom_idx <= 1 and orig_x < 240, else 0 */
+    uint8_t place;        /* WFM2_PLACE_* box placement inside the container */
     uint8_t drawn_orient; /* Last rendered WFM2_ORIENT_* (0..2) */
-    uint8_t pad;
+    uint8_t scale2;       /* Drawn scale in halves: 2 = 1x, 3 = 1.5x, 4 = 2x */
 };
 
 struct wfm2_ap_shared {
@@ -242,6 +275,28 @@ _Static_assert(__builtin_offsetof(struct wfm2_ap_shared, palette) == 2264u, "AP 
 
 __attribute__((section(".bss.wfm2_ap_state")))
 struct wfm2_ap_shared g_wfm2_ap_state;
+
+struct wfm2_layout_file {
+    uint32_t magic;
+    uint8_t pos;
+    uint8_t size;
+    uint8_t check; /* (pos ^ size ^ 0xa5) */
+    uint8_t reserved;
+};
+
+struct wfm2_layout_state {
+    uint8_t loaded;
+    uint8_t pos;         /* WFM2_POS_* */
+    uint8_t size;        /* WFM2_SIZE_* */
+    uint8_t emit_scale2; /* Scale applied by wfm2_emit_rect for the current draw */
+};
+
+__attribute__((section(".bss.wfm2_layout")))
+struct wfm2_layout_state g_wfm2_layout;
+
+static const char k_wfm2_layout_dir[]  = "/setting";
+static const char k_wfm2_layout_path[] = "/setting/wfm2_layout.dat";
+static const char k_wfm2_layout_tmp[]  = "/setting/wfm2_layout.tmp";
 
 struct wfm2_plot_geom {
     int32_t box_x0;
@@ -279,6 +334,68 @@ static inline void wfm2_wr32_le(uint8_t *p, uint32_t v) {
 
 static inline uint32_t wfm2_is_enabled(void) {
     return __atomic_load_n(&wfm2_native_081b_val, __ATOMIC_RELAXED) == 0u;
+}
+
+static void wfm2_layout_load(void) {
+    if (g_wfm2_layout.loaded != 0u) {
+        return;
+    }
+    g_wfm2_layout.loaded = 1u;
+    g_wfm2_layout.pos = (uint8_t)WFM2_POS_BOTTOM_RIGHT;
+    g_wfm2_layout.size = (uint8_t)WFM2_SIZE_SMALL;
+    struct wfm2_layout_file f;
+    if (ap_util_read_exact_file(k_wfm2_layout_path, &f, sizeof(f))
+        && f.magic == WFM2_LAYOUT_MAGIC
+        && f.pos < WFM2_POS_COUNT
+        && f.size < WFM2_SIZE_COUNT
+        && f.check == (uint8_t)(f.pos ^ f.size ^ 0xa5u)) {
+        g_wfm2_layout.pos = f.pos;
+        g_wfm2_layout.size = f.size;
+    }
+}
+
+/* Stores one preset (is_size selects Waveform Size, else Waveform Position) and persists it. */
+static void wfm2_layout_store(uint32_t is_size, uint32_t value) {
+    wfm2_layout_load();
+    uint32_t pos = (is_size != 0u) ? g_wfm2_layout.pos : value;
+    uint32_t size = (is_size != 0u) ? value : g_wfm2_layout.size;
+    if (pos >= WFM2_POS_COUNT || size >= WFM2_SIZE_COUNT
+        || (pos == g_wfm2_layout.pos && size == g_wfm2_layout.size)) {
+        return;
+    }
+    g_wfm2_layout.pos = (uint8_t)pos;
+    g_wfm2_layout.size = (uint8_t)size;
+    struct wfm2_layout_file f;
+    f.magic = WFM2_LAYOUT_MAGIC;
+    f.pos = (uint8_t)pos;
+    f.size = (uint8_t)size;
+    f.check = (uint8_t)(pos ^ size ^ 0xa5u);
+    f.reserved = 0u;
+    (void)ap_util_write_atomic_file(k_wfm2_layout_tmp, k_wfm2_layout_path, k_wfm2_layout_dir,
+                                    &f, sizeof(f), 0600L, 1);
+}
+
+/* Resolves the LiveView layout for geom_idx 0..1: box placement inside the container and
+ * scale in halves. Bottom Right keeps the stock anchor (including the centered layout). */
+static void wfm2_lv_layout(uint32_t geom_idx, int32_t orig_x, uint8_t *place, uint8_t *scale2) {
+    if (geom_idx > 1u) {
+        *place = 0u;
+        *scale2 = 2u;
+        return;
+    }
+    wfm2_layout_load();
+    uint32_t pos = g_wfm2_layout.pos;
+    if (pos == WFM2_POS_BOTTOM_RIGHT) {
+        *place = (orig_x < 240) ? (uint8_t)WFM2_PLACE_CENTERED : 0u;
+    } else {
+        *place = (uint8_t)((((pos & WFM2_POS_LEFT_BIT) != 0u) ? WFM2_PLACE_LEFT : 0u)
+                         | (((pos & WFM2_POS_TOP_BIT) != 0u) ? WFM2_PLACE_TOP : 0u));
+    }
+    *scale2 = (uint8_t)(2u + g_wfm2_layout.size);
+}
+
+static inline int32_t wfm2_scale_len(int32_t v, uint8_t scale2) {
+    return (v * (int32_t)scale2) / 2;
 }
 
 static inline uint32_t wfm2_wire_valid(const struct wfm2_wire_frame *wf) {
@@ -590,6 +707,7 @@ static struct wfm2_ap_widget_cache *claim_widget_slot(uintptr_t widget) {
     return &g_wfm2_ap_state.widgets[idx];
 }
 
+/* Logical (unscaled) container size; wfm2_emit_rect scales every rect by emit_scale2. */
 static void wfm2_liveview_dims(uint32_t geom_idx, int32_t raw_w, int32_t raw_h,
                                int32_t *out_w, int32_t *out_h) {
     if (geom_idx <= 1u) {
@@ -602,7 +720,7 @@ static void wfm2_liveview_dims(uint32_t geom_idx, int32_t raw_w, int32_t raw_h,
 }
 
 static void wfm2_compute_plot_geom(uint32_t geom_idx, int32_t size_w, int32_t size_h,
-                                   uint8_t aspect_id, uint8_t centered,
+                                   uint8_t aspect_id, uint8_t place,
                                    struct wfm2_plot_geom *g) {
     g->valid = 0u;
     if (geom_idx <= 1u) {
@@ -617,8 +735,13 @@ static void wfm2_compute_plot_geom(uint32_t geom_idx, int32_t size_w, int32_t si
         if (box_w > size_w || box_h > size_h) {
             return;
         }
-        int32_t box_x0 = (centered != 0u) ? ((size_w - box_w) / 2) : (size_w - box_w);
-        int32_t box_y0 = size_h - box_h;
+        int32_t box_x0 = size_w - box_w;
+        if ((place & WFM2_PLACE_LEFT) != 0u) {
+            box_x0 = 0;
+        } else if ((place & WFM2_PLACE_CENTERED) != 0u) {
+            box_x0 = (size_w - box_w) / 2;
+        }
+        int32_t box_y0 = ((place & WFM2_PLACE_TOP) != 0u) ? 0 : (size_h - box_h);
         g->box_x0 = box_x0;
         g->box_y0 = box_y0;
         g->box_w = box_w;
@@ -658,6 +781,16 @@ static void wfm2_emit_rect(void *sprite, uint16_t *rect_idx, uint16_t limit,
                            int32_t x, int32_t y, int32_t w, int32_t h, uint8_t cidx) {
     if (*rect_idx >= limit || w <= 0 || h <= 0) {
         return;
+    }
+    uint8_t scale2 = g_wfm2_layout.emit_scale2;
+    if (scale2 > 2u) {
+        /* Scale both edges so adjacent rects stay seamless at 1.5x. */
+        int32_t sx = wfm2_scale_len(x, scale2);
+        int32_t sy = wfm2_scale_len(y, scale2);
+        w = wfm2_scale_len(x + w, scale2) - sx;
+        h = wfm2_scale_len(y + h, scale2) - sy;
+        x = sx;
+        y = sy;
     }
     struct ux_vec2 pos;
     ap_plt_vec2_init(&pos, (float)x, (float)y);
@@ -702,9 +835,9 @@ static void wfm2_draw_ire_labels(void *sprite, uint16_t *rect_idx, uint16_t limi
 
 static uint16_t wfm2_configure_static(void *sprite, uint32_t geom_idx,
                                       int32_t size_w, int32_t size_h,
-                                      uint8_t aspect_id, uint8_t centered) {
+                                      uint8_t aspect_id, uint8_t place) {
     struct wfm2_plot_geom g;
-    wfm2_compute_plot_geom(geom_idx, size_w, size_h, aspect_id, centered, &g);
+    wfm2_compute_plot_geom(geom_idx, size_w, size_h, aspect_id, place, &g);
     if (!g.valid) {
         return 0u;
     }
@@ -872,7 +1005,8 @@ static uint32_t wfm2_restore_stock_if_needed(uint8_t *this_data) {
         entry->prev_rect_end = 0u;
         entry->draw_state = 0u;
         entry->aspect_id = 0u;
-        entry->centered = 0u;
+        entry->place = 0u;
+        entry->scale2 = 0u;
     }
 
     wfm2_native_setup_trampoline(this_data);
@@ -890,10 +1024,15 @@ static void wfm2_ap_setup_liveview(uint8_t *this_data) {
     int32_t raw_h = *(const int32_t *)(this_data + 0x1fcu);
     int32_t orig_x = *(const int32_t *)(vh + 0x1f0u);
     int32_t orig_y = *(const int32_t *)(vh + 0x1f4u);
-    uint8_t centered = (geom_idx <= 1u && orig_x < 240) ? 1u : 0u;
+    uint8_t place = 0u;
+    uint8_t scale2 = 2u;
+    wfm2_lv_layout(geom_idx, orig_x, &place, &scale2);
+    g_wfm2_layout.emit_scale2 = scale2;
     int32_t size_w = 0;
     int32_t size_h = 0;
     wfm2_liveview_dims(geom_idx, raw_w, raw_h, &size_w, &size_h);
+    int32_t disp_w = wfm2_scale_len(size_w, scale2);
+    int32_t disp_h = wfm2_scale_len(size_h, scale2);
 
     uint8_t *sprite = this_data + 0x218u;
     uintptr_t records = sprite_records_if_ready(sprite);
@@ -915,18 +1054,20 @@ static void wfm2_ap_setup_liveview(uint8_t *this_data) {
             entry->prev_rect_end = 0u;
             entry->draw_state = 0u;
             entry->aspect_id = 0u;
-            entry->centered = 0u;
+            entry->place = 0u;
+            entry->scale2 = 0u;
         } else if (entry != NULL) {
             entry->widget = 0u;
             entry->records = 0u;
             entry->draw_state = 0u;
             entry->aspect_id = 0u;
-            entry->centered = 0u;
+            entry->place = 0u;
+            entry->scale2 = 0u;
             entry = NULL;
         }
     } else if (entry != NULL && entry->records == records) {
         if (entry->geom_idx == geom_idx && entry->raw_w == raw_w
-            && entry->raw_h == raw_h && entry->centered == centered) {
+            && entry->raw_h == raw_h && entry->place == place && entry->scale2 == scale2) {
             need_static_rects = 0u;
         } else {
             clear_tail_end = (entry->prev_rect_end >= entry->static_end)
@@ -941,14 +1082,15 @@ static void wfm2_ap_setup_liveview(uint8_t *this_data) {
         entry->prev_rect_end = WFM2_TOTAL_RECTS;
         entry->draw_state = 0u;
         entry->aspect_id = 0u;
-        entry->centered = 0u;
+        entry->place = 0u;
+        entry->scale2 = 0u;
         clear_tail_end = WFM2_TOTAL_RECTS;
     }
 
     if (need_static_rects != 0u && records != 0u) {
         uint8_t init_aspect = (geom_idx <= 1u) ? wfm2_peek_initial_aspect(geom_idx) : 0u;
         uint16_t static_end = wfm2_configure_static(sprite, geom_idx, size_w, size_h,
-                                                    init_aspect, centered);
+                                                    init_aspect, place);
         for (uint16_t r = static_end; r < clear_tail_end; ++r) {
             ap_plt_set_rect_size(sprite, r, 0.0f, 0.0f);
         }
@@ -960,17 +1102,35 @@ static void wfm2_ap_setup_liveview(uint8_t *this_data) {
             entry->prev_rect_end = static_end;
             entry->draw_state = 0u;
             entry->aspect_id = init_aspect;
-            entry->centered = centered;
+            entry->place = place;
+            entry->scale2 = scale2;
         }
     }
 
     int32_t vh_x = orig_x;
     int32_t vh_y = orig_y;
     if (geom_idx <= 1u) {
-        int32_t dw = size_w - raw_w;
-        int32_t dh = size_h - raw_h;
-        vh_x = (vh_x >= 240) ? (vh_x - dw) : (vh_x - dw / 2);
-        vh_y -= dh;
+        if (g_wfm2_layout.pos == WFM2_POS_BOTTOM_RIGHT) {
+            int32_t dw = disp_w - raw_w;
+            int32_t dh = disp_h - raw_h;
+            vh_x = (vh_x >= 240) ? (vh_x - dw) : (vh_x - dw / 2);
+            vh_y -= dh;
+        } else {
+            /* Mirror the stock right/bottom margins onto the chosen corner. */
+            int32_t right = orig_x + raw_w;
+            int32_t bottom = orig_y + raw_h;
+            int32_t margin_x = (orig_x < 240 || right > WFM2_SCREEN_W)
+                ? WFM2_CORNER_MARGIN : (WFM2_SCREEN_W - right);
+            int32_t margin_y = (bottom > WFM2_SCREEN_H) ? 0 : (WFM2_SCREEN_H - bottom);
+            vh_x = ((place & WFM2_PLACE_LEFT) != 0u) ? margin_x : (WFM2_SCREEN_W - margin_x - disp_w);
+            vh_y = ((place & WFM2_PLACE_TOP) != 0u) ? margin_y : (bottom - disp_h);
+            if (vh_x > WFM2_SCREEN_W - disp_w) {
+                vh_x = WFM2_SCREEN_W - disp_w;
+            }
+            if (vh_y > WFM2_SCREEN_H - disp_h) {
+                vh_y = WFM2_SCREEN_H - disp_h;
+            }
+        }
         if (vh_x < 0) {
             vh_x = 0;
         }
@@ -993,7 +1153,7 @@ static void wfm2_ap_setup_liveview(uint8_t *this_data) {
 
     void (*vh_set_size)(void *, float, float) =
         (void (*)(void *, float, float))(*(const uintptr_t *)(vh_vtable + 0x58u));
-    vh_set_size(vh, (float)size_w, (float)size_h);
+    vh_set_size(vh, (float)disp_w, (float)disp_h);
 
     uintptr_t vtable = *(const uintptr_t *)this_data;
     int32_t pos_x = *(const int32_t *)(this_data + 0x1f0u);
@@ -1006,7 +1166,7 @@ static void wfm2_ap_setup_liveview(uint8_t *this_data) {
 
     void (*set_size_fn)(void *, float, float) =
         (void (*)(void *, float, float))(*(const uintptr_t *)(vtable + 0x58u));
-    set_size_fn(this_data, (float)size_w, (float)size_h);
+    set_size_fn(this_data, (float)disp_w, (float)disp_h);
 }
 
 static void wfm2_ap_update_liveview(uint8_t *this_data) {
@@ -1020,14 +1180,16 @@ static void wfm2_ap_update_liveview(uint8_t *this_data) {
     int32_t raw_w = *(const int32_t *)(this_data + 0x1f8u);
     int32_t raw_h = *(const int32_t *)(this_data + 0x1fcu);
     int32_t orig_x = *(const int32_t *)(vh + 0x1f0u);
-    uint8_t centered = (geom_idx <= 1u && orig_x < 240) ? 1u : 0u;
+    uint8_t place = 0u;
+    uint8_t scale2 = 2u;
+    wfm2_lv_layout(geom_idx, orig_x, &place, &scale2);
 
     uint8_t *sprite = this_data + 0x218u;
     uintptr_t records = sprite_records_if_ready(sprite);
     struct wfm2_ap_widget_cache *entry = find_widget_slot((uintptr_t)this_data);
     if (records == 0u || entry == NULL || entry->records != records
         || entry->geom_idx != geom_idx || entry->raw_w != raw_w
-        || entry->raw_h != raw_h || entry->centered != centered) {
+        || entry->raw_h != raw_h || entry->place != place || entry->scale2 != scale2) {
         wfm2_ap_setup_liveview(this_data);
         records = sprite_records_if_ready(sprite);
         entry = find_widget_slot((uintptr_t)this_data);
@@ -1039,6 +1201,7 @@ static void wfm2_ap_update_liveview(uint8_t *this_data) {
     int32_t size_w = 0;
     int32_t size_h = 0;
     wfm2_liveview_dims(geom_idx, raw_w, raw_h, &size_w, &size_h);
+    g_wfm2_layout.emit_scale2 = scale2;
 
     wfm2_ensure_palette();
     uint8_t cur_orient = wfm2_current_screen_orient();
@@ -1085,12 +1248,12 @@ static void wfm2_ap_update_liveview(uint8_t *this_data) {
 
     if (geom_idx <= 1u && wf.aspect_id != entry->aspect_id) {
         static_end = wfm2_configure_static(sprite, geom_idx, size_w, size_h,
-                                           wf.aspect_id, centered);
+                                           wf.aspect_id, place);
         entry->static_end = static_end;
     }
 
     struct wfm2_plot_geom g;
-    wfm2_compute_plot_geom(geom_idx, size_w, size_h, wf.aspect_id, centered, &g);
+    wfm2_compute_plot_geom(geom_idx, size_w, size_h, wf.aspect_id, place, &g);
     if (!g.valid) {
         return;
     }
@@ -1270,4 +1433,49 @@ void wfm2_ap_update_dispatch(uint8_t *this_data) {
     }
     wfm2_sync_enable_if_needed(1u, 0u);
     wfm2_ap_update_liveview(this_data);
+}
+
+/* Setup > Display Option > Waveform Position (MID 0x043f) and Waveform Size (MID 0x043d).
+ * The builder points each MenuDB leaf's get/set/commit/disabled at these callbacks and skips
+ * Sony's PRM commit for both leaves (wfm2_menu_commit_bypass), so no NV parameter is written. */
+__attribute__((visibility("default")))
+uint32_t wfm2_menu_pos_get(void) {
+    wfm2_layout_load();
+    return g_wfm2_layout.pos;
+}
+
+__attribute__((visibility("default")))
+void wfm2_menu_pos_set(uint32_t raw) {
+    wfm2_layout_store(0u, raw);
+}
+
+__attribute__((visibility("default")))
+void wfm2_menu_pos_commit(uint32_t alias) {
+    wfm2_layout_store(0u, alias - WFM2_MENU_POS_ALIAS0);
+}
+
+__attribute__((visibility("default")))
+int wfm2_menu_pos_disabled(void) {
+    return 0;
+}
+
+__attribute__((visibility("default")))
+uint32_t wfm2_menu_size_get(void) {
+    wfm2_layout_load();
+    return g_wfm2_layout.size;
+}
+
+__attribute__((visibility("default")))
+void wfm2_menu_size_set(uint32_t raw) {
+    wfm2_layout_store(1u, raw);
+}
+
+__attribute__((visibility("default")))
+void wfm2_menu_size_commit(uint32_t alias) {
+    wfm2_layout_store(1u, alias - WFM2_MENU_SIZE_ALIAS0);
+}
+
+__attribute__((visibility("default")))
+int wfm2_menu_size_disabled(void) {
+    return 0;
 }

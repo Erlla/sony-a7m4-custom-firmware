@@ -119,3 +119,27 @@ wfm2_native_update_trampoline:
     ldr     x1, [x0, #0x210]
     b       ap_native_update_cont
 .size wfm2_native_update_trampoline, . - wfm2_native_update_trampoline
+
+/* 5. Commit bypass chained ahead of the previous head at 0x050bbec4:
+ *    Skips Sony's PRM commit when x20 is one of the Waveform layout leaves, so the reused
+ *    dormant apids (0x0817 / 0x0815) are never written:
+ *      - MID 0x043f @ 0x05928450 (Waveform Position)
+ *      - MID 0x043d @ 0x05913fb8 (Waveform Size)
+ *    Otherwise chains to wfm2_prev_menu_commit_bypass. */
+.section .text.wfm2_menu_commit_bypass, "ax", %progbits
+.balign 4
+.global wfm2_menu_commit_bypass
+.type wfm2_menu_commit_bypass, %function
+wfm2_menu_commit_bypass:
+    adrp    x16, wfm2_menu_pos_leaf_va
+    add     x16, x16, :lo12:wfm2_menu_pos_leaf_va
+    cmp     x20, x16
+    b.eq    1f
+    adrp    x16, wfm2_menu_size_leaf_va
+    add     x16, x16, :lo12:wfm2_menu_size_leaf_va
+    cmp     x20, x16
+    b.eq    1f
+    b       wfm2_prev_menu_commit_bypass
+1:
+    b       wfm2_menu_commit_skip_ret
+.size wfm2_menu_commit_bypass, . - wfm2_menu_commit_bypass
