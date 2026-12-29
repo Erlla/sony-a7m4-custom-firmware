@@ -1426,9 +1426,19 @@ SHUTTER_ANGLE_STOCK_VALUE_DISABLED = 0x01c6c05c  # reads the shutter property's 
 SHUTTER_ANGLE_VALUE_TABLE_SLOT = 0x0510fec8      # its entry in the availability-getter table
 SHUTTER_ANGLE_VALUE_CHECK = 0x026e8bd0           # `ldrb w0, [x0, #0x16]` in the direct angle setter
 SHUTTER_ANGLE_VALUE_CHECK_HOOK = (SHUTTER_ANGLE_VALUE_CHECK, '00584039', 'shutter_angle_value_check', False)
+# Sony's FX3 Shutter Angle item (MID 443: Exposure group 0x10 slot 3, leaf 0x0590ee08): 29 rows at 0x03fe19f0, raw 0..28
+# = 64F..2F (frames) then 360 deg down. Its get / set / commit (0x01c6af84 / 0x01cabcd0 / 0x01cd4118) read and write
+# the angle value word through Sony's direct setter 0x026e8c68. Only the angle rows are shown: a frame count is an
+# exposure longer than the frame.
+SHUTTER_ANGLE_VALUE_LEAF = 0x0590ee08
+SHUTTER_ANGLE_VALUE_ROWS = 0x03fe19f0
+SHUTTER_ANGLE_VALUE_ROW_COUNT = 29
+SHUTTER_ANGLE_FIRST_ANGLE_ROW = 10   # 360 deg
+SHUTTER_ANGLE_VALUE_STOCK_DISABLED = 0x01c6a8f4  # reads the angle-value property's +0x14 "unavailable" flag
 # r_offset -> (expected_old_addend, symbol, also_patch_slot), merged into patch_appfw's rela_updates.
 SHUTTER_ANGLE_RELA: dict[int, tuple[int, str, bool]] = {
     SHUTTER_ANGLE_LEAF + 0xa8: (SHUTTER_ANGLE_STOCK_DISABLED, 'shutter_angle_menu_disabled', True),
+    SHUTTER_ANGLE_VALUE_LEAF + 0xa8: (SHUTTER_ANGLE_VALUE_STOCK_DISABLED, 'shutter_angle_value_menu_disabled', True),
     SHUTTER_ANGLE_VALUE_TABLE_SLOT: (SHUTTER_ANGLE_STOCK_VALUE_DISABLED, 'shutter_angle_value_disabled', True),
 }
 SHUTTER_ANGLE_ROW_RULES = (0x00120557, 0x00120558)  # Sony's disable rules on the Speed / Angle rows
@@ -1439,14 +1449,15 @@ SHUTTER_ANGLE_BINDINGS: dict[str, int] = {
     'shutter_angle_stock_disabled': SHUTTER_ANGLE_STOCK_DISABLED,
     'shutter_angle_stock_value_disabled': SHUTTER_ANGLE_STOCK_VALUE_DISABLED,
     'shutter_angle_value_check_cont': SHUTTER_ANGLE_VALUE_CHECK + 4,
+    'shutter_angle_stock_value_menu_disabled': SHUTTER_ANGLE_VALUE_STOCK_DISABLED,
 }
-SHUTTER_ANGLE_GC_ROOTS = ['shutter_angle_gate', 'shutter_angle_menu_disabled', 'shutter_angle_value_disabled',
-                          'shutter_angle_value_check']
+SHUTTER_ANGLE_GC_ROOTS = ['shutter_angle_gate', 'shutter_angle_menu_disabled', 'shutter_angle_value_menu_disabled',
+                          'shutter_angle_value_disabled', 'shutter_angle_value_check']
 
 
 def patch_shutter_angle_menu(getva, putva) -> None:
-    """Show MID 441 Shutter Mode (Speed / Angle) on the A7 IV, clear its rows' disable rules and pin the getter the
-    gate replaces. The disabled callback moves through SHUTTER_ANGLE_RELA."""
+    """Show MID 441 Shutter Mode (Speed / Angle) and MID 443 Shutter Angle (its angle rows) on the A7 IV, clear those
+    rows' disable rules and pin the getter the gate replaces. The disabled callbacks move through SHUTTER_ANGLE_RELA."""
     assert getva(SHUTTER_ANGLE_GETTER, 20) == bytes.fromhex(SHUTTER_ANGLE_GETTER_BODY), 'angle-availability getter'
     assert getva(0x050fedc8, 4) == struct.pack('<I', 0x10), 'Exposure group id'
     assert getva(0x050fedd8, 16) == struct.pack('<QQ', 441, SHUTTER_ANGLE_LEAF), 'Exposure group slot 0'
@@ -1464,6 +1475,24 @@ def patch_shutter_angle_menu(getva, putva) -> None:
         assert getva(row + 0x74, 4) == struct.pack('<I', SHUTTER_ANGLE_ROW_RULES[k]), f'row {alias} disable rule'
         putva(row + 0x6a, b'\x01\x00')
         putva(row + 0x74, struct.pack('<I', 0x00121086))  # never disabled
+    assert getva(0x050fee08, 16) == struct.pack('<QQ', 443, SHUTTER_ANGLE_VALUE_LEAF), 'Exposure group slot 3'
+    leaf = SHUTTER_ANGLE_VALUE_LEAF
+    assert getva(leaf, 4) == struct.pack('<I', 0x02008e35), 'Shutter Angle title'
+    assert getva(leaf + 0x52, 2) == b'\x00\x00', 'Shutter Angle already shown'
+    assert getva(leaf + 0x54, 12) == struct.pack('<IQ', SHUTTER_ANGLE_VALUE_ROW_COUNT, SHUTTER_ANGLE_VALUE_ROWS), \
+        'Shutter Angle rows'
+    assert getva(leaf + 0x78, 24) == struct.pack('<QQQ', 0x01c6af84, 0x01cabcd0, 0x01cd4118), 'get / set / commit'
+    assert getva(leaf + 0xa8, 8) == struct.pack('<Q', SHUTTER_ANGLE_VALUE_STOCK_DISABLED), 'disabled callback'
+    putva(leaf + 0x52, b'\x01\x00')
+    for k in range(SHUTTER_ANGLE_VALUE_ROW_COUNT):
+        row = SHUTTER_ANGLE_VALUE_ROWS + k * 0x80
+        assert getva(row, 4) == struct.pack('<I', 1618 + k) and getva(row + 0x34, 4) == struct.pack('<I', k), \
+            f'angle row {k}'
+        assert getva(row + 0x6a, 2) == b'\x00\x00', f'angle row {k} already shown'
+        assert getva(row + 0x74, 4) == struct.pack('<I', 0x001205a2 + k), f'angle row {k} disable rule'
+        if k >= SHUTTER_ANGLE_FIRST_ANGLE_ROW:
+            putva(row + 0x6a, b'\x01\x00')
+            putva(row + 0x74, struct.pack('<I', 0x00121086))  # never disabled
 
 
 def encode_branch(pc: int, target: int, link: bool) -> bytes:

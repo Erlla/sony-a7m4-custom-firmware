@@ -1,4 +1,4 @@
-/* Method 31: Shutter angle on the dial (MENU -> Exposure/Color -> Exposure -> Shutter Mode).
+/* Method 31: Shutter angle on the dial (MENU -> Exposure/Color -> Exposure -> Shutter Mode / Shutter Angle).
  *
  * The A7 IV firmware carries the FX3's shutter-angle code: the Shutter Mode item (MID 441, Speed / Angle), the angle
  * labels, the angle drive and the dial path. Three things keep it off on this body:
@@ -26,11 +26,16 @@
  *   shutter_angle_stock_disabled    Sony's Shutter Mode disabled callback
  *   shutter_angle_stock_value_disabled  Sony's angle-value availability getter (reads property +0x16)
  *   shutter_angle_value_check_cont  0x026e8bd4, after the direct setter's +0x16 read
+ *   shutter_angle_stock_value_menu_disabled  Sony's Shutter Angle disabled callback
  *
  * The angle value itself is gated by the same property's +0x16 flag ("angle value unavailable"), which the A7 IV also
  * keeps set: the availability-getter table entry (0x0510fec8) and the direct setter's read (0x026e8bd0, used by
  * Sony's Shutter Angle value commit) both answer "available" in movie through shutter_angle_value_disabled /
  * shutter_angle_value_check.
+ *
+ * The Shutter Angle item (MID 443) lists the angles; its disabled callback (0x01c6a8f4) returns the angle-value
+ * property's "unavailable" flag, so shutter_angle_value_menu_disabled replaces it and enables the item in movie with
+ * the mode on Angle.
  */
     .section .text.shutter_angle_gate, "ax", %progbits
     .balign 4
@@ -71,6 +76,24 @@ shutter_angle_menu_disabled:
 1:  mov     w0, #0
     ret
     .size shutter_angle_menu_disabled, . - shutter_angle_menu_disabled
+
+/* int shutter_angle_value_menu_disabled(void): the Shutter Angle item's disabled callback (leaf +0xa8). Enabled in
+ * movie with the shutter mode on Angle; Sony's answer (the angle-value property's +0x14 flag) elsewhere. */
+    .section .text.shutter_angle_value_menu_disabled, "ax", %progbits
+    .balign 4
+    .global shutter_angle_value_menu_disabled
+    .type shutter_angle_value_menu_disabled, %function
+shutter_angle_value_menu_disabled:
+    adrp    x0, shutter_angle_mode_word
+    ldr     w0, [x0, :lo12:shutter_angle_mode_word]
+    cmp     w0, #1                                      /* Angle */
+    adrp    x0, shutter_angle_system_mode_word
+    ldr     w0, [x0, :lo12:shutter_angle_system_mode_word]
+    ccmp    w0, #3, #0, eq                              /* movie; Z clear when not Angle */
+    b.ne    shutter_angle_stock_value_menu_disabled
+    mov     w0, #0
+    ret
+    .size shutter_angle_value_menu_disabled, . - shutter_angle_value_menu_disabled
 
 /* int shutter_angle_value_disabled(void): angle-value availability getter (table entry 0x0510fec8). */
     .section .text.shutter_angle_value_disabled, "ax", %progbits
