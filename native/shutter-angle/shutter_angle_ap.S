@@ -1,0 +1,47 @@
+/* Method 31: Shutter angle on the dial (MENU -> Exposure/Color -> Exposure -> Shutter Mode).
+ *
+ * The A7 IV firmware carries the FX3's shutter-angle code: the Shutter Mode item (MID 441, Speed / Angle), the angle
+ * labels, the angle drive and the dial path. Two things keep it off on this body:
+ *   - the item and its two rows have the A7 IV's per-product flag cleared (the builder sets it,
+ *     patch_shutter_angle_menu);
+ *   - every reader of the angle-availability byte (HAITA entry 0x281, read through the getter 0x0293d634, 14 callers
+ *     including the dial dispatcher 0x01baf3e4 and the angle drive 0x026e8b08 itself) sees it set, so the dial answers
+ *     "unavailable" (0x026e898c) instead of stepping the angle.
+ *
+ * shutter_angle_gate replaces that getter (raw B at its first instruction). With the shutter mode on Angle and the
+ * camera in movie (Normal Movie and S&Q share system mode 3), it returns a byte that reads 0 (available), so the dial
+ * reaches Sony's angle drive; anywhere else it returns the real byte, exactly as the getter did. Nothing is written to
+ * the table.
+ *
+ * The getter is a leaf that only writes x0, and appFw.so is built by GCC 6.4, whose -fipa-ra lets a caller keep values
+ * in scratch registers across a call to a leaf it knows: this entry writes nothing but x0 and keeps NZCV.
+ *
+ * Bindings (build_usb_ssd_ap_uxc.py SHUTTER_ANGLE_BINDINGS):
+ *   shutter_angle_mode_word         u32 read by the shutter-mode getter 0x028f6e38 (0 = Speed, 1 = Angle)
+ *   shutter_angle_system_mode_word  u32 read by the system-mode getter 0x028ecdf8 (3 = movie)
+ *   shutter_angle_inhibit_byte      HAITA entry 0x281, the byte the replaced getter returns
+ */
+    .section .text.shutter_angle_gate, "ax", %progbits
+    .balign 4
+    .global shutter_angle_gate
+    .type shutter_angle_gate, %function
+shutter_angle_gate:
+    stp     x1, x2, [sp, #-16]!
+    mrs     x2, nzcv
+    adrp    x0, shutter_angle_mode_word
+    ldr     w1, [x0, :lo12:shutter_angle_mode_word]
+    cmp     w1, #1                                      /* Angle */
+    adrp    x0, shutter_angle_system_mode_word
+    ldr     w1, [x0, :lo12:shutter_angle_system_mode_word]
+    ccmp    w1, #3, #0, eq                              /* movie; Z clear when not Angle */
+    adrp    x0, shutter_angle_inhibit_byte
+    add     x0, x0, :lo12:shutter_angle_inhibit_byte
+    adr     x1, shutter_angle_available
+    csel    x0, x1, x0, eq
+    msr     nzcv, x2
+    ldp     x1, x2, [sp], #16
+    ret
+shutter_angle_available:
+    .byte   0                                           /* 0 = available */
+    .balign 4
+    .size shutter_angle_gate, . - shutter_angle_gate

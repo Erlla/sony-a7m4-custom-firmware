@@ -12,6 +12,7 @@ and extends all 34 shared string_*.uxc banks with localized strings for:
   - Method 27: Third-Party Lens WB Calibration / LENSWB (0x0204E911..0x0204E917)
   - Method 28: Mechanical/EFCS Bulb Timer 2-900s (stock MenuDB strings + shared 0x0204E910 caution)
   - Method 30: 3.5mm Mic-In LTC Timecode Jam-Sync & S&Q Free-Run TC Catch-Up (0x0204E918..0x0204E923)
+  - Method 31: Shutter angle on the dial (Sony's own Shutter Mode item and strings, no new UXC strings)
 
 All baseline firmware inputs (appFw.so, ap_build.json, module.elf, string_*.uxc)
 are supplied via CLI; no Sony firmware binaries are bundled in this repository.
@@ -41,6 +42,7 @@ DBL_EXP_DIR = NATIVE_ROOT / 'double-exposure'
 LENSWB_DIR = NATIVE_ROOT / 'third-party-lens-wb'
 BLBT_DIR = NATIVE_ROOT / 'bulb-timer'
 LTC_DIR = NATIVE_ROOT / 'ltc-timecode-jam-sync'
+SHUTTER_ANGLE_DIR = NATIVE_ROOT / 'shutter-angle'
 OG_AP_DIR = NATIVE_ROOT / 'open-gate' / 'src' / 'ap'
 FF_AP_DIR = NATIVE_ROOT / 'uncropped-4k60-ff' / 'src' / 'ap'
 
@@ -1407,6 +1409,43 @@ def load_main_ap_chain(input_ap: Path, main_symbols_path: Path, main_module_elf_
     }
 
 
+# Method 31: Shutter angle on the dial (native/shutter-angle/shutter_angle_ap.S).
+# Sony's FX3 Shutter Mode item (MID 441: Exposure group 0x10 slot 0, leaf 0x0590ab98) and its rows 1543 Speed (raw 0)
+# and 1544 Angle (raw 1) at 0x03fdd7f0 carry the A7 IV per-product flag (leaf +0x52, row +0x6a) cleared; Sony's own
+# get / set / commit (0x01c6c0cc / 0x01cabae8 / 0x01cd40d8) switch the mode live and save it. The angle-availability
+# getter 0x0293d634 (HAITA entry 0x281) is replaced by shutter_angle_gate, which lets the dial reach the angle drive in
+# Angle mode on movie.
+SHUTTER_ANGLE_LEAF = 0x0590ab98
+SHUTTER_ANGLE_ROWS = 0x03fdd7f0
+SHUTTER_ANGLE_GETTER = 0x0293d634
+SHUTTER_ANGLE_GETTER_BODY = '80b402900080349100d4539100040a91c0035fd6'  # adrp/add/add/add x0 -> 0x084c2fa1; ret
+SHUTTER_ANGLE_GATE_HOOK = (SHUTTER_ANGLE_GETTER, SHUTTER_ANGLE_GETTER_BODY[:8], 'shutter_angle_gate', False)
+SHUTTER_ANGLE_BINDINGS: dict[str, int] = {
+    'shutter_angle_mode_word': 0x07fee1d0,         # read by the shutter-mode getter 0x028f6e38
+    'shutter_angle_system_mode_word': 0x07fdb4b8,  # read by the system-mode getter 0x028ecdf8
+    'shutter_angle_inhibit_byte': 0x084c2fa1,      # HAITA table 0x084c2d20 + 0x281
+}
+SHUTTER_ANGLE_GC_ROOTS = ['shutter_angle_gate']
+
+
+def patch_shutter_angle_menu(getva, putva) -> None:
+    """Show MID 441 Shutter Mode (Speed / Angle) on the A7 IV and pin the getter the gate replaces."""
+    assert getva(SHUTTER_ANGLE_GETTER, 20) == bytes.fromhex(SHUTTER_ANGLE_GETTER_BODY), 'angle-availability getter'
+    assert getva(0x050fedc8, 4) == struct.pack('<I', 0x10), 'Exposure group id'
+    assert getva(0x050fedd8, 16) == struct.pack('<QQ', 441, SHUTTER_ANGLE_LEAF), 'Exposure group slot 0'
+    leaf = SHUTTER_ANGLE_LEAF
+    assert getva(leaf, 4) == struct.pack('<I', 0x02008e2f), 'Shutter Mode title'
+    assert getva(leaf + 0x52, 2) == b'\x00\x00', 'Shutter Mode already shown'
+    assert getva(leaf + 0x54, 12) == struct.pack('<IQ', 2, SHUTTER_ANGLE_ROWS), 'Shutter Mode rows'
+    assert getva(leaf + 0x78, 24) == struct.pack('<QQQ', 0x01c6c0cc, 0x01cabae8, 0x01cd40d8), 'get / set / commit'
+    putva(leaf + 0x52, b'\x01\x00')
+    for k, alias in enumerate((1543, 1544)):
+        row = SHUTTER_ANGLE_ROWS + k * 0x80
+        assert getva(row, 4) == struct.pack('<I', alias) and getva(row + 0x34, 4) == struct.pack('<I', k), f'row {alias}'
+        assert getva(row + 0x6a, 2) == b'\x00\x00', f'row {alias} already shown'
+        putva(row + 0x6a, b'\x01\x00')
+
+
 def encode_branch(pc: int, target: int, link: bool) -> bytes:
     delta = target - pc
     assert (delta & 3) == 0, f'unaligned branch {pc:#x} -> {target:#x}'
@@ -1817,6 +1856,8 @@ def compile_stage1c_module(zig_exe: str, work_dir: Path, chain: dict) -> tuple[b
         'orig_before_cp_format_plus4': t['orig_og_movie_adapter_before_cp_format'] + 4,
         'orig_port_og_mr_cp_pre_plus4': t['orig_port_og_mr_cp_pre'] + 4,
         'orig_og_native_menu_commit_plus4': t['og_native_menu_commit'] + 4,
+        # Method 31: Shutter angle on the dial (shutter_angle_ap.S)
+        **SHUTTER_ANGLE_BINDINGS,
         # Method 30: 3.5mm Mic-In LTC Jam-Sync (ltc_sync_ap.c) bindings
         'ltc_plt_osal_dynamic_id': 0x017164f0,
         # Sony udate RTC + manual TC preset & TC run set vtable targets
@@ -1973,6 +2014,7 @@ def compile_stage1c_module(zig_exe: str, work_dir: Path, chain: dict) -> tuple[b
         (LENSWB_DIR / 'lenswb_ap.c',          'lenswb_ap.c',          COMPILE_FLAGS_NOINL_OUT, LENSWB_DIR),
         (BLBT_DIR / 'blbt_ap.c',              'blbt_ap.c',            COMPILE_FLAGS_OUT,       BLBT_DIR),
         (LTC_DIR / 'ltc_sync_ap.c',           'ltc_sync_ap.c',        COMPILE_FLAGS_NOINL_OUT, LTC_DIR),
+        (SHUTTER_ANGLE_DIR / 'shutter_angle_ap.S', 'shutter_angle_ap.S', COMPILE_FLAGS,         SHUTTER_ANGLE_DIR),
     ]
     forbidden_fp_mnems = (
         'fadd', 'fsub', 'fmul', 'fdiv', 'fmadd', 'fmsub', 'fmov', 'fcmp', 'fcvt',
@@ -2168,6 +2210,8 @@ def compile_stage1c_module(zig_exe: str, work_dir: Path, chain: dict) -> tuple[b
         'sq_adapter_submit_park_commit_hook',
         'sq_diag_get_nm_slot_saves', 'sq_diag_get_nm_slot_writes',
         'sq_diag_get_nm_mr_slot_loaded', 'sq_diag_get_nm_mr_slot_tag',
+        # Method 31: Shutter angle on the dial
+        *SHUTTER_ANGLE_GC_ROOTS,
         # Method 30: 3.5mm Mic-In LTC Jam-Sync (ltc_sync_ap.c) hooks, decoder & diagnostics
         'ltc_menu_get', 'ltc_menu_set', 'ltc_menu_disabled',
         'ltc_menu_value_text', 'ltc_menu_help_sid', 'ltc_menu_caution_hook',
@@ -3019,6 +3063,9 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
         putva(ova + 0x6a, b'\x01\x00')
         putva(ova + 0x74, struct.pack('<I', 0x00121086))
 
+    # 2n. Method 31: Shutter angle on the dial: show Shutter Mode (MID 441) and its Speed / Angle rows
+    patch_shutter_angle_menu(getva, putva)
+
     # 3. Minimal Branch Hooks (shared cdng->usb(+hsb)->main chains + CDNG REC/APS-C + USB + WFM2)
     branch_hooks: list[tuple[int, int, str, bool]] = [
         # Leaf disabled/non-clickable caution & inhibit caution thunk (cdng -> usb -> main)
@@ -3143,6 +3190,7 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
         (t['orig_port_og_mr_cp_pre'], 'ffc302d1', 'sq_mr_cp_pre_entry_hook', False), # port_og_mr_cp_pre entry -> PH[28]
         (t['orig_og_movie_adapter_before_cp_format'], 'ff4302d1', 'sq_before_cp_format_entry_hook', False), # before_cp_format entry -> PH[28]
         (t['og_native_menu_commit'], 'ff4303d1', 'cdng_og_native_menu_commit_entry_hook', False), # og_native_menu_commit entry -> PH[28]
+        SHUTTER_ANGLE_GATE_HOOK,  # angle-availability getter (HAITA 0x281) -> shutter_angle_gate
     ]
     for pc, exp_hex, sym_name, link in raw_branch_hooks:
         actual = getva(pc, 4)
