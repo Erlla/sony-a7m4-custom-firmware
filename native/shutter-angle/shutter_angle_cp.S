@@ -6,7 +6,7 @@
  * a non-zero u16 at 0x0148b9be replaces the result [r4+0x7c] and clears its rounding flags ([r4+0x1d6], [r4+0x1d4]),
  * but nothing writes that word, and the bank (manual) path leaves through 0x002e6752 straight past it.
  *
- * Two changes (build: SHUTTER_ANGLE_CP_PATCHES):
+ * Two changes (native/open-gate/build_og_cp_avcam.py SHUTTER_ANGLE_CP_PATCHES, --no-shutter-angle to omit):
  *   - 0x00305100 `movw ip, #0xe5d0` -> b.w shutter_angle_cp_drive: a set_shut_drive with flag 0xA5 stores the u16 in
  *     msg[10..11] (0 = off) in the override word; any other flag clears the word and runs Sony's handler. The AP sends
  *     only 0xA5 in movie on Angle, and Sony sends its own step on every mode change, so the override never outlives

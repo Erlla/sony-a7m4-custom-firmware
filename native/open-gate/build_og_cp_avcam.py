@@ -94,6 +94,48 @@ def emit_asm_bytes(lines: list[str], sym: str, data: bytes, align: int = 4):
         lines.append("    .byte " + ", ".join(f"0x{b:02x}" for b in chunk))
 
 
+# Method 31 shutter angle, CP side (../shutter-angle/shutter_angle_cp.S): Sony's set_shut_drive handler takes an
+# absolute shutter code (flag 0xA5) into the exposure function's dormant override word, and the bank path's exit runs
+# that override block too. The code goes in a zero gap of the permanent 0xBAxxxx code segment, between a literal pool
+# ending at 0x00ba4980 and the function at 0x00ba4a00.
+SHUTTER_ANGLE_CP_CAVE = (0x00BA4980, 0x00BA4A00)
+SHUTTER_ANGLE_CP_BINDINGS = {"shutter_angle_cp_override": 0x0148B9BE, "shutter_angle_cp_drive_cont": 0x00305104}
+# (site, preimage, branch target: a symbol of the module or an absolute VA); each becomes a Thumb-2 B.W.
+SHUTTER_ANGLE_CP_PATCHES = (
+    (0x00305100, "4ef2d05c", "shutter_angle_cp_drive"),  # set_shut_drive handler entry, `movw ip, #0xe5d0`
+    (0x002E6752, "fff72db9", 0x002E5982),                # bank path exit `b.w 0x2e59b0` -> Sony's override block
+)
+
+
+def build_shutter_angle_cp(cp: bytearray, zig: str) -> dict:
+    """Assemble shutter_angle_cp.S into SHUTTER_ANGLE_CP_CAVE of `cp` and write SHUTTER_ANGLE_CP_PATCHES, each checked
+    against its stock bytes. Touches nothing that a CRC covers."""
+    lo, hi = SHUTTER_ANGLE_CP_CAVE
+    assert not any(cp[lo - CP_BASE:hi - CP_BASE]), f"shutter angle CP cave {lo:#x}..{hi:#x} not zero"
+    src = HERE.parent / "shutter-angle" / "shutter_angle_cp.S"
+    with tempfile.TemporaryDirectory(prefix="shutter_angle_cp_") as tmp:
+        ld, elf_path = Path(tmp) / "shutter_angle_cp.ld", Path(tmp) / "shutter_angle_cp.elf"
+        ld.write_text(
+            "".join(f"{k} = {v:#x};\n" for k, v in SHUTTER_ANGLE_CP_BINDINGS.items())
+            + f"SECTIONS {{\n  .text {lo:#x} : {{ *(.text*) }}\n"
+            + f'  ASSERT(. <= {hi:#x}, "shutter angle CP cave overflow")\n'
+            + "  /DISCARD/ : { *(.ARM.exidx*) *(.ARM.attributes) *(.note*) *(.comment*) }\n}\n",
+            encoding="ascii",
+        )
+        run_cmd([zig, "cc", "-target", "thumb-freestanding-eabi", "-mcpu=cortex_a9-neon-vfp3", "-nostdlib",
+                 "-Wl,--build-id=none", "-Wl,-e,shutter_angle_cp_drive", "-Wl,-T," + str(ld), str(src),
+                 "-o", str(elf_path)])
+        elf = ELFFile(io.BytesIO(elf_path.read_bytes()))
+        syms = {s.name: int(s["st_value"]) for s in elf.get_section_by_name(".symtab").iter_symbols() if s.name}
+        code = elf.get_section_by_name(".text").data()
+    assert syms["shutter_angle_cp_drive"] & ~1 == lo and lo + len(code) <= hi
+    cp[lo - CP_BASE:lo - CP_BASE + len(code)] = code
+    for va, expect_hex, target in SHUTTER_ANGLE_CP_PATCHES:
+        assert cp[va - CP_BASE:va - CP_BASE + 4] == bytes.fromhex(expect_hex), f"shutter angle CP site {va:#x}"
+        cp[va - CP_BASE:va - CP_BASE + 4] = thumb_branch(va, syms[target] if isinstance(target, str) else target)
+    return {"code_bytes": len(code), "sites": [hex(va) for va, _, _ in SHUTTER_ANGLE_CP_PATCHES]}
+
+
 def build_dmmcfg(input_dmm: Path, output_dmm: Path) -> dict:
     """Apply dmmwb4688_v1 (if stock) + HSB Fix A Pool 0x0b/0x0c expansion + dedicated Pool 0xaa (8 x 28.875 MB on parent 0x712) for 5.7K OG 0x43f."""
     raw = input_dmm.read_bytes()
@@ -703,6 +745,7 @@ def build_cp(
     include_wfm2: bool = True,
     include_hsb: bool = True,
     include_cdng: bool = True,
+    include_shutter_angle: bool = True,
 ) -> dict:
     raw = input_cp.read_bytes()
     assert not any(raw[CP_RX_LO - CP_BASE:CP_RX_HI - CP_BASE]), "CP RX cave 0x10a000..0x10d000 not zero"
@@ -1801,6 +1844,8 @@ def build_cp(
         struct.pack_into("<I", cp_out, 0x00BA51EC - CP_BASE, sound_crc_val)
         shutter_sound_crc = hex(sound_crc_val)
 
+    shutter_angle = build_shutter_angle_cp(cp_out, zig) if include_shutter_angle else None
+
     # Recompute 3 CP CRCs + R356 HEAD payload/header CRCs @ 0x110018
     for crc_va, lo, hi in ((0xBA5A14, 0x120000, 0x128000), (0x11AFDC, 0x110020, 0x111000), (0xBA5A10, 0x118000, 0x11E000)):
         struct.pack_into("<I", cp_out, crc_va - CP_BASE, zlib.crc32(cp_out[lo - CP_BASE:hi - CP_BASE]))
@@ -1832,6 +1877,7 @@ def build_cp(
         "r324_slowshutter_guard_bytes": len(guard_code),
         "cp_ext_stream_bytes": len(ext_bundle["er_stream"]) if ext_bundle is not None else 0,
         "shutter_burst_async_sound_crc": shutter_sound_crc,
+        "shutter_angle": shutter_angle,
         "gamma_endpoint_slots": [meta for _, _, _, meta in gamma_slot_writes],
     }
 
@@ -1851,6 +1897,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-wfm2", action="store_true", help="Omit Real-Time Exposure Waveform V2 CP collector hooks on cpapp-b.bin")
     parser.add_argument("--no-hsb", action="store_true", help="Omit High-Speed Continuous Burst (20/30fps) CP hooks on cpapp-b.bin")
     parser.add_argument("--no-cdng", action="store_true", help="Omit Internal CinemaDNG RAW Video CP hooks on cpapp-b.bin")
+    parser.add_argument("--no-shutter-angle", action="store_true", help="Omit Shutter Angle exact shutter-code CP hooks on cpapp-b.bin")
     args = parser.parse_args(argv)
 
     summary = {}
@@ -1870,6 +1917,7 @@ def main(argv: list[str] | None = None) -> int:
             include_wfm2=not args.no_wfm2,
             include_hsb=not args.no_hsb,
             include_cdng=not args.no_cdng,
+            include_shutter_angle=not args.no_shutter_angle,
         )
     if not summary:
         parser.error("Provide at least one of --input-dmm, --input-av, or --input-cp")
