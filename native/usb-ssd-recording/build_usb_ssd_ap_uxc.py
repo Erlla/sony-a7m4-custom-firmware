@@ -1477,6 +1477,18 @@ SHUTTER_ANGLE_BINDINGS: dict[str, int] = {
 SHUTTER_ANGLE_GC_ROOTS = ['shutter_angle_gate', 'shutter_angle_menu_disabled', 'shutter_angle_value_menu_disabled',
                           'shutter_angle_value_disabled', 'shutter_angle_value_check', 'shutter_angle_step',
                           'shutter_angle_shut_drive', 'shutter_angle_mode_commit']
+# CP side (native/shutter-angle/shutter_angle_cp.S) for the CPAPP-B.BIN of Erlla's v0.1.7-alpha2 package, VA = file
+# offset + 0x108000. The code goes in a zero gap of the executable 0xBAxxxxx segment, between a literal pool ending at
+# 0x00ba4980 and the function at 0x00ba4a00, clear of the lens-AF helper (0x00ba4e00 / 0x00ba5718).
+SHUTTER_ANGLE_CP_SHA256 = 'cbb0fac6eb14700bf8428739130b0b28368008a28be34ebd229138bcca7b280a'
+SHUTTER_ANGLE_CP_BASE = 0x00108000
+SHUTTER_ANGLE_CP_CAVE = (0x00ba4980, 0x00ba4a00)
+SHUTTER_ANGLE_CP_BINDINGS = {'shutter_angle_cp_override': 0x0148b9be, 'shutter_angle_cp_drive_cont': 0x00305104}
+# (site, preimage, branch target: a symbol of the CP code or an absolute VA); each becomes a Thumb-2 b.w.
+SHUTTER_ANGLE_CP_PATCHES = (
+    (0x00305100, '4ef2d05c', 'shutter_angle_cp_drive'),  # set_shut_drive handler entry, `movw ip, #0xe5d0`
+    (0x002e6752, 'fff72db9', 0x002e5982),                # bank path exit `b.w 0x2e59b0` -> Sony's override block
+)
 
 
 def patch_shutter_angle_menu(getva, putva) -> None:
