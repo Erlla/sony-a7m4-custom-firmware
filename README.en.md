@@ -13,6 +13,8 @@
 >
 > **This firmware was developed using a mainland-China-market A7M4 camera and an original Sony FE 50mm F1.4 GM lens. Third-party lenses may encounter unknown compatibility issues.**
 >
+> **Due to different production batches and hardware variations across A7M4 bodies, while most cameras run normally after flashing, a small number of units may still experience unexpected issues or bugs—including but not limited to menu flickering, viewfinder (EVF) flickering, and unit-specific anomalies not observed by other users.**
+>
 > Writing or modifying firmware can permanently brick the camera, prevent booting, cause boot loops or malfunctions, and destroy photographs, calibration or settings. Official updates, warranty coverage and repairs may also be affected. Incorrect wiring can damage the camera and computer. Successful writes and matching readbacks still require actual boot and functional validation. Recovery functions can also fail to restore the camera.
 >
 > **Back up your own camera and important data before any write. Use an original Sony battery for firmware updates.** Maintain stable power and connections throughout writes, and avoid unplugging, powering off or removing the card. Follow explicit tool prompts for USB reconnection. Restore your camera using its own backup.
