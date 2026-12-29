@@ -115,7 +115,7 @@ Download firmware packages (`BODYDATA.DAT`) and the Windows M4 Camera Tool from 
 ## 2. New features
 
 > [!NOTE]
-> All **31 custom firmware features and system extensions** for Sony ILCE-7M4 (A7 IV), grouped by workflow. Source code and installation paths are documented per feature; see individual integration notes when combining them.
+> All **32 custom firmware features and system extensions** for Sony ILCE-7M4 (A7 IV), grouped by workflow. Source code and installation paths are documented per feature; see individual integration notes when combining them.
 > The Fastboot maintenance/recovery route requires a **Multi-port flashing cable and an RP2040-Zero boot bridge** (a regular USB cable cannot substitute). Complete [wiring](docs/wiring.en.md), [setup](docs/setup.en.md), and a full backup first.
 
 ### 🎬 Video & Recording
@@ -130,6 +130,7 @@ Download firmware packages (`BODYDATA.DAT`) and the Windows M4 Camera Tool from 
 | **3.5mm Mic-In LTC Timecode Jam-Sync** | Adds native `Shooting → TC/UB → 3.5mm LTC Sync` one-shot SMPTE 12M jam-sync (23.976–30 fps NDF/DF + 50p/60p, dual-channel decoder, automatic audio front-end assist & restore, 0% idle CPU), **automatic S&Q-exit Free-Run TC catch-up** (read-only CP `0xE9 LTCT`), and zero-dependency Windows PC sound-card LTC generator `pc_ltc_generator.py`. | [Guide](methods/30-ltc-timecode-jam-sync/README.en.md) |
 | **External USB-C SSD Recording** | Enables **10 Gbps USB-C Host mode** with **UASP 32-stream `uas.ko`**, `noop` queue tuning, 1 MiB zero-copy Linux AIO, and `UPIN 0x80200` cross-file async DNG (`4 KiB` sub-2MiB RU-split pass-through & `0x0239c0` VPG `pgMode` preservation) emulating Slot 1 or Slot 2 for photos, MP4, and RAW video; features 3-layer hot-unplug hardening, shared `FUTEX` idle daemon, single-port PC MSC fix, live inline model/speed rows, and Warm Suspend/Resume hooks. | [Guide](methods/19-usb-ssd-recording/README.en.md) |
 | **Bypass Movie Card Speed Checks** | Single 4-byte patch lifting SD/CFexpress speed-class blocks across all stock, custom, and S&Q formats while retaining empty-slot, write-protect, full, and unformatted safety checks. | [Guide](methods/14-bypass-media-speed-check/README.en.md) |
+| **Shutter Angle (Exact Exposure)** | Enables the FX3's hidden `Shutter Mode` (`Speed` / `Angle`) and `Shutter Angle` (`360°`–`5.6°`, 19 steps) in movie with full dial control, and applies the **exact exposure time `angle / (360 × fps)`** on the CP (e.g. 180° = `1/48 s` at 24p, `1/120 s` at 60p), recomputed on every angle, mode and frame-rate change; stills and `P` / `A` keep Sony's shutter. Inspired by `Himpq/Pilot`. | [Guide](methods/31-shutter-angle/README.en.md) |
 
 ### 🎨 Color, LUTs & Display
 
