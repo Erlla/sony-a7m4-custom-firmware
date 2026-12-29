@@ -959,11 +959,11 @@ def patch_wfm2_layout_menu(getva, putva) -> dict[int, tuple[int, int, bool]]:
     def u32(v: int) -> bytes:
         return struct.pack('<I', v)
 
-    for leaf, exp_t, exp_h, new_t, new_h, exp_cnt, opts, opt_va0, alias0, opt_t0, opt_h in (
+    for leaf, exp_t, exp_h, new_t, new_h, exp_cnt, opts, opt_va0, alias0, dis0, opt_t0, opt_h in (
         (WFM2_MENU_POS_LEAF, 0x021c63db, 0x021c63cc, 0x0204e924, 0x0204e925, 7, 4,
-         0x04017f70, 0x0cce, 0x0204e926, 0x0204e92a),
+         0x04017f70, 0x0cce, 0x00120ac4, 0x0204e926, 0x0204e92a),
         (WFM2_MENU_SIZE_LEAF, 0x021c6e17, 0x021c6e16, 0x0204e92b, 0x0204e92c, 3, 3,
-         0x03fea070, 0x0cc9, 0x0204e92d, 0x0204e930),
+         0x03fea070, 0x0cc9, 0x00120abf, 0x0204e92d, 0x0204e930),
     ):
         assert getva(leaf, 4) == u32(exp_t), f'leaf {leaf:#x} title'
         assert getva(leaf + 0x0c, 4) == u32(exp_h), f'leaf {leaf:#x} help'
@@ -977,9 +977,12 @@ def patch_wfm2_layout_menu(getva, putva) -> dict[int, tuple[int, int, bool]]:
             opt_va = opt_va0 + k * 0x80
             assert getva(opt_va, 4) == u32(alias0 + k), f'option {opt_va:#x} alias'
             assert getva(opt_va + 0x34, 4) == u32(k), f'option {opt_va:#x} raw'
+            assert getva(opt_va + 0x74, 4) == u32(dis0 + k), f'option {opt_va:#x} disable rule'
             putva(opt_va + 0x08, u32(opt_t0 + k))
             putva(opt_va + 0x10, u32(opt_h))
             putva(opt_va + 0x6a, b'\x01\x00')
+            # The stock De-Squeeze / Shoot. Timing rules grey these options out; never disable them.
+            putva(opt_va + 0x74, u32(0x00121086))
 
     # MID -> page table (field at 0x03eb07a4 + MID * 8): both rows join Waveform Display's page 0x13f.
     for mid, exp_page in ((0x043f, 0x13e), (0x043d, 0x13b)):
