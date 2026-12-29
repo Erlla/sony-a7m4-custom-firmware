@@ -17,7 +17,8 @@ See:
 - `wfm2_ap.c` & `wfm2_ap_hooks.S`: AP AArch64 V2 renderer, hot-toggle controller, and EVF/LCD DISP Histogram electronic level overlay hooks, compiled by [`native/usb-ssd-recording/build_usb_ssd_ap_uxc.py`](../usb-ssd-recording/build_usb_ssd_ap_uxc.py) into `appFw.so` `PH[28..29]`:
   - Hooks `view_histogram_data::setup` (`0x018856fc`) & `update` (`0x018857d4`) and LiveView histogram notify (`0x035c1490`), preserving Playback Y/R/G/B histogram (`geom_idx 5..8`) 100% stock;
   - Adds native `Setup → Display Option` toggles `Waveform Display` (`MID 0x0443` / `apid 0x081b`) and `Level on Histogram` (`MID 0x0446` / `apid 0x081d`, reading `.set` at `0x07ff1a40` so Movie REC HAITA overrides of `.act` at `0x07ff1a38` never clear the level overlay; swapped into `Group 0x3a[12]` right below `Waveform Display` with matching TableA entry swap), localized across all 34 shared `string_*.uxc` banks (`0x0204e8c0..0x0204e8c7`, zero `TextSprite::setString` hook needed);
-  - Hooks A7M4's EVF (`0x0218538c`, 5-column table `x1 == 30`) and LCD (`0x02195fe4`, 8-column table `w1 == 5`) DISP Histogram level visibility checks.
+  - Hooks A7M4's EVF (`0x0218538c`, 5-column table `x1 == 30`) and LCD (`0x02195fe4`, 8-column table `w1 == 5`) DISP Histogram level visibility checks;
+  - Adds `Waveform Position` (4 corners), `Waveform Size` (1× / 1.5× / 2×, drawn at display resolution) and `Waveform Smoothing` (blended sub-columns) on dormant leaves `MID 0x043f` / `0x043d` / `0x0442` moved to `Group 0x3a[9..11]`. `wfm2_menu_*` callbacks persist them in `/setting/wfm2_layout.dat`, and `wfm2_menu_commit_bypass` (chained ahead of the `0x050bbec4` commit-bypass head) skips Sony's PRM commit for those leaves; strings `0x0204e924..0x0204e933`.
 
 ## Build Integration
 

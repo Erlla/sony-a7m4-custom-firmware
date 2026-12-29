@@ -89,6 +89,15 @@
         "swapped_with_dormant_mid": "0x0444 (Group 0x3a[12] <-> Group 0x3b[1] + TableA entry swap)",
         "swap_rela_vas": ["0x0510be40", "0x0510c018"],
         "options_va": ["0x04037770 (On=1)", "0x040377f0 (Off=0, NVRAM default)"]
+      },
+      "layout_rows": {
+        "group_slots": "Group 0x3a[5..11] reordered to 0x043e, 0x0440, 0x0441, 0x0443, 0x043f, 0x043d, 0x0442",
+        "owner_map_page_moves": {"0x043f": "0x13e -> 0x13f", "0x043d": "0x13b -> 0x13f"},
+        "commit_bypass": "wfm2_menu_commit_bypass @ 0x050bbec4 (skips PRM commit, chains to cdng_menu_commit_bypass)",
+        "settings_file": "/setting/wfm2_layout.dat (magic, pos, size, check = pos ^ size ^ smooth ^ 0xa5, smooth)",
+        "position": {"mid": "0x043f", "desc_va": "0x05928450", "dormant_apid": "0x0817", "options_va": "0x04017f70 (4: Bottom Right, Bottom Left, Top Right, Top Left)"},
+        "size": {"mid": "0x043d", "desc_va": "0x05913fb8", "dormant_apid": "0x0815", "options_va": "0x03fea070 (3: Small 1x, Medium 1.5x, Large 2x)"},
+        "smoothing": {"mid": "0x0442", "desc_va": "0x05932710", "dormant_apid": "0x081a", "options_va": "0x04025170 (2: stock On=0, Off=1)"}
       }
     },
     "branch_hooks": {
@@ -101,6 +110,8 @@
     "uxc_strings": {
       "range": "0x0204e8c0..0x0204e8c7",
       "count": 8,
+      "layout_range": "0x0204e924..0x0204e933",
+      "layout_count": 16,
       "banks": 34,
       "locales": ["sc", "tc", "ja", "en (fallback for remaining 30 banks)"],
       "text_sprite_hook_needed": false
