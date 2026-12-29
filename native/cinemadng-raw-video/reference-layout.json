@@ -109,13 +109,13 @@
       "mid34_ui_lock_while_raw_on": "Locks greyed-out MID 34 File Format display text to pre-RAW title SID via cdng_get_menu_value_text_hook and tracks user-initiated commits via cdng_og_native_menu_commit_entry_hook"
     },
     "storage_pipelines": {
-      "route_b_exfat_aio": "Zero-copy direct /dev/sda O_DIRECT Linux AIO (QD=28, 4-chunk FIFO sub-waves, 44 MiB O_DIRECT RAM reserve -> 3-slot 7K OG / 5-slot 5.8K 50p) for exFAT .SRAW v3 (auto-fallback to PrFILE2 on FAT32/non-standard geometry)",
+      "route_b_exfat_aio": "Zero-copy direct /dev/sda O_DIRECT Linux AIO (QD=28, 4-chunk FIFO sub-waves, 44 MiB O_DIRECT RAM reserve -> 3-slot 7K OG / 5-slot 5.8K 50p, clean ENOSPC cdng_wring_eos drain) for exFAT .SRAW v3 (auto-fallback to PrFILE2 on FAT32/non-standard geometry)",
       "upin_pinned_wring_dng": "libInfraMediaCommon.so .text.upin_abi @ 0x00080200 (UPIN) zero-copy cross-file async DNG (QD=24..28 sliding-window, 4 KiB USB_PIN_AIO_MIN_BYTES sub-2MiB RU-split pass-through, 0x0239c0 VPG pgMode preservation, 48 MiB O_DIRECT RAM reserve -> 7-8 slots, O(1) Fsys_Open 0x206 fast-create in fresh clip dirs)",
-      "prfile2_internal": "Sony libInfraFsys.so single-writer backend for Slot 1 CFexpress Type A / Slot 2 SD / FAT32 USB SSD (64 MiB reserve)"
+      "prfile2_internal": "Sony libInfraFsys.so single-writer backend honoring Rec. Media Settings (native_movie_rec_media_get @ 0x28f54c0) across Slot 1 CFexpress Type A / Slot 2 SD / USB SSD (64 MiB reserve)"
     },
     "power_and_lifecycle": {
       "apo_inhibit": "Inhibits UPM_TSK_MSS (0x80920865 / MSS_CMD_STOP 0x00920203) & k_psave_api (0x80920572 / 0x00920114 psave_id={0,1,3,4}) before CP arm and symmetrically releases after stop/teardown",
-      "power_off_quiesce": "1200 ms clean-stop wait in ap_cdng_on_power_on(); Stage 1C invokes main_cp_power_suspend strictly before USB_SSD_CMD_SUSPEND"
+      "power_off_quiesce": "4500 ms bounded clean-stop wait in ap_cdng_on_power_on() (with deferred cdng_cp_ready completion on Power-Off-Cancel until worker exit/reap); Stage 1C invokes main_cp_power_suspend strictly before USB_SSD_CMD_SUSPEND"
     },
     "performance_pipeline": [
       "Non-temporal stnp q,q 12-bit NEON packer (0 strh scalarization, 0 LSE, 65,536-value bit-exact)",

@@ -252,7 +252,9 @@ extern uint32_t og_movie_adapter_active_mode(void);   /* 0..8 */
 extern int      og_movie_adapter_busy(void);          /* 0 = AD_IDLE */
 extern int      og_r358_ff_active(void);              /* 1 = live 164B-FF active */
 extern uint32_t og_deferred_custom_raw(void);         /* 0x80000001..0x80000008, 4KFF raw, or 0 */
-extern sq_native_predicate main_native_option_predicate(uint32_t idx); /* PH[26] og_native_option_predicate */
+extern sq_native_predicate main_native_option_predicate(uint32_t idx);     /* PH[26] og_native_option_predicate */
+extern sq_native_predicate main_native_option_vis_predicate(uint32_t idx); /* PH[26] og_native_option_vis_predicate */
+extern uint32_t            stock_cached_option_visible(void *self, uint32_t alias); /* 0x01c1fa78 (vt2+0xb00) */
 
 extern const volatile uint32_t ad_phase;                     /* PH[27] 0 = AD_IDLE */
 extern const volatile uint32_t ad_applied_mode;              /* PH[27] live applied mode (0..8) */
@@ -1362,12 +1364,15 @@ static int sq_slots_write_file(const sq_slots_file_t *f) {
     return 1;
 }
 
-/* Single-writer serialized Flash persistence on /setting/og_sq_slots.tmp (never holds lock across syscalls). */
+/* Single-writer serialized Flash persistence on /setting/og_sq_slots.tmp (never holds lock across syscalls).
+ * Only advance g_sq_slots_flushed_gen when sq_slots_write_file() succeeds; on failure break cleanly
+ * out of both loops (no tight retry storm) so a later format switch can retry persisting RAM state. */
 static void sq_slots_flush_serialized(void) {
     for (uint32_t pass = 0u; pass < 2u; ++pass) {
         if (__atomic_exchange_n(&g_sq_slots_write_busy, 1u, __ATOMIC_ACQ_REL) != 0u) {
             return;
         }
+        int write_failed = 0;
         for (uint32_t iter = 0u; iter < 8u; ++iter) {
             sq_slots_file_t snap;
             uint32_t target_gen = 0u;
@@ -1382,9 +1387,11 @@ static void sq_slots_flush_serialized(void) {
             sq_bcopy(&snap, &g_sq_slots, sizeof(snap));
             __atomic_store_n(&g_sq_slots_lock, 0u, __ATOMIC_RELEASE);
 
-            if (sq_slots_write_file(&snap)) {
-                __atomic_add_fetch(&g_sq_diag_slot_writes, 1u, __ATOMIC_RELAXED);
+            if (!sq_slots_write_file(&snap)) {
+                write_failed = 1;
+                break;
             }
+            __atomic_add_fetch(&g_sq_diag_slot_writes, 1u, __ATOMIC_RELAXED);
             while (__atomic_exchange_n(&g_sq_slots_lock, 1u, __ATOMIC_ACQUIRE) != 0u) {}
             __atomic_store_n(&g_sq_slots_flushed_gen, target_gen, __ATOMIC_RELEASE);
             uint32_t latest_gen = __atomic_load_n(&g_sq_slots_dirty_gen, __ATOMIC_RELAXED);
@@ -1395,7 +1402,8 @@ static void sq_slots_flush_serialized(void) {
         }
         __atomic_store_n(&g_sq_slots_write_busy, 0u, __ATOMIC_RELEASE);
         __atomic_thread_fence(__ATOMIC_SEQ_CST);
-        if (__atomic_load_n(&g_sq_slots_dirty_gen, __ATOMIC_ACQUIRE) ==
+        if (write_failed ||
+            __atomic_load_n(&g_sq_slots_dirty_gen, __ATOMIC_ACQUIRE) ==
             __atomic_load_n(&g_sq_slots_flushed_gen, __ATOMIC_ACQUIRE)) {
             break;
         }
@@ -2260,14 +2268,13 @@ static int sq_nm_slots_write_file(const sq_og_carrier_slots_t *s) {
 }
 
 /* Single-writer, single-pass atomic Flash persistence for MR0 /setting/og_carrier_slots.dat.
- * NEVER holds ad_carrier_slots_lock across og_carrier_io_lock or Flash I/O! Writes the full unsanitized
- * 84-byte OCS1 record in ONE atomic .tmp -> fsync -> renameat -> dir fsync pass (2x fsync total,
- * ZERO double write, ZERO transient wiped-shd[0] window) under PH[27] og_carrier_io_lock! */
+ * NEVER holds ad_carrier_slots_lock across og_carrier_io_lock or Flash I/O! Only advances flushed_gen on ok != 0. */
 static void sq_nm_slots_flush_serialized(void) {
     for (uint32_t pass = 0u; pass < 2u; ++pass) {
         if (__atomic_exchange_n(&g_sq_nm_slots_write_busy, 1u, __ATOMIC_ACQ_REL) != 0u) {
             return;
         }
+        int write_failed = 0;
         for (uint32_t iter = 0u; iter < 8u; ++iter) {
             sq_og_carrier_slots_t snap;
             uint32_t target_gen = 0u;
@@ -2285,9 +2292,11 @@ static void sq_nm_slots_flush_serialized(void) {
             while (__atomic_exchange_n(&og_carrier_io_lock, 1u, __ATOMIC_ACQUIRE) != 0u) {}
             int ok = sq_nm_slots_write_file(&snap);
             __atomic_store_n(&og_carrier_io_lock, 0u, __ATOMIC_RELEASE);
-            if (ok) {
-                __atomic_add_fetch(&g_sq_diag_nm_slot_writes, 1u, __ATOMIC_RELAXED);
+            if (!ok) {
+                write_failed = 1;
+                break;
             }
+            __atomic_add_fetch(&g_sq_diag_nm_slot_writes, 1u, __ATOMIC_RELAXED);
 
             while (__atomic_exchange_n(&ad_carrier_slots_lock, 1u, __ATOMIC_ACQUIRE) != 0u) {}
             __atomic_store_n(&g_sq_nm_slots_flushed_gen, target_gen, __ATOMIC_RELEASE);
@@ -2299,7 +2308,8 @@ static void sq_nm_slots_flush_serialized(void) {
         }
         __atomic_store_n(&g_sq_nm_slots_write_busy, 0u, __ATOMIC_RELEASE);
         __atomic_thread_fence(__ATOMIC_SEQ_CST);
-        if (__atomic_load_n(&g_sq_nm_slots_dirty_gen, __ATOMIC_ACQUIRE) ==
+        if (write_failed ||
+            __atomic_load_n(&g_sq_nm_slots_dirty_gen, __ATOMIC_ACQUIRE) ==
             __atomic_load_n(&g_sq_nm_slots_flushed_gen, __ATOMIC_ACQUIRE)) {
             break;
         }
@@ -2390,7 +2400,7 @@ static void sq_nm_ensure_mr0_loaded(int from_eager_init, int persist_if_migrated
 
     /* Seed ONCE if PH[26] ensure_carrier_slots_loaded() ran first (g_sq_nm_mr0_seeded == 0) OR when
      * live NTSC<->PAL TV system actually toggled (cur_tv != g_sq_nm_mr0_last_tv) — NEVER re-seeding
-     * lazily from edited live PRMs while already active in the current TV system. */
+     * lazily from edited live PRMs while already active in the current TV system! */
     if (__atomic_load_n(&g_sq_nm_mr0_seeded, __ATOMIC_ACQUIRE) != 0u &&
         __atomic_load_n(&g_sq_nm_mr0_last_tv, __ATOMIC_ACQUIRE) == cur_tv) {
         return;
@@ -2513,7 +2523,7 @@ static void sq_nm_get_active_shd_slot(int slot, sq_og_carrier_slot_t *out_c) {
 
 /* Hooked at the 2 BLs to restore_s4k_fps_for in og_build_ordinary_hint & adapter_resolve
  * AND shared directly by sq_nm_apply_target / sq_nm_restore_stock_alias!
- * NEVER falls back to fallback_fps or live_fps when !c.fps_valid or c.fps_ntsc != is_ntsc. */
+ * NEVER falls back to fallback_fps or live_fps when !c.fps_valid or c.fps_ntsc != is_ntsc! */
 __attribute__((visibility("default")))
 uint32_t sq_nm_restore_s4k_fps_hook(uint32_t mode, uint32_t fmt, uint32_t alias,
                                     int ntsc, uint32_t fallback_fps) {
@@ -2650,7 +2660,7 @@ uint32_t sq_nm_restore_s4k_quality_hook(uint32_t mode, uint32_t fmt, uint32_t al
 
 /* Hooked at the 1 BL to restore_shd_fps_for in og_build_ordinary_hint (3-arg DAE ABI in module.elf:
  * (uint32_t mode, int ntsc, uint32_t fallback_fps) with implicit fmt = SQ_RAW_XAVC_S_HD = 8!).
- * NEVER falls back to fallback_fps or live_fps when !c.fps_valid or c.fps_ntsc != is_ntsc. */
+ * NEVER falls back to fallback_fps or live_fps when !c.fps_valid or c.fps_ntsc != is_ntsc! */
 __attribute__((visibility("default")))
 uint32_t sq_nm_restore_shd_fps_hook(uint32_t mode, int ntsc, uint32_t fallback_fps) {
     int slot = sq_nm_shd_slot_for(mode, SQ_RAW_XAVC_S_HD);
@@ -3041,6 +3051,41 @@ static int sq_clamp_c8_rec_120_100_noflush(int ntsc) {
     return 1;
 }
 
+/* Shared helper computing target clamped PRM 0x055c raw value & MID 86 commit alias for
+ * 3.5K HD (5645/5646: blocks 120/100fps -> 60/50fps) and 3.5K OG (5643/5644: blocks 1..15fps -> 30/25fps
+ * and 120/100fps -> 60/50fps). Returns target_raw (or 0 if current cf is already valid). */
+static uint32_t sq_compute_cap_fps_clamp(uint32_t mode, int ntsc, uint32_t *out_alias) {
+    if (out_alias) {
+        *out_alias = 0u;
+    }
+    const volatile uint32_t *cf_p = sq_native_cap_fps_get();
+    if (!cf_p) {
+        return 0u;
+    }
+    uint32_t cf = *cf_p;
+    int is_ntsc = (ntsc != 0) ? 1 : 0;
+    uint32_t target_raw = 0u;
+    uint32_t target_alias = 0u;
+    if (sq_mode_is_35k_hd(mode)) {
+        if (cf == SQ_CAP_RAW_120FPS || cf == SQ_CAP_RAW_100FPS) {
+            target_raw   = is_ntsc ? SQ_CAP_RAW_60FPS   : SQ_CAP_RAW_50FPS;
+            target_alias = is_ntsc ? SQ_CAP_ALIAS_60FPS : SQ_CAP_ALIAS_50FPS;
+        }
+    } else if (sq_mode_is_35k_og(mode)) {
+        if (cf >= SQ_CAP_RAW_15FPS && cf <= SQ_CAP_RAW_1FPS) {
+            target_raw   = is_ntsc ? SQ_CAP_RAW_30FPS   : SQ_CAP_RAW_25FPS;
+            target_alias = is_ntsc ? SQ_CAP_ALIAS_30FPS : SQ_CAP_ALIAS_25FPS;
+        } else if (cf == SQ_CAP_RAW_120FPS || cf == SQ_CAP_RAW_100FPS) {
+            target_raw   = is_ntsc ? SQ_CAP_RAW_60FPS   : SQ_CAP_RAW_50FPS;
+            target_alias = is_ntsc ? SQ_CAP_ALIAS_60FPS : SQ_CAP_ALIAS_50FPS;
+        }
+    }
+    if (out_alias) {
+        *out_alias = target_alias;
+    }
+    return target_raw;
+}
+
 /* Clamps stale PRM 0x055c (MID 86 S&Q Frame Rate) in AP RAM (.act + .meta + NVRAM + UI)
  * outside live True S&Q (Normal Movie, Still, & Playback) via sq_stock_cap_fps_set + HAITA flush
  * (never dispatching live CP/MPR S&Q commit 0x01cd7290 outside live True S&Q, and strictly suppressed
@@ -3050,29 +3095,37 @@ static int sq_clamp_cap_fps_nonlive_sq_noflush(uint32_t mode, int ntsc) {
         sq_cdng_shadow_or_restore_active() != 0) {
         return 0;
     }
-    const volatile uint32_t *cf_p = sq_native_cap_fps_get();
-    if (!cf_p) {
-        return 0;
-    }
-    uint32_t cf = *cf_p;
-    int is_ntsc = (ntsc != 0) ? 1 : 0;
-    uint32_t target_raw = 0u;
-    if (sq_mode_is_35k_hd(mode)) {
-        if (cf == SQ_CAP_RAW_120FPS || cf == SQ_CAP_RAW_100FPS) {
-            target_raw = is_ntsc ? SQ_CAP_RAW_60FPS : SQ_CAP_RAW_50FPS;
-        }
-    } else if (sq_mode_is_35k_og(mode)) {
-        if (cf >= SQ_CAP_RAW_15FPS && cf <= SQ_CAP_RAW_1FPS) {
-            target_raw = is_ntsc ? SQ_CAP_RAW_30FPS : SQ_CAP_RAW_25FPS;
-        } else if (cf == SQ_CAP_RAW_120FPS || cf == SQ_CAP_RAW_100FPS) {
-            target_raw = is_ntsc ? SQ_CAP_RAW_60FPS : SQ_CAP_RAW_50FPS;
-        }
-    }
+    uint32_t target_raw = sq_compute_cap_fps_clamp(mode, ntsc, (uint32_t *)0);
     if (target_raw == 0u) {
         return 0;
     }
     sq_stock_cap_fps_set(target_raw);
     __atomic_add_fetch(&g_sq_diag_clamps, 1u, __ATOMIC_RELAXED);
+    return 1;
+}
+
+/* Clamps incompatible PRM 0x055c synchronously in LIVE True S&Q BEFORE AD_APPLYING commits
+ * 137/138 (so before_cp_format never sees pre_bad==1 and never reverts CP+MPR to Stock!).
+ * Gated ONLY on !cdng_sq_restore_is_pending() (matching sq_on_enter_policy_hook; NOT blocked
+ * by Normal Movie RAW=ON when True S&Q is independently active!). */
+static int sq_clamp_cap_fps_live_sq_noflush(uint32_t mode, int ntsc, uint32_t *out_alias) {
+    if (out_alias) {
+        *out_alias = 0u;
+    }
+    if (sq_is_true_sq_hook() == 0u || og_live_movie_active() == 0 ||
+        cdng_sq_restore_is_pending() != 0) {
+        return 0;
+    }
+    uint32_t target_alias = 0u;
+    uint32_t target_raw = sq_compute_cap_fps_clamp(mode, ntsc, &target_alias);
+    if (target_raw == 0u || target_alias == 0u) {
+        return 0;
+    }
+    sq_stock_cap_fps_set(target_raw);
+    __atomic_add_fetch(&g_sq_diag_clamps, 1u, __ATOMIC_RELAXED);
+    if (out_alias) {
+        *out_alias = target_alias;
+    }
     return 1;
 }
 
@@ -3180,7 +3233,7 @@ void sq_on_enter_policy_hook(uint32_t site, uint32_t pending_mode) {
         sq_slots_ensure_active_ready(mr_idx, mr_tag, 1);
         sq_nm_slots_ensure_active_ready(mr_idx, mr_tag, 1, 1);
     }
-    /* Periodic S&Q idle tick (site == 2) saves BOTH S&Q 9-slots AND Normal Movie carrier slots. */
+    /* Periodic S&Q idle tick (site == 2) saves BOTH S&Q 9-slots AND Normal Movie carrier slots! */
     if (site == 2u && og_movie_adapter_busy() == 0) {
         sq_nm_slots_save_current();
         sq_slots_save_current();
@@ -3255,6 +3308,21 @@ void sq_slots_save_carrier_hook(void) {
     }
     sq_nm_slots_save_current();
     sq_slots_save_current();
+    /* Retry any pending MR0 Flash write that failed transiently on a prior switch. */
+    int mr_idx = 0;
+    (void)sq_current_mr_tag(&mr_idx);
+    if (mr_idx == 0 &&
+        __atomic_load_n(&ad_mr_loading, __ATOMIC_ACQUIRE) == 0u &&
+        sq_cdng_shadow_or_restore_active() == 0) {
+        if (__atomic_load_n(&g_sq_nm_slots_dirty_gen, __ATOMIC_ACQUIRE) !=
+            __atomic_load_n(&g_sq_nm_slots_flushed_gen, __ATOMIC_ACQUIRE)) {
+            sq_nm_slots_flush_serialized();
+        }
+        if (__atomic_load_n(&g_sq_slots_dirty_gen, __ATOMIC_ACQUIRE) !=
+            __atomic_load_n(&g_sq_slots_flushed_gen, __ATOMIC_ACQUIRE)) {
+            sq_slots_flush_serialized();
+        }
+    }
 }
 
 __attribute__((visibility("default")))
@@ -3276,14 +3344,27 @@ void sq_slots_apply_target_hook(const sq_og_movie_config_t *cfg, int ntsc,
             __atomic_store_n(&g_sq_clamping, 0u, __ATOMIC_RELEASE);
         }
     }
+    uint32_t live_cap_commit_alias = 0u;
     if (sq_mode_is_35k_hd(cfg->mode) || sq_mode_is_35k_og(cfg->mode)) {
         if (__atomic_exchange_n(&g_sq_clamping, 1u, __ATOMIC_ACQ_REL) == 0u) {
-            did_apply |= sq_clamp_cap_fps_nonlive_sq_noflush(cfg->mode, ntsc);
+            if (sq_is_true_sq_hook() != 0u && og_live_movie_active() != 0) {
+                did_apply |= sq_clamp_cap_fps_live_sq_noflush(cfg->mode, ntsc, &live_cap_commit_alias);
+            } else {
+                did_apply |= sq_clamp_cap_fps_nonlive_sq_noflush(cfg->mode, ntsc);
+            }
             __atomic_store_n(&g_sq_clamping, 0u, __ATOMIC_RELEASE);
         }
     }
     if (did_apply) {
         sq_do_haita_flush();
+    }
+    if (live_cap_commit_alias != 0u) {
+        if (__atomic_exchange_n(&g_sq_clamping, 1u, __ATOMIC_ACQ_REL) == 0u) {
+            __atomic_store_n(&g_sq_clamp_cooldown, SQ_CLAMP_COOLDOWN_TICKS, __ATOMIC_RELEASE);
+            sq_stock_cap_fps_commit(live_cap_commit_alias);
+            __atomic_store_n(&g_sq_diag_last_clamp_alias, live_cap_commit_alias, __ATOMIC_RELEASE);
+            __atomic_store_n(&g_sq_clamping, 0u, __ATOMIC_RELEASE);
+        }
     }
 }
 
@@ -3623,6 +3704,28 @@ int sq_custom_option_disabled_hook(uint32_t alias, uint32_t *out) {
         return 1;
     }
     return orig_custom_option_disabled(alias, out);
+}
+
+/* Hooked at RELA 0x058f9118 (vt2+0xb00, replacing 0x01c1fa78):
+ * Mirrors port_cached_option_disabled (RELA 0x058f9130) for MenuDB's vtB byte[2] visibility cache
+ * ([0x5a53150]) on all 7 120p/100p & 120/100fps aliases so same-carrier in-menu switches
+ * (5645/5646 <-> Stock 138) NEVER hide 120p/100p on 138 or leave stale grayed 120p/100p visible on 5645/5646! */
+__attribute__((visibility("default")))
+uint32_t sq_cached_option_visible_hook(void *self, uint32_t alias) {
+    uint32_t vis_idx = 0u;
+    if (alias == 0x00afu)      vis_idx = 0x37u;
+    else if (alias == 0x00b0u) vis_idx = 0x38u;
+    else if (alias == 0x00b4u) vis_idx = 0x3cu;
+    else if (alias == 0x0143u) vis_idx = 0x8au;
+    else if (alias == 0x0144u) vis_idx = 0x8bu;
+    else if (alias == 0x015bu) vis_idx = 0xa1u;
+    else if (alias == 0x015cu) vis_idx = 0xa2u;
+
+    if (vis_idx != 0u) {
+        sq_native_predicate fn = main_native_option_vis_predicate(vis_idx);
+        return (!fn || fn()) ? 1u : 0u;
+    }
+    return stock_cached_option_visible(self, alias);
 }
 
 /* =========================================================================

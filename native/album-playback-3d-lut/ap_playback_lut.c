@@ -1,4 +1,4 @@
-/* Apache-2.0 / GPL-3.0. Main 6.42 Album Movie Playback Real-Time 17^3 3D-LUT Controller.
+/* Apache-2.0 / GPL-3.0. Album Movie Playback Real-Time 17^3 3D-LUT Controller.
  *
  * Bridges A7M4 Album Movie Playback (appFw.so) to Sony's live CP InfraBB -> VEF
  * PathProcessPbResize 3D-LUT pipeline (QID 0x92840747, cmds 0x0166/0x0167/0x0165/0x0162):
@@ -281,7 +281,7 @@ static void commit_pblut_state(u32 on, u32 gamut, u32 user_mode, u32 look_id,
         if (is_user || g_pblut_sent_is_user > 1u)
             ap_lut_send_vef_bypass(vef_bypass);
         (void)bb_send_input_gamut(gamut);
-        if (!g_pblut_base_sent) {
+        if (!g_pblut_base_sent || force_refresh) {
             (void)bb_send_base_setting(0u, 0u);
             g_pblut_base_sent = 1u;
         }
@@ -324,6 +324,12 @@ static u32 load_user_slot_to_pb_dmm(u32 sel_3_to_18, u32 force_reload, u32 *out_
     g_pblut_dmm_slot_key = key;
     *out_handle = h;
     return 1u;
+}
+
+/* Invalidate cached DMM slot key when a registered User LUT slot is deleted/replaced. */
+void ap_pblut_invalidate_dmm_cache(void)
+{
+    g_pblut_dmm_slot_key = 0u;
 }
 
 /* Reset all cached playback LUT state on STR resume / power-on (0 IPCs while CP wakes). */

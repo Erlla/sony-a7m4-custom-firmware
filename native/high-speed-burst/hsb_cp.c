@@ -1,5 +1,5 @@
 /*
- * High-Speed Continuous Burst CP Engine (ARM Thumb-2 freestanding, v6.53 Uncollapsed Lossless Fix + v6.52/v6.51 Fix A/B/C).
+ * High-Speed Continuous Burst CP Engine (ARM Thumb-2 freestanding).
  *
  * Placement on mainline:
  *   - Bridges (32 B): .text.vfx_mlut_bridges inside .cp_ext_text (0x010457A0..0x01045B00)
@@ -8,7 +8,7 @@
  *                     + 4 B Fix-B telemetry @ 0x00117EB8..0x00117EBC (strictly after wfm2_state end 0x00117EB4)
  *   - Zero .data, zero .bss symbols, zero libgcc division, ZERO NV Backup writes!
  *
- * Binary-grounded A7M4 v6.01/6.02 CaptureContext offsets (verified in cpapp-b.bin, live logs & Unicorn):
+ * Binary-grounded A7M4 6.01/6.02 CaptureContext offsets (verified in cpapp-b.bin, live logs & Unicorn):
  *   - +0x0038 (u32): raw_sub_type   (COLLAPSED by Sony 0x0030422A: 2 [Lossless] -> 1! Fallback only when slots unpopulated)
  *   - +0x003c (u8):  stl_file_fmt   (slot1_fmt | slot2_fmt: 1=Pure JPEG, 2=RAW-only, 3=RAW+JPEG, 4=HEIF, 6=RAW+HEIF)
  *   - +0x53e8/+0x53ed (u32/u8): Slot 1 stream fmt (0=none, 1=JPEG, 2=RAW, 4=HEIF) & uncollapsed raw_fmt (0=cRAW, 1=Uncomp, 2=LLC)
@@ -62,6 +62,11 @@ typedef uint8_t  u8;
 #define CP_READY_A_ADDR      0x00117F10u
 #define CP_READY_B_ADDR      0x01565EF0u
 #define CP_12B_CAP_ADDR      0x0143C738u /* 12-bit sensor capability bits (bit0=FF, bit1=APS-C) */
+#define CP_INSYNC_MODE_ADDR  0x011E1340u /* SyncTask#2 inSync ImagerDriveMode (0x00a2a708 / 0x00a2a7ba) */
+#define CP_LIVE_TV_ADDR      0x010FC0E4u /* LiveView base Tv APEX (written @ 0x007b09e8..0x007b0a4a) */
+#define ES_FAST_TV_MIN_12B   0x1DAAu     /* 1/12800 s: > 0x1DAA requires 12-bit (0xA100/0xA130) */
+#define ES_FAST_TV_MAX_12B   0x1EAAu     /* 1/25600 s: upper bound (strictly rejects 0xFFFF sentinel) */
+#define ES_BRK_PROMOTE_LO    0x1AAAu     /* 1/1600 s: 3.0 EV below 1/12800 for AE-bracket pre-promotion */
 #define BK_DOUBLE_ENC_ADDR   0x014F703Fu /* 0x014F6FC1 + 0x7E (Backup 0x000300AF DoubleEncode flag) */
 
 /* Boot-zeroed RW block strictly inside 0x00117EC0..0x00117F00 (64 B, 12 B after wfm2_state end 0x00117EB4).
@@ -74,7 +79,7 @@ typedef uint8_t  u8;
 #define HSB_LSYNC_PULSE80_MISSED (1u << 1) /* 0x003F19F0..F6 0x80 pulse fired while 0x00400000 was held */
 #define HSB_PREALLOC_SLEEP_MS   2u        /* Replaces stock 50 ms retry sleep during active HSB burst */
 
-/* CaptureContext field offsets verified in A7M4 v6.01/6.02 cpapp-b.bin */
+/* CaptureContext field offsets verified in A7M4 6.01/6.02 cpapp-b.bin */
 #define CTX_OFF_RAW_SUB      0x0038u     /* COLLAPSED by Sony 0x0030422A (2->1); fallback ONLY when both slot fmts==0 */
 #define CTX_OFF_FILE_FMT     0x003Cu
 #define CTX_OFF_DRIVE_SPEED  0x0054u
@@ -125,7 +130,7 @@ typedef uint8_t  u8;
 #define IMX710_14B_HTIME_MIN   0x1A00u /* strictly > 12-bit 0x0D8F (accepts 14-bit 0x1CF2) */
 #define IMX710_14B_HTIME_MAX   0x2000u
 #define IMX710_SHORTV_MIN_SHR  16u     /* 16 pairs = 32 lines (217 us 12b / 463 us 14b >= 0x007BFFD4 15/7 pairs) */
-/* Fix C (v6.51/v6.52): Live v6.49/v6.50/v6.51 RBUF[13]/RBUF[14] proved 4:4015 -> 4:4016 SGC1 kick completion
+/* Live telemetry showed 4:4015 -> 4:4016 SGC1 kick completion
  * takes 3.055..3.460 ms steady (n=81) and 3.662 ms post-159ms-pause worst-case (n=9):
  *   - FF 12-bit (0xA100, 0x0D8F):    360 -> 361 pairs = 4.895 ms (+1.233 ms > worst SGC1; 20.0 fps untouched!)
  *   - APS-C 12-bit (0xA130, 0x0D8F): 312 pairs = 4.230 ms (+0.770 ms > max steady, +0.568 ms > max post-pause;
@@ -165,8 +170,8 @@ typedef struct {
     u8  last_ec_flags;      /* 0x20: bit0=6A, bit1=6B, bit2=(74==1), bit3=(exp3), bits[7:4]=(div&0xF) */
     u8  short_v_skip_mask;  /* 0x21: sticky HSB_SKIP_* bitmask */
     u16 capinit_armed_hits; /* 0x22: Hook 8a (0x0041062A) Shot 2..N armed count */
-    u32 reject_count;       /* 0x24: count of non-eligible Hook 3 calls while HSB active (exact v6.48/v6.49 ABI!) */
-    /* --- 0x28..0x3F: exact v6.49 offsets preserved -> 64 B exact! --- */
+    u32 reject_count;       /* 0x24: count of non-eligible Hook 3 calls while HSB active (fixed ABI) */
+    /* --- 0x28..0x3F: fixed 64-byte ABI layout --- */
     u32 last_burst_id;      /* 0x28: [ctx+0x5550] burst session ExpID of last eligible CapInit */
     u16 last_seq_id;        /* 0x2C: [ctx+0x0208] 0-based burst frame index of last eligible CapInit */
     u16 last_sensor_mode;   /* 0x2E: [ctx+0x0694] 0xA100 or 0xA130 */
@@ -470,8 +475,18 @@ static inline u32 hsb_is_multiframe_cap_mode(u32 cm) {
     return (cm == 8u || cm == 9u || cm == 0x14u || cm == 0x1Bu) ? 1u : 0u;
 }
 
+/* Binary-verified A7M4 CMD 0x4014 (0x035f9220..0x035f94c0):
+ *   cap_mode == 2    : Continuous AE Bracket (w1=8)
+ *   cap_mode == 0x17 : Single AE Bracket (w1=9)
+ * NEVER test [LiroSeq+0xE8] / [ctx+0x5554] (burst_count_max), which is 1 on EVERY normal
+ * Single Shot (cap_mode=0), Self-Timer Single (cap_mode=0), 3/5/10 on Self-Timer Cont (cap_mode=1),
+ * and 3 (or 1 via fn 0x003f22a0) on WB/DRO Bracket (cap_mode=3)! */
+static inline u32 hsb_is_bracket_ae(u32 cap_mode) {
+    return (cap_mode == 2u || cap_mode == 0x17u) ? 1u : 0u;
+}
+
 /* ============================================================================
- * Hook 10a (v6.52 inAsync): SelectStillSensorMode @ 0x0041DF5A / 0x0041DF9A
+ * Hook 10a (inAsync): SelectStillSensorMode @ 0x0041DF5A / 0x0041DF9A
  * Promotes Lossless RAW (raw_sub == 2) to native 12-bit 0xA100/0xA130 when HSB is active
  * and HSB_FLAG_LOSSLESS_14BIT is clear. NEVER reads stale [ctx+0x694] (written later at 0x0041ECF6)!
  * ============================================================================ */
@@ -480,18 +495,39 @@ u32 hsb_select12_override(const void *ctx_ptr, u32 hw_cap_bit) {
     if (!ctx || hw_cap_bit != 1u || !cp_boot_ready())
         return 0u;
 
-    /* Fast Electronic Shutter (> 1/12800 = 0x1DAA .. <= 1/25600 = 0x1EAA): auto-promote to 12-bit
-     * (0xA100/0xA130) for all Non-TD Electronic Shutter formats EXCEPT Uncompressed RAW across M/S/A/P/
-     * Auto-ISO/Single/Continuous/Bracket (even when HSB is OFF). Guard <= 0x1EAA rejects 0xFFFF sentinel,
-     * and hsb_is_multiframe_cap_mode matches hsb_sync_promote_12bit symmetrically!
-     * Note SelectStillSensorMode already exited early before 0x0041df5a/9a if [ctx+0x555c] != 0. */
+    /* Fast Electronic Shutter (> 1/12800 = 0x1DAA .. <= 1/25600 = 0x1EAA):
+     * Auto-promote to 12-bit (0xA100/0xA130) for all Non-TD Electronic Shutter formats EXCEPT
+     * Uncompressed RAW across M/S/A/P/Auto-ISO/Single/Continuous/Bracket (even when HSB is OFF).
+     * Guard <= 0x1EAA rejects 0xFFFF sentinel, and hsb_is_multiframe_cap_mode + [ctx+0x555c]==0
+     * match hsb_sync_promote_12bit symmetrically.
+     * Alignment with SyncTask inSync (0x011E1340) prevents ImagerDriveMode unmatch when AE
+     * Bracketing or rapid AE transitions straddle 1/12800 in either direction:
+     *   1) shot_tv > 0x1DAA && shot_tv <= 0x1EAA (hardware necessity for > 1/12800)
+     *   2) inSync (0x011E1340) already selected this crop's 12-bit mode (0xA100/0xA130)
+     *      for this capture (covers slower +EV bracket shots & rapid AE darkening)
+     *   3) AE Bracketing active with LiveView base Tv >= 1/1600 (0x1AAA..0x1EAA), mirroring
+     *      hsb_sync_promote_12bit's bracket pre-promotion symmetrically. */
     if (ctx_rd32(ctx, CTX_OFF_SHUTTER_MODE) == 1u) {
         u32 raw_fmt   = ctx_rd8(ctx, CTX_OFF_FILE_FMT);
         u32 is_uncomp = ((raw_fmt & 2u) != 0u && hsb_resolve_raw_sub(ctx, 0u) == 1u);
+        u32 cap_mode  = ctx_rd32(ctx, CTX_OFF_CAP_MODE);
         u16 shot_tv   = *(const volatile u16 *)(ctx + 0x149Au);
-        if (!is_uncomp && shot_tv > 0x1DAAu && shot_tv <= 0x1EAAu &&
-            !hsb_is_multiframe_cap_mode(ctx_rd32(ctx, CTX_OFF_CAP_MODE)))
-            return 1u;
+        if (!is_uncomp && shot_tv <= ES_FAST_TV_MAX_12B &&
+            ctx_rd32(ctx, CTX_OFF_MULTI_FRAME) == 0u &&
+            !hsb_is_multiframe_cap_mode(cap_mode)) {
+            if (shot_tv > ES_FAST_TV_MIN_12B)
+                return 1u;
+            u32 want_12b = (ctx_rd32(ctx, CTX_OFF_IS_APSC) == 1u)
+                               ? SENSOR_MODE_APSC_12B
+                               : SENSOR_MODE_FF_12B;
+            if (*(const volatile u32 *)(uintptr_t)CP_INSYNC_MODE_ADDR == want_12b)
+                return 1u;
+            if (hsb_is_bracket_ae(cap_mode)) {
+                u16 live_tv = *(const volatile u16 *)(uintptr_t)CP_LIVE_TV_ADDR;
+                if (live_tv >= ES_BRK_PROMOTE_LO && live_tv <= ES_FAST_TV_MAX_12B)
+                    return 1u;
+            }
+        }
     }
 
     hsb_cp_state_t *st = hsb_state();
@@ -536,7 +572,7 @@ static u32 hsb_sync_is_multiframe(const u8 *cfg) {
 }
 
 /* ============================================================================
- * Hook 10b (v6.52 inSync): SyncTask 0x0046ED4C @ 0x00445F18 & 0x00449776
+ * Hook 10b (inSync): SyncTask 0x0046ED4C @ 0x00445F18 & 0x00449776
  * Mirrors Hook 10a with exact parity on sync_cfg (orig_r0) so 0x0041DFEC inSync == inAsync!
  * ============================================================================ */
 u32 hsb_sync_promote_12bit(u32 stock_mode, const void *sync_cfg_ptr, u32 is_apsc, u32 shutter_mode) {
@@ -547,12 +583,19 @@ u32 hsb_sync_promote_12bit(u32 stock_mode, const void *sync_cfg_ptr, u32 is_apsc
         return stock_mode;
 
     /* Fast Electronic Shutter (> 1/12800 = 0x1DAA .. <= 1/25600 = 0x1EAA):
-     * SyncTask inSync parity with inAsync (guards 0xFFFF sentinel & Multi-Frame / Pixel Shift!) */
+     * SyncTask inSync parity with inAsync (guards 0xFFFF sentinel & Multi-Frame / Pixel Shift!).
+     * Under AE Bracketing, pre-promote to 12-bit when LiveView base Tv is within 3.0 EV of
+     * 1/12800 (0x1AAA..0x1EAA) so faster -EV bracket shots never hit ImagerDriveMode unmatch
+     * while slower HDR brackets (<= 1/1250) and uninitialized live_tv==0 stay 14-bit. */
     {
         u32 raw_fmt   = ctx_rd32(cfg, SYNC_OFF_FILE_FMT);
         u32 is_uncomp = ((raw_fmt & 2u) != 0u && hsb_resolve_raw_sub(cfg, 1u) == 1u);
-        u16 live_tv   = *(const volatile u16 *)(uintptr_t)0x010FC0E4u;
-        if (!is_uncomp && live_tv > 0x1DAAu && live_tv <= 0x1EAAu && !hsb_sync_is_multiframe(cfg)) {
+        u32 cap_mode  = ctx_rd32(cfg, SYNC_OFF_CAP_MODE);
+        u16 live_tv   = *(const volatile u16 *)(uintptr_t)CP_LIVE_TV_ADDR;
+        u32 need_12b  = (live_tv > ES_FAST_TV_MIN_12B && live_tv <= ES_FAST_TV_MAX_12B) ||
+                        (hsb_is_bracket_ae(cap_mode) &&
+                         live_tv >= ES_BRK_PROMOTE_LO && live_tv <= ES_FAST_TV_MAX_12B);
+        if (!is_uncomp && need_12b && !hsb_sync_is_multiframe(cfg)) {
             u32 cap = *(const volatile u32 *)(uintptr_t)CP_12B_CAP_ADDR;
             if (stock_mode == SENSOR_MODE_FF_14B && is_apsc == 0u && (cap & 1u) != 0u)
                 return SENSOR_MODE_FF_12B;
@@ -958,7 +1001,7 @@ u32 hsb_adjust_exp_vlines(void *ec_ptr, u32 stock_v_lines) {
 }
 
 /* ============================================================================
- * Hook 11 (v6.52 APS-C 30fps): Stage_EndRead0 OS_Sleep(1) @ 0x00A0B356
+ * Hook 11 (APS-C 30fps): Stage_EndRead0 OS_Sleep(1) @ 0x00A0B356
  * Skips dead 1.0..2.0 ms uITRON dly_tsk(1) ONLY on eligible APS-C AfterView Hi+
  * bursts (is_apsc == 1, bol_mode == 0, [ctx+0x595C] == 0, BIT1 fallback clear).
  * Keeps FF (is_apsc == 0), BOL2G, Mech, Uncomp, and HSB OFF 100% stock!
@@ -999,7 +1042,7 @@ u32 hsb_prealloc_sleep_ms(u32 stock_ms) {
 /* ============================================================================
  * Fix B2: Race-free ReleaseLock(0x80) missed-pulse recovery on OFF(0x00400000)
  *
- * Root cause proven in live v6.50 RBUF[13]/RBUF[14]:
+ * Hardware timing constraint:
  *   When PreAlloc/BufferLock holds ReleaseLock(0x00400000) across 0x003F19F0..F6's
  *   30-50 us ReleaseLock_OFF(0x80) -> ReleaseLock_ON(0x80) pulse, ReleaseManager drops
  *   the trigger while 0x00400000 is held, and once 0x00A05C96 clears 0x00400000, 0x80

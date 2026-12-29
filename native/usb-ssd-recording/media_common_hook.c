@@ -1,4 +1,4 @@
-/* Milestone 1B / v6.63: libInfraMediaCommon.so dual-slot USB-C SSD proxy hooks
+/* Stage 1B: libInfraMediaCommon.so dual-slot USB-C SSD proxy hooks
  * with Pinned-wring Zero-Copy Cross-File Sliding-Window O_DIRECT Linux AIO
  * (1 MiB UASP-aligned chunking, QD <= 28 continuous across DNG files, +0 B RAM,
  * 0 memcpy_plt, exact LBA-overlap coherency for concurrent metadata I/O).
@@ -43,6 +43,7 @@
 #define SYS_io_setup     0L
 #define SYS_io_destroy   1L
 #define SYS_io_submit    2L
+#define SYS_io_cancel    3L
 #define SYS_io_getevents 4L
 #define SYS_openat       56L
 #define SYS_close        57L
@@ -71,7 +72,7 @@
 #define USB_PIN_UNPLUG_TICKS 30u         /* 30 x 50 ms = 1,500 ms max hot-unplug / hung-bridge drain budget */
 #define USB_MAX_IO_BYTES      0x1000000u   /* 16 MiB dev+0x6c4 single-call cap (unsplit 12M DNG / 16M writes) */
 #define USB_AIO_MIN_BYTES     0x200000ULL  /* 2 MiB threshold for non-pinned Tier-2 sync batched AIO */
-#define USB_PIN_AIO_MIN_BYTES 0x1000ULL    /* v6.66: 4 KiB floor for Tier-1 pinned wring RU/cluster splits (1.5M/512K!) */
+#define USB_PIN_AIO_MIN_BYTES 0x1000ULL    /* 4 KiB floor for Tier-1 pinned wring RU/cluster splits (1.5M/512K!) */
 #define USB_AIO_CHUNK_BYTES   0x100000ULL  /* 1 MiB UASP-aligned chunk (1:1 with uas.ko max_sectors_kb=1024) */
 
 typedef struct {
@@ -114,15 +115,15 @@ typedef struct {
     usb_iocb_t     iocbs[USB_PIN_MAX_SLOTS];     /* 32 x 64 B = 2048 B: live iff bit i in slot_mask */
     usb_iocb_t    *ptrs[USB_PIN_MAX_SLOTS];      /* 32 x  8 B =  256 B: io_submit pointer scratch */
     usb_io_event_t events[USB_PIN_MAX_SLOTS];    /* 32 x 32 B = 1024 B: io_getevents scratch */
-    uint64_t       pin_base;                     /*    8 B: registered wring VA start (0 = inactive) */
-    uint64_t       pin_end;                      /*    8 B: registered wring VA end (exclusive) */
-    uint32_t       slot_mask;                    /*    4 B: bit i = 1 iff iocbs[i] is in-flight */
-    uint32_t       inflight;                     /*    4 B: popcount(slot_mask) */
-    int32_t        latched_err;                  /*    4 B: 0=OK, 1=EIO, 2=ENODEV */
-    uint32_t       alloc_cursor;                 /*    4 B: round-robin free-slot search hint */
-    uint16_t       slot_gen[USB_PIN_MAX_SLOTS];  /*   64 B: defense-in-depth aio_data generation tag */
-    uint16_t       next_gen;                     /*    2 B */
-    uint16_t       _pad[3];                      /*    6 B */
+    uint64_t       pin_base;                     /* 8 B: registered wring VA start (0 = inactive) */
+    uint64_t       pin_end;                      /* 8 B: registered wring VA end (exclusive) */
+    uint32_t       slot_mask;                    /* 4 B: bit i = 1 iff iocbs[i] is in-flight */
+    uint32_t       inflight;                     /* 4 B: popcount(slot_mask) */
+    int32_t        latched_err;                  /* 4 B: 0=OK, 1=EIO, 2=ENODEV */
+    uint32_t       alloc_cursor;                 /* 4 B: round-robin free-slot search hint */
+    uint16_t       slot_gen[USB_PIN_MAX_SLOTS];  /* 64 B: defense-in-depth aio_data generation tag */
+    uint16_t       next_gen;                     /* 2 B */
+    uint16_t       _pad[3];                      /* 6 B */
 } usb_pin_ring_t;
 
 _Static_assert(sizeof(usb_iovec_t) == 16u, "usb_iovec_t must be 16 bytes");
@@ -706,6 +707,7 @@ static void usb_aio_process_sync_events(const usb_pin_ring_t *ring,
                                         uint32_t n_iocb,
                                         long g_rc,
                                         volatile const usb_ssd_state_t *st,
+                                        uint32_t *p_reaped_mask,
                                         uint32_t *p_rescue_mask,
                                         int *p_saw_enodev,
                                         int *p_io_err)
@@ -714,6 +716,7 @@ static void usb_aio_process_sync_events(const usb_pin_ring_t *ring,
         uint64_t raw_idx = ring->events[k].data;
         if (raw_idx < (uint64_t)n_iocb) {
             uint32_t idx = (uint32_t)raw_idx;
+            *p_reaped_mask |= (1u << idx);
             if (ring->events[k].res != (int64_t)ring->iocbs[idx].aio_nbytes) {
                 if (ring->events[k].res == -(int64_t)USB_ERRNO_ENODEV ||
                     usb_cmn_is_hw_disconnected(st)) {
@@ -1110,7 +1113,7 @@ static uint32_t usb_cmn_writev(void *devctrl,
         return usb_cmn_fallback_writev(devctrl, iov, iovcnt, lba, sector_cnt, st);
     }
 
-    /* v6.66: Sub-2 MiB writes (< USB_AIO_MIN_BYTES) may ONLY enter the AIO fast path when
+    /* Sub-2 MiB writes (< USB_AIO_MIN_BYTES) may ONLY enter the AIO fast path when
      * pg_mode == 1 AND every iov lies inside the active pinned wring [pin_base, pin_end).
      * Reject non-pinned metadata/sidecar writes BEFORE updatepginfo_write (0 double VPG update!). */
     if (total_bytes < USB_AIO_MIN_BYTES) {
@@ -1171,6 +1174,7 @@ static uint32_t usb_cmn_writev(void *devctrl,
     uint32_t iov_idx         = 0u;
     uint64_t iov_pos         = 0ULL;
     uint64_t cur_off         = byte_off;
+    uint64_t abandoned_ctx   = 0ULL;
     int      io_err          = 0;
     int      saw_enodev      = 0;
     int      fallback_pwrite = 0;
@@ -1438,9 +1442,11 @@ static uint32_t usb_cmn_writev(void *devctrl,
                 break;
             }
 
-            uint32_t submitted   = 0u;
-            uint32_t reaped      = 0u;
-            uint32_t rescue_mask = 0u;
+            uint32_t submitted    = 0u;
+            uint32_t reaped       = 0u;
+            uint32_t reaped_mask  = 0u;
+            uint32_t rescue_mask  = 0u;
+            int      reap_aborted = 0;
 
             if (!fallback_pwrite) {
                 uint32_t zero_ticks = 0u;
@@ -1469,7 +1475,8 @@ static uint32_t usb_cmn_writev(void *devctrl,
                             if (g_rc > inflight) g_rc = inflight;
                             zero_ticks = 0u;
                             usb_aio_process_sync_events(ring, n_iocb, g_rc, st,
-                                                        &rescue_mask, &saw_enodev, &io_err);
+                                                        &reaped_mask, &rescue_mask,
+                                                        &saw_enodev, &io_err);
                             reaped += (uint32_t)g_rc;
                             if (!io_err) continue;
                             break;
@@ -1479,10 +1486,12 @@ static uint32_t usb_cmn_writev(void *devctrl,
                             if (usb_cmn_is_hw_disconnected(st)) {
                                 saw_enodev = 1;
                                 io_err = 1;
+                                reap_aborted = 1;
                                 break;
                             }
                             if (zero_ticks >= USB_PIN_UNPLUG_TICKS) {
                                 io_err = 1;
+                                reap_aborted = 1;
                                 break;
                             }
                             continue;
@@ -1494,6 +1503,7 @@ static uint32_t usb_cmn_writev(void *devctrl,
                             saw_enodev = 1;
                         }
                         io_err = 1;
+                        reap_aborted = 1;
                         break;
                     }
                     if (s_rc == -(long)USB_ERRNO_ENODEV || usb_cmn_is_hw_disconnected(st)) {
@@ -1507,7 +1517,7 @@ static uint32_t usb_cmn_writev(void *devctrl,
 
                 /* Reap ALL already-submitted sync iocbs with bounded 50 ms timeout (NEVER NULL!) */
                 zero_ticks = 0u;
-                while (reaped < submitted) {
+                while (!reap_aborted && reaped < submitted) {
                     long need = (long)(submitted - reaped);
                     usb_timespec_t ts;
                     ts.tv_sec  = 0;
@@ -1519,7 +1529,8 @@ static uint32_t usb_cmn_writev(void *devctrl,
                         if (g_rc > need) g_rc = need;
                         zero_ticks = 0u;
                         usb_aio_process_sync_events(ring, n_iocb, g_rc, st,
-                                                    &rescue_mask, &saw_enodev, &io_err);
+                                                    &reaped_mask, &rescue_mask,
+                                                    &saw_enodev, &io_err);
                         reaped += (uint32_t)g_rc;
                         continue;
                     }
@@ -1544,6 +1555,51 @@ static uint32_t usb_cmn_writev(void *devctrl,
                     }
                     io_err = 1;
                     break;
+                }
+
+                /* Never abandon live kernel AIO requests or stale completions in aio_ctx!
+                 * Attempt io_cancel on each un-reaped iocb + 1 non-blocking reap; if any iocb
+                 * remains in-flight, detach g_usb_aio_ctx[rm_idx] = 0 and call SYS_io_destroy()
+                 * after releasing usb_aio_lock so Linux waits for DMA completion on caller buffers
+                 * (zero DMA-after-free) and eliminates stale completion poisoning on next writev. */
+                if (reaped < submitted) {
+                    for (uint32_t m = 0u; m < submitted; m++) {
+                        if ((reaped_mask & (1u << m)) == 0u) {
+                            usb_io_event_t cancel_ev;
+                            long c_rc = raw_syscall4(SYS_io_cancel, (long)aio_ctx,
+                                                     (long)(uintptr_t)&ring->iocbs[m],
+                                                     (long)(uintptr_t)&cancel_ev, 0L);
+                            if (c_rc == 0L) {
+                                reaped_mask |= (1u << m);
+                                reaped++;
+                            }
+                        }
+                    }
+                    if (reaped < submitted) {
+                        usb_timespec_t zts;
+                        zts.tv_sec  = 0;
+                        zts.tv_nsec = 0;
+                        long need = (long)(submitted - reaped);
+                        long g_rc = raw_syscall6(SYS_io_getevents, (long)aio_ctx, 0L, need,
+                                                 (long)(uintptr_t)ring->events,
+                                                 (long)(uintptr_t)&zts, 0L);
+                        if (g_rc > 0L) {
+                            if (g_rc > need) g_rc = need;
+                            usb_aio_process_sync_events(ring, n_iocb, g_rc, st,
+                                                        &reaped_mask, &rescue_mask,
+                                                        &saw_enodev, &io_err);
+                            reaped += (uint32_t)g_rc;
+                        }
+                    }
+                    if (reaped < submitted) {
+                        abandoned_ctx = __atomic_exchange_n(&g_usb_aio_ctx[rm_idx], 0ULL,
+                                                            __ATOMIC_ACQ_REL);
+                        ring->slot_mask = 0u;
+                        ring->inflight  = 0u;
+                        __atomic_store_n(&g_usb_pin_inflight[rm_idx], 0u, __ATOMIC_RELEASE);
+                        io_err = 1;
+                        break;
+                    }
                 }
             }
 
@@ -1572,6 +1628,13 @@ static uint32_t usb_cmn_writev(void *devctrl,
     }
 
     usb_aio_unlock(rm_idx);
+
+    if (abandoned_ctx != 0ULL) {
+        /* Blocks in kernel until in-flight O_DIRECT DMA completes on caller buffers
+         * (zero DMA-after-free) and destroys the poisoned ring. Executed unlocked so
+         * usb_cmn_release / concurrent threads never deadlock on g_usb_aio_lock. */
+        (void)raw_syscall4(SYS_io_destroy, (long)abandoned_ctx, 0L, 0L, 0L);
+    }
 
     if (io_err) {
         usb_cmn_updatestatus(devctrl, 1u);

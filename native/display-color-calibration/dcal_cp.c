@@ -56,7 +56,7 @@ typedef struct {
     u8  stock_gain_valid;
     u8  stock_mtx2_valid;
     u8  stock_gam_valid;
-    u8  reserved0;
+    u8  gam_uploading;      /* 1 while 75-packet gamma upload is in flight (prevents torn LUT on VPH reapply) */
     u8  stock_gain[3];      /* R, G, B (u8, 128 = 1.0x) */
     u8  reserved1;
     u16 stock_mtx2[9];      /* raw 11-bit Q9 */
@@ -102,7 +102,7 @@ static inline u32 cp_boot_ready(void) {
 }
 
 static inline s32 disp_to_slot(u32 disp) {
-    /* Main 6.06: LCD-only calibration (L=0). EVF (L=2) stays 100% factory passthrough. */
+    /* LCD-only calibration (L=0). EVF (L=2) stays 100% factory passthrough. */
     if (disp == 0u) return 0;
     return -1;
 }
@@ -209,7 +209,7 @@ static void dcal_emit_mtx2(dcal_cp_slot_t *s, const u16 *stock_mtx, u32 phys_ch)
     if ((s->flags & DCAL_F_ENABLE) && !(s->flags & DCAL_F_BYPASS) && (s->flags & DCAL_F_MTX2)) {
         u16 out[9];
         s32 b[9];
-        /* Main 6.16 (hardware-verified): Sony VPH MTX2 (0xF42A7300..0xF42A7310) stores 3x3 RGB Q9
+        /* Hardware-verified: Sony VPH MTX2 (0xF42A7300..0xF42A7310) stores 3x3 RGB Q9
          * coefficients in column-major (transposed) order: hw[col * 3 + row] = M[row][col].
          * Unpack stock_mtx -> logical row-major b[], compute M_out = M_cal * M_sony, and pack
          * back in column-major hardware order so asymmetric matrices (Saturation) keep white neutral! */
@@ -233,8 +233,10 @@ static void dcal_emit_mtx2(dcal_cp_slot_t *s, const u16 *stock_mtx, u32 phys_ch)
 }
 
 static void dcal_emit_gamma(dcal_cp_slot_t *s, const u16 *stock_gam, u32 phys_ch) {
+    __asm__ volatile ("dmb sy" ::: "memory");
     u32 f = s->flags;
     if ((f & DCAL_F_ENABLE) && !(f & DCAL_F_BYPASS) &&
+        !s->gam_uploading &&
         (f & (DCAL_F_GAMMA_DIRECT | DCAL_F_GAMMA_SCALE))) {
         u16 out[3 * 49];
         u32 gda_active = (lcd_vph_mode() != 0u) ? 1u : 0u;
@@ -354,18 +356,37 @@ static void dcal_seed_stock_from_workspace(dcal_cp_slot_t *s) {
 
 static void dcal_apply_live(u32 req_disp) {
     dcal_cp_state_t *st = dcal_state();
-    u32 live_disp = active_p1_disp();
-    /* Main 6.06 LCD-only: NEVER touch VPH P1 registers while EVF (L=2) is active! */
-    if (live_disp != 0u)
+    /* LCD-only: NEVER touch VPH P1 registers while EVF (L=2) is active! */
+    if (active_p1_disp() != 0u)
         return;
     if (req_disp != 3u && req_disp != 0u)
         return;
     dcal_cp_slot_t *s = &st->slot[0];
     dcal_seed_stock_from_workspace(s);
+
+    /* Re-verify LCD is still active on P1 before each register block and immediately after;
+     * if the eye sensor flipped LCD->EVF mid-apply, invoke VPH_MASTER_APPLY(2) to immediately
+     * restore factory EVF registers without leaving transient LCD calibration in EVF P1. */
+    if (active_p1_disp() != 0u)
+        return;
     dcal_emit_gain(s, s->stock_gain[0], s->stock_gain[1], s->stock_gain[2], 1u);
+    __asm__ volatile ("dsb sy" ::: "memory");
+    if (active_p1_disp() != 0u) {
+        ((vph_master_apply_fn)VPH_MASTER_APPLY_FN)(2u);
+        return;
+    }
     dcal_emit_mtx2(s, s->stock_mtx2, 1u);
+    __asm__ volatile ("dsb sy" ::: "memory");
+    if (active_p1_disp() != 0u) {
+        ((vph_master_apply_fn)VPH_MASTER_APPLY_FN)(2u);
+        return;
+    }
     dcal_emit_gamma(s, &s->stock_gamma[0][0], 1u);
     __asm__ volatile ("dsb sy" ::: "memory");
+    if (active_p1_disp() != 0u) {
+        ((vph_master_apply_fn)VPH_MASTER_APPLY_FN)(2u);
+        return;
+    }
     st->live_apply_count++;
 }
 
@@ -489,6 +510,8 @@ u32 dcal_handle_cmd4000(const u8 *req) {
             val = DCAL_STATUS_OK;
         } else {
             if (disp_to_slot(disp) >= 0) {
+                st->slot[0].gam_uploading = 0u;
+                __asm__ volatile ("dmb sy" ::: "memory");
                 st->slot[0].flags = f;
                 val = DCAL_STATUS_OK;
             } else {
@@ -530,9 +553,17 @@ u32 dcal_handle_cmd4000(const u8 *req) {
         u32 v0 = (arg >> 11) & 0x7FFu;
         u32 v1 = arg & 0x7FFu;
         if (si == 0u && ch < 3u && idx < 49u) {
+            if (ch == 0u && idx == 0u) {
+                st->slot[0].gam_uploading = 1u;
+                __asm__ volatile ("dmb sy" ::: "memory");
+            }
             st->slot[0].gamma[ch][idx] = (u16)v0;
             if (idx + 1u < 49u)
                 st->slot[0].gamma[ch][idx + 1u] = (u16)v1;
+            if (ch == 2u && idx + 1u >= 48u) {
+                __asm__ volatile ("dmb sy" ::: "memory");
+                st->slot[0].gam_uploading = 0u;
+            }
             val = DCAL_STATUS_OK;
         } else if (si != 0u) {
             val = DCAL_STATUS_DENY;
@@ -541,6 +572,9 @@ u32 dcal_handle_cmd4000(const u8 *req) {
     }
     case DCAL_OP_COMMIT:
         if (arg == 0u || arg == 3u) {
+            __asm__ volatile ("dmb sy" ::: "memory");
+            st->slot[0].gam_uploading = 0u;
+            __asm__ volatile ("dmb sy" ::: "memory");
             dcal_apply_live(0u);
             val = DCAL_STATUS_OK;
         } else if (arg == 2u) {
@@ -565,6 +599,7 @@ u32 dcal_handle_cmd4000(const u8 *req) {
         break;
     case DCAL_OP_RESET_PROFILE:
         if (arg == 0u || arg == 3u) {
+            st->slot[0].gam_uploading = 0u;
             dcal_init_slot_identity(&st->slot[0]);
             dcal_apply_live(0u);
             val = DCAL_STATUS_OK;

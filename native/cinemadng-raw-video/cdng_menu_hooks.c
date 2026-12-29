@@ -1,4 +1,4 @@
-/* Feature C (v6.54): Native 4-Row Independent Movie-Mode CinemaDNG RAW MenuDB,
+/* Native 4-Row Independent Movie-Mode CinemaDNG RAW MenuDB,
  * Full `Shooting > Image Quality/Rec` Grey-Out Interlock & Movie REC Interception Hooks.
  *
  * Designed for Stage 1C PH[28] RX / PH[29] RW, 100% freestanding PIC/ASLR-safe:
@@ -9,7 +9,7 @@
  *   - 4 Contiguous Movie-Only MenuDB Leaves inside Group 0 (`Shooting > Image Quality/Rec`,
  *     immediately below `慢和快设置` MID 75, ZERO added RELAs):
  *       [12] MID 154 (0x09a) @ 0x5929cb8: RAW视频       (`关` / `开`, 2 opts, 0x241/0x242)
- *       [13] MID  32 (0x020) @ 0x59145b8: RAW视频分辨率  (v6.58 6 opts: `2.3K 16:9` / `3.5K OG 3:2` / `S35 4.6K 16:9` / `5.8K 1.2x` / `7K FF 16:9` / `7K 3:2 OG`, 0x7a..0x7d, 5652, 5653)
+ *       [13] MID  32 (0x020) @ 0x59145b8: RAW视频分辨率  (6 opts: `2.3K 16:9` / `3.5K OG 3:2` / `S35 4.6K 16:9` / `5.8K 1.2x` / `7K FF 16:9` / `7K 3:2 OG`, 0x7a..0x7d, 5652, 5653)
  *       [14] MID  30 (0x01e) @ 0x590a898: RAW视频帧率    (`24p / 25p / 30p / 50p / 60p`, 5 opts, 0x71..0x75, NTSC/PAL vis + live per-res disable)
  *       [15] MID  72 (0x048) @ 0x5911228: RAW压缩比      (`无压缩 (DNG)` / `RDC6压缩 (SRAW)`, 2 active opts 0x127 & 0x129; opt[1] 0x128 stock hidden col19=0)
  *   - Grey-out interlock:
@@ -31,7 +31,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* UXC String IDs (exclusively allocated in 0x0204e8d0..0x0204e8fd; 0x0204e8f1/f2 unused in v6.64) */
+/* UXC String IDs (exclusively allocated in 0x0204e8d0..0x0204e8fd; 0x0204e8f1/f2 unused) */
 #define CDNG_SID_CAUTION_RAW_LOCK          0x0204e8d6u /* RAW视频开启时不可更改。 */
 #define CDNG_SID_CAUTION_SQ_LOCK           0x0204e8d7u /* 请在常规动态影像模式下设置RAW视频。 */
 #define CDNG_SID_CAUTION_ENABLE_RAW_FIRST  0x0204e8d8u /* 请先开启RAW视频。 */
@@ -212,7 +212,7 @@ static uint32_t cdng_res_raw_to_alias(uint32_t raw) {
     return 0u;
 }
 
-/* Row 2: MID 32 (0x020 @ 0x59145b8) — RAW视频分辨率 (v6.58 6-opt: 2.3K/3.5K OG/S35 4.6K/5.8K/7K FF/7K OG;
+/* Row 2: MID 32 (0x020 @ 0x59145b8) — RAW视频分辨率 (6-opt: 2.3K/3.5K OG/S35 4.6K/5.8K/7K FF/7K OG;
  * res >= 2 strictly requires RDC6 compression [comp == 2], 5.8K requires PAL 50p). */
 __attribute__((visibility("default")))
 uint32_t cdng_menu_0020_get(void) {
@@ -258,7 +258,7 @@ __attribute__((visibility("default")))
 void cdng_menu_001e_set(uint32_t raw) {
     uint32_t res = cdng_menu_0020_get();
     if (res == 1u && ap_cdng_comp_get() != 2u && raw == 5u) {
-        /* v6.70: 3.5K OG Uncompressed (DNG) removes NTSC 60p -> clamp to 30p (PAL 50p & RDC6 SRAW 60p kept) */
+        /* 3.5K OG Uncompressed (DNG) removes NTSC 60p -> clamp to 30p (PAL 50p & RDC6 SRAW 60p kept) */
         raw = 3u;
     } else if (res == 3u) {
         /* 5.8K 1.2x: PAL 50p ONLY */
@@ -292,7 +292,7 @@ int cdng_menu_001e_disabled(void) {
     return ap_cdng_sub_menu_is_disabled();
 }
 
-/* Row 4: MID 72 (0x048 @ 0x5911228) — RAW压缩比 (v6.64 2-mode: `无压缩 (DNG)` 0x127 / `RDC6压缩 (SRAW)` 0x129; opt[1] 0x128 removed) */
+/* Row 4: MID 72 (0x048 @ 0x5911228) — RAW压缩比 (2-mode: `无压缩 (DNG)` 0x127 / `RDC6压缩 (SRAW)` 0x129; opt[1] 0x128 removed) */
 __attribute__((visibility("default")))
 uint32_t cdng_menu_0048_get(void) {
     uint32_t c = ap_cdng_comp_get();
@@ -346,7 +346,18 @@ static int cdng_mid_is_conflicting(uint32_t pub_id) {
  * Runs BEFORE Sony's cached leaf lookup (vt+0xb10), so toggling `RAW视频` immediately
  * greys out or restores both the 3 RAW sub-rows (MID 32/30/72) AND all 5 conflicting
  * stock items (including MID 171 / pub_id 170 Proxy Settings whose submenu+0x30 is NULL!).
+ * Keeps MID 34 (pub_id 34) greyed/locked consistently in Still Photo & non-S&Q Playback
+ * on MR slot 0 while RAW=ON so editing RAW's shadow format cannot erase pre-RAW snapshot!
  * 100% stock passthrough on all unrelated items! */
+static int cdng_sq_is_slot0(void);
+static int cdng_raw_mid34_locked(void) {
+    if (ap_cdng_interlock_active())
+        return 1;
+    if (ap_cdng_menu_get_mode() != 0u && !og_sq_mode_active() && cdng_sq_is_slot0())
+        return 1;
+    return 0;
+}
+
 __attribute__((visibility("default")))
 uint32_t cdng_is_item_disabled_direct_hook(void *menu_db, uint32_t pub_id) {
     if (pub_id == 154u) {
@@ -354,6 +365,9 @@ uint32_t cdng_is_item_disabled_direct_hook(void *menu_db, uint32_t pub_id) {
     }
     if (pub_id == 32u || pub_id == 30u || pub_id == 72u) {
         return (uint32_t)ap_cdng_sub_menu_is_disabled();
+    }
+    if (pub_id == CDNG_MENU_PUB_FILE_FORMAT && cdng_raw_mid34_locked()) {
+        return 1u;
     }
     if (cdng_mid_is_conflicting(pub_id) && ap_cdng_interlock_active()) {
         return 1u;
@@ -364,7 +378,7 @@ uint32_t cdng_is_item_disabled_direct_hook(void *menu_db, uint32_t pub_id) {
 /* Individual leaf & submenu RELA disabled hooks (covers cache rebuild & direct leaf+0xa8 calls) */
 __attribute__((visibility("default")))
 int cdng_leaf_0022_disabled(void) {
-    if (ap_cdng_interlock_active()) return 1;
+    if (cdng_raw_mid34_locked()) return 1;
     return stock_leaf_0022_disabled();
 }
 
@@ -422,13 +436,15 @@ void cdng_set_super_35mm_hook(void *ctx, uint32_t val) {
 /* ============================================================================
  * 3. Inhibit Caution Prompts for Greyed-Out Leaves & Submenus
  * ============================================================================ */
+void cdng_inhibit_caution_clear_hook(void *mgr, uint32_t id);
+
 static int trigger_cdng_inhibit_caution(uint32_t kind) {
     void *mgr = native_caution_mgr_ptr;
     if (!mgr) return 0;
     uint16_t cid = (uint16_t)CDNG_INHIBIT_CAUTION_ID;
-    if (*(const uint16_t *)((const uint8_t *)mgr + 0x18u) == cid) {
-        stock_inhibit_caution_clear(mgr, (uint32_t)cid);
-    }
+    /* Clear ALL shared 0x0395 owners via head of chain (cdng -> me_dbl -> lenswb ->
+     * blbt -> usb -> ltc -> main -> stock) so stale downstream flags can never hijack the popup! */
+    cdng_inhibit_caution_clear_hook(mgr, (uint32_t)cid);
     __atomic_store_n(&g_cdng_caution_kind, kind, __ATOMIC_RELEASE);
     native_inhibit_caution_set(mgr, &cid);
     return 1;
@@ -436,7 +452,9 @@ static int trigger_cdng_inhibit_caution(uint32_t kind) {
 
 /* Leaf disabled caution check (chained into 0x01c0ec78 alongside USB SSD & CustCL).
  * Note: MID 34 is copied into RAM leaf_image by native_menu.c, so we match BOTH
- * static 0x594df48 AND leaf+0x64 == 0x052c (PRM_movie_file_format)! */
+ * static 0x594df48 AND leaf+0x64 == 0x052c (PRM_movie_file_format)!
+ * Also matches child leaves 36..71 (parent_pub 0x23), 76..116 (parent_pub 0x4b),
+ * and 172..174 (parent_pub 0xaa) via leaf+0x14 (zero MenuDB collisions) for My Menu / Fn shortcuts! */
 __attribute__((visibility("default")))
 int cdng_check_leaf_disabled_caution(const void *leaf) {
     if (!leaf) {
@@ -462,13 +480,26 @@ int cdng_check_leaf_disabled_caution(const void *leaf) {
         __atomic_store_n(&g_cdng_caution_kind, 0u, __ATOMIC_RELEASE);
         return 0;
     }
-    if (!ap_cdng_interlock_active()) {
+    int mid34_locked = cdng_raw_mid34_locked();
+    int interlock = ap_cdng_interlock_active();
+    if (!mid34_locked && !interlock) {
         __atomic_store_n(&g_cdng_caution_kind, 0u, __ATOMIC_RELEASE);
         return 0;
     }
     uint32_t prm_id = *(const uint32_t *)((const uint8_t *)leaf + 0x64u);
+    if (mid34_locked &&
+        (leaf == (const void *)&stock_leaf_0022_addr ||
+         prm_id == CDNG_PRM_MOVIE_FILE_FORMAT)) {
+        return trigger_cdng_inhibit_caution(1u); /* RAW视频开启时不可更改。 */
+    }
+    if (!interlock) {
+        __atomic_store_n(&g_cdng_caution_kind, 0u, __ATOMIC_RELEASE);
+        return 0;
+    }
+    uint32_t parent_pub = *(const uint32_t *)((const uint8_t *)leaf + 0x14u);
     if (leaf == (const void *)&stock_leaf_0022_addr ||
         prm_id == CDNG_PRM_MOVIE_FILE_FORMAT ||
+        parent_pub == 0x23u || parent_pub == 0x4bu || parent_pub == 0xaau ||
         leaf == (const void *)&stock_leaf_00ac_addr ||
         leaf == (const void *)&stock_leaf_00ad_addr ||
         leaf == (const void *)&stock_leaf_00ae_addr ||
@@ -1380,7 +1411,7 @@ static int cdng_sq_poll_step(int live_movie) {
     }
 
     if (__atomic_load_n(&g_cdng_sq_restore_pending, __ATOMIC_ACQUIRE) != 0u) {
-        /* Immediately yield to user MID 34 open/staging or user-initiated format/mode commit. */
+        /* Immediately yield to user MID 34 open/staging or user-initiated format/mode commit! */
         if (og_native_menu_has_staged() != 0) {
             __atomic_store_n(&g_cdng_sq_restore_pending, 0u, __ATOMIC_RELEASE);
             g_cdng_sq_baseline_valid = 0u;
@@ -1627,11 +1658,14 @@ int cdng_sq_restore_is_pending(void) {
     return (__atomic_load_n(&g_cdng_sq_restore_pending, __ATOMIC_ACQUIRE) != 0u) ? 1 : 0;
 }
 
-/* Hook 1 (called from PH[26] cdng_menu_persist_and_sync): capture on 0->1, arm restore on 1->0. */
+/* Hook 1 (called from PH[26] cdng_menu_persist_and_sync): capture on 0->1, arm restore on 1->0.
+ * Strictly guard cdng_prev.bin / cdng_sq_prev.bin capture & dirty tracking on MR slot 0 so
+ * toggling RAW in MR1..3 NEVER overwrites MR0's pre-RAW snapshot with an MR1..3 format! */
 __attribute__((visibility("default")))
 void cdng_prev_on_toggle_hook(uint32_t prev_en, uint32_t en, uint32_t prev_res) {
+    int slot0 = cdng_sq_is_slot0();
     if (en != 0u) {
-        int in_nm_live = (og_live_movie_active() != 0 && !og_sq_mode_active()) ? 1 : 0;
+        int in_nm_live_s0 = (slot0 && og_live_movie_active() != 0 && !og_sq_mode_active()) ? 1 : 0;
         while (__atomic_exchange_n(&g_cdng_prev_lock, 1u, __ATOMIC_ACQUIRE)) {}
         (void)__atomic_add_fetch(&g_cdng_prev_gen, 1u, __ATOMIC_ACQ_REL);
         __atomic_store_n(&g_cdng_prev_boot_checked, 1u, __ATOMIC_RELEASE);
@@ -1642,21 +1676,21 @@ void cdng_prev_on_toggle_hook(uint32_t prev_en, uint32_t en, uint32_t prev_res) 
         g_cdng_prev_done_mask = 0u;
         g_cdng_prev_pre_apsc_tries = 0u;
         g_cdng_prev_step2_apsc_tries = 0u;
-        if (in_nm_live) {
+        if (in_nm_live_s0) {
             __atomic_store_n(&g_cdng_prev_shadow_dirty, 1u, __ATOMIC_RELEASE);
         }
 
-        /* Only capture when no valid pre-RAW snapshot is already armed in RAM or on disk,
-         * so multi-res switches, cold reboot while RAW ON, or mid-restore OFF->ON NEVER
-         * overwrite the original pre-RAW state with a RAW carrier! */
+        /* Only capture when on MR slot 0 and no valid pre-RAW snapshot is already armed in RAM or
+         * on disk, so multi-res switches, MR1..3 toggles, cold reboot while RAW ON, or mid-restore
+         * OFF->ON NEVER overwrite MR0's original pre-RAW state! */
         if (prev_en == 0u && !__atomic_load_n(&g_cdng_prev_snap_valid, __ATOMIC_ACQUIRE)) {
             cdng_prev_file_t disk;
             if (cdng_prev_read_file(&disk)) {
                 cdng_prev_bcopy(&g_cdng_prev_snap, &disk, sizeof(disk));
                 __atomic_store_n(&g_cdng_prev_snap_valid, 1u, __ATOMIC_RELEASE);
                 __atomic_store_n(&g_cdng_prev_shadow_dirty, 1u, __ATOMIC_RELEASE);
-            } else {
-                if (!in_nm_live) {
+            } else if (slot0) {
+                if (!in_nm_live_s0) {
                     __atomic_store_n(&g_cdng_prev_shadow_dirty, 0u, __ATOMIC_RELEASE);
                 }
                 cdng_prev_file_t snap;
@@ -1667,8 +1701,8 @@ void cdng_prev_on_toggle_hook(uint32_t prev_en, uint32_t en, uint32_t prev_res) 
                 }
             }
         }
-        /* On 0 -> 1, seed g_cdng_sq_snap if not already valid and pre-RAW alias
-         * is S&Q-allowed (136..140, 5638/5639, 5643..5646); 1 -> 1 preserves g_cdng_sq_snap! */
+        /* on 0 -> 1 in MR slot 0, seed g_cdng_sq_snap if not already valid and
+         * pre-RAW alias is S&Q-allowed (136..140, 5638/5639, 5643..5646); MR1..3 never seeds! */
         __atomic_store_n(&g_cdng_sq_boot_raw_on, 0u, __ATOMIC_RELEASE);
         if (prev_en == 0u) {
             __atomic_store_n(&g_cdng_sq_boot_checked, 1u, __ATOMIC_RELEASE);
@@ -1679,7 +1713,8 @@ void cdng_prev_on_toggle_hook(uint32_t prev_en, uint32_t en, uint32_t prev_res) 
                     __atomic_store_n(&g_cdng_sq_valid, 1u, __ATOMIC_RELEASE);
                     cdng_sq_reset_counters();
                     __atomic_store_n(&g_cdng_sq_restore_pending, 1u, __ATOMIC_RELEASE);
-                } else if (__atomic_load_n(&g_cdng_prev_snap_valid, __ATOMIC_ACQUIRE) &&
+                } else if (slot0 &&
+                           __atomic_load_n(&g_cdng_prev_snap_valid, __ATOMIC_ACQUIRE) &&
                            cdng_sq_alias_allowed(g_cdng_prev_snap.fmt_alias)) {
                     cdng_prev_bcopy(&g_cdng_sq_snap, &g_cdng_prev_snap, sizeof(g_cdng_sq_snap));
                     g_cdng_sq_snap.magic    = CDNG_SQ_MAGIC;
@@ -1711,7 +1746,7 @@ void cdng_prev_on_toggle_hook(uint32_t prev_en, uint32_t en, uint32_t prev_res) 
         while (__atomic_exchange_n(&g_cdng_prev_lock, 1u, __ATOMIC_ACQUIRE)) {}
         (void)__atomic_add_fetch(&g_cdng_prev_gen, 1u, __ATOMIC_ACQ_REL);
         __atomic_store_n(&g_cdng_prev_boot_checked, 1u, __ATOMIC_RELEASE);
-        /* On RAW -> OFF, always clear S&Q shadow state & unlink cdng_sq_prev.bin */
+        /* on RAW -> OFF, always clear S&Q shadow state & unlink cdng_sq_prev.bin */
         __atomic_store_n(&g_cdng_sq_boot_checked, 1u, __ATOMIC_RELEASE);
         __atomic_store_n(&g_cdng_sq_boot_raw_on, 0u, __ATOMIC_RELEASE);
         __atomic_store_n(&g_cdng_sq_valid, 0u, __ATOMIC_RELEASE);
@@ -1727,11 +1762,12 @@ void cdng_prev_on_toggle_hook(uint32_t prev_en, uint32_t en, uint32_t prev_res) 
                 __atomic_store_n(&g_cdng_prev_shadow_dirty, 1u, __ATOMIC_RELEASE);
             }
         }
-        int legacy_dirty = (prev_en != 0u &&
+        int legacy_dirty = (slot0 && prev_en != 0u &&
                             !__atomic_load_n(&g_cdng_prev_snap_valid, __ATOMIC_ACQUIRE) &&
                             (prev_res == 1u || prev_res == 3u || prev_res == 5u ||
                              cdng_prev_mode_is_raw_og(og_movie_adapter_active_mode()))) ? 1 : 0;
-        int in_nm_live_off = (prev_en != 0u && og_live_movie_active() != 0 && !og_sq_mode_active()) ? 1 : 0;
+        int in_nm_live_off = (slot0 && prev_en != 0u &&
+                              og_live_movie_active() != 0 && !og_sq_mode_active()) ? 1 : 0;
         if (in_nm_live_off || legacy_dirty) {
             __atomic_store_n(&g_cdng_prev_shadow_dirty, 1u, __ATOMIC_RELEASE);
         }
@@ -1741,7 +1777,7 @@ void cdng_prev_on_toggle_hook(uint32_t prev_en, uint32_t en, uint32_t prev_res) 
         g_cdng_prev_pre_apsc_tries = 0u;
         g_cdng_prev_step2_apsc_tries = 0u;
         if (__atomic_load_n(&g_cdng_prev_shadow_dirty, __ATOMIC_ACQUIRE) == 0u) {
-            /* Non-live Still/Playback OFF->ON->OFF never applied a shadow carrier. */
+            /* Non-live Still/Playback or MR1..3 OFF->ON->OFF never applied a shadow carrier to MR0! */
             __atomic_store_n(&g_cdng_prev_snap_valid, 0u, __ATOMIC_RELEASE);
             __atomic_store_n(&g_cdng_prev_legacy_og_exit, 0u, __ATOMIC_RELEASE);
             __atomic_store_n(&g_cdng_prev_restore_pending, 0u, __ATOMIC_RELEASE);
@@ -1750,7 +1786,7 @@ void cdng_prev_on_toggle_hook(uint32_t prev_en, uint32_t en, uint32_t prev_res) 
             __atomic_store_n(&g_cdng_prev_legacy_og_exit, 0u, __ATOMIC_RELEASE);
             __atomic_store_n(&g_cdng_prev_restore_pending, 1u, __ATOMIC_RELEASE);
         } else if (legacy_dirty) {
-            /* Legacy upgrade fallback (<=v6.77 had RAW ON with no cdng_prev.bin on disk). */
+            /* Legacy upgrade fallback (when RAW ON has no cdng_prev.bin on disk). */
             __atomic_store_n(&g_cdng_prev_legacy_og_exit, 1u, __ATOMIC_RELEASE);
             __atomic_store_n(&g_cdng_prev_restore_pending, 1u, __ATOMIC_RELEASE);
         } else {
@@ -1766,13 +1802,12 @@ void cdng_prev_on_toggle_hook(uint32_t prev_en, uint32_t en, uint32_t prev_res) 
 
 /* Hook 2 (called from PH[26] ap_cdng_poll when !ap_cdng_is_recording() after disarm drains):
  *   - cur_en != 0: S&Q RAW-shadow arm/restore/observe engine (/setting/cdng_sq_prev.bin).
- *   - cur_en == 0: Normal Movie pre-RAW boot-resume probe & bounded restore (/setting/cdng_prev.bin). */
+ *   - cur_en == 0: Normal Movie pre-RAW boot-resume probe & bounded restore (/setting/cdng_prev.bin).
+ * Strictly guards MR0 snapshot capture, shadow_dirty, and restore against MR1..3! */
 __attribute__((visibility("default")))
 int cdng_prev_poll_step_hook(int live_movie) {
+    int slot0 = cdng_sq_is_slot0();
     if (ap_cdng_menu_get_mode() != 0u) {
-        if (live_movie && !og_sq_mode_active()) {
-            __atomic_store_n(&g_cdng_prev_shadow_dirty, 1u, __ATOMIC_RELEASE);
-        }
         if (!__atomic_load_n(&g_cdng_prev_boot_checked, __ATOMIC_ACQUIRE)) {
             cdng_prev_file_t disk;
             int disk_ok = cdng_prev_read_file(&disk);
@@ -1789,6 +1824,32 @@ int cdng_prev_poll_step_hook(int live_movie) {
                 __atomic_store_n(&g_cdng_prev_boot_checked, 1u, __ATOMIC_RELEASE);
             }
             __atomic_store_n(&g_cdng_prev_lock, 0u, __ATOMIC_RELEASE);
+        }
+        if (slot0 && live_movie && !og_sq_mode_active() &&
+            __atomic_load_n(&ad_mr_loading, __ATOMIC_ACQUIRE) == 0u &&
+            __atomic_load_n(&ad_mr_recall_pending, __ATOMIC_ACQUIRE) == 0u) {
+            /* If user toggled RAW ON while on MR1..3 and just returned to MR0 live Movie,
+             * load existing disk snapshot first; only if none exists on disk, lazily capture MR0's
+             * pre-RAW format BEFORE cdng_carrier_enforce_step() modifies it! */
+            if (!__atomic_load_n(&g_cdng_prev_snap_valid, __ATOMIC_ACQUIRE)) {
+                cdng_prev_file_t snap;
+                int from_disk = cdng_prev_read_file(&snap);
+                int have_snap = from_disk ? 1 : cdng_prev_capture_live(&snap);
+                if (have_snap) {
+                    while (__atomic_exchange_n(&g_cdng_prev_lock, 1u, __ATOMIC_ACQUIRE)) {}
+                    if (!__atomic_load_n(&g_cdng_prev_snap_valid, __ATOMIC_ACQUIRE) &&
+                        ap_cdng_menu_get_mode() != 0u) {
+                        cdng_prev_bcopy(&g_cdng_prev_snap, &snap, sizeof(snap));
+                        __atomic_store_n(&g_cdng_prev_snap_valid, 1u, __ATOMIC_RELEASE);
+                        if (!from_disk) {
+                            cdng_prev_write_file(&snap);
+                        }
+                        (void)__atomic_add_fetch(&g_cdng_mid34_ui_rev, 1u, __ATOMIC_ACQ_REL);
+                    }
+                    __atomic_store_n(&g_cdng_prev_lock, 0u, __ATOMIC_RELEASE);
+                }
+            }
+            __atomic_store_n(&g_cdng_prev_shadow_dirty, 1u, __ATOMIC_RELEASE);
         }
         return cdng_sq_poll_step(live_movie);
     }
@@ -1839,11 +1900,12 @@ int cdng_prev_poll_step_hook(int live_movie) {
 
     if (ap_cdng_is_recording())
         return 1;
-    /* Strictly require Normal Movie Live View (matching cdng_carrier_enforce_step): defers cleanly
-     * during Playback/Post-USB Menu (system_mode==4), Still/S&Q dial, and Photo Direct REC
-     * (never inspect ad_req_id here so S&Q auto-reconcile, MR recall, and
-     * Step 0/Step 1's own commits never abort an in-flight pre-RAW restore!). */
-    if (!live_movie || og_sq_mode_active()) {
+    /* Strictly require MR slot 0 Normal Movie Live View (matching cdng_carrier_enforce_step):
+     * defers cleanly during MR1..3, MR recall/loading, Playback/Post-USB Menu, Still/S&Q dial,
+     * and Photo Direct REC. */
+    if (!slot0 || !live_movie || og_sq_mode_active() ||
+        __atomic_load_n(&ad_mr_loading, __ATOMIC_ACQUIRE) != 0u ||
+        __atomic_load_n(&ad_mr_recall_pending, __ATOMIC_ACQUIRE) != 0u) {
         return 1;
     }
 
@@ -2026,7 +2088,7 @@ int cdng_prev_is_pending_hook(void) {
     }
     if (__atomic_load_n(&g_cdng_prev_restore_pending, __ATOMIC_ACQUIRE) == 0u)
         return 0;
-    if (og_sq_mode_active())
+    if (og_sq_mode_active() || !cdng_sq_is_slot0())
         return 0;
     return og_live_movie_active() ? 1 : 0;
 }
@@ -2096,7 +2158,8 @@ int cdng_raw_shadow_or_restore_active(void) {
 
 __attribute__((visibility("default")))
 void cdng_raw_on_nonlive_user_format_commit(void) {
-    if (__atomic_load_n(&g_cdng_user_mid34_commit_depth, __ATOMIC_ACQUIRE) == 0u ||
+    if (!cdng_sq_is_slot0() ||
+        __atomic_load_n(&g_cdng_user_mid34_commit_depth, __ATOMIC_ACQUIRE) == 0u ||
         ap_cdng_menu_get_mode() != 0u) {
         return;
     }
@@ -2118,8 +2181,7 @@ void cdng_raw_on_nonlive_user_format_commit(void) {
     }
 }
 
-/* User-initiated MID 34 commit attribution & live same-config slot restore:
- * Exact user MID 34 commit attribution on og_native_menu_commit @ 0x093a4744 (+0 B PH[26]).
+/* Exact user MID 34 commit attribution on og_native_menu_commit @ 0x093a4744 (+0 B PH[26]).
  * Forwards all x0..x7 inputs and full 64-bit x0 return register transparently (stock_commit @ 0x01cd2f18
  * is void in C++ and leaves &sp[0x28] in x0, which ALREADY ran sq_slots_restore_stock_hook synchronously!).
  * Every rejected path in og_native_menu_commit returns og_switch_result >= 2 (OG_SWITCH_BUSY=2..INVALID=12),
@@ -2199,7 +2261,8 @@ uint64_t cdng_og_native_menu_commit_entry_hook(uint64_t a0, uint64_t a1, uint64_
 __attribute__((visibility("default")))
 uint32_t cdng_get_menu_value_text_hook(void *menu_db, uint32_t pub_id, void *out_var_container) {
     if (pub_id == CDNG_MENU_PUB_FILE_FORMAT &&
-        ap_cdng_interlock_active() != 0 &&
+        cdng_raw_mid34_locked() != 0 &&
+        cdng_sq_is_slot0() != 0 &&
         __atomic_load_n(&g_cdng_prev_snap_valid, __ATOMIC_ACQUIRE) != 0u) {
         uint16_t saved_al = __atomic_load_n(&g_cdng_prev_snap.fmt_alias, __ATOMIC_RELAXED);
         const volatile uint32_t *ntsc_p = native_ntsc_get();

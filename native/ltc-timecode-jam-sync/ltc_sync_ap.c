@@ -1,5 +1,5 @@
 /*
- * ltc_sync_ap.c — Freestanding AArch64 AP Module for:
+ * ltc_sync_ap.c — Freestanding AArch64 AP Module:
  * 3.5mm Mic-In One-Shot SMPTE 12M LTC Timecode Jam-Sync (Sony ILCE-7M4 6.02).
  *
  * Deployed into Stage 1C PH[28] RX (0x09400000) / PH[29] RW (0x09420000), AP-only:
@@ -1615,13 +1615,20 @@ static void *ltc_sync_worker_impl(void *arg) {
     ltc_wr16_le(msg_mode + 0x06u, 1u);
     msg_mode[0x08u] = 1u; /* START */
 
-    if (!ltc_send_adt(msg_mode, sizeof(msg_mode)) ||
-        !ltc_wait_adt_reply(LTC_ADT_REP_STREAM_MODE, LTC_TMO_ADT_CMD_MS)) {
+    /* Mark adt_started=1 immediately once 0x1001(1) START is sent (BEFORE waiting for
+     * 0x2001 reply), so a >300 ms reply timeout still runs 0x1001(0) STOP & ltc_drain_adt_queue()
+     * with ZERO DMM unit leak! */
+    if (!ltc_send_adt(msg_mode, sizeof(msg_mode))) {
         final_err     = LTC_ERR_IPC;
         final_caution = LTC_CAUT_NO_LTC;
         goto cleanup;
     }
     adt_started = 1;
+    if (!ltc_wait_adt_reply(LTC_ADT_REP_STREAM_MODE, LTC_TMO_ADT_CMD_MS)) {
+        final_err     = LTC_ERR_IPC;
+        final_caution = LTC_CAUT_NO_LTC;
+        goto cleanup;
+    }
 
     /* 5. Bounded 2.5 s capture & dual-channel SMPTE 12M decode loop (real CLOCK_MONOTONIC budget) */
     uint64_t t_start_us = ltc_monotonic_us();
@@ -1837,7 +1844,7 @@ static void *ltc_sync_worker_impl(void *arg) {
         final_err       = LTC_ERR_NONE;
         final_caution   = LTC_CAUT_OK;
         __atomic_add_fetch(&g_ltc.sync_count, 1u, __ATOMIC_RELAXED);
-        /* Explicit LTC jam-sync supersedes any armed S&Q TC catch-up. */
+        /* Explicit LTC jam-sync supersedes any armed S&Q TC catch-up! */
         ltc_sq_tc_lock_acquire();
         uint32_t sq_st = __atomic_load_n(&g_ltc.sq_tc_state, __ATOMIC_RELAXED);
         if (sq_st == LTC_SQ_TC_FETCHING || sq_st == LTC_SQ_TC_ARMED ||

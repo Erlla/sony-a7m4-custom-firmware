@@ -1,21 +1,21 @@
-/* Milestone 1C (v6.36 — 100% Pure Native A7M4 Inline Menu Rows):
+/* Stage 1C (100% Pure Native A7M4 Inline Menu Rows):
  * appFw.so USB-C SSD Setup > USB Controls, Inline Read-Only SSD Name & Link Speed Rows,
  * Global USB Interlock, Menu Stay-Open on USB SSD Switch & Warm Suspend/Resume Quiesce.
  *
  * Compiled freestanding PIC (-mcpu=cortex_a53-neon-fp_armv8 -mgeneral-regs-only
  * -mno-outline-atomics -fpie -Os) and injected into PH[28] RX (0x9400000) /
- * PH[29] RW (0x9420000) of MAIN_704 appFw.so.
+ * PH[29] RW (0x9420000) of mainline appFw.so.
  *
  * Pure native menu footprint (ZERO popup screen, ZERO custom OSD overlay, ZERO dcal_ui hooks,
  * Shooting > Media > 摄像媒体设置 MID 190/191 left 100% untouched stock):
  *   1. Shared-memory IPC with /usr/ssh/usb_ssd_daemon (/tmp_wbshd/usb_ssd_state.bin)
- *      + real Movie recording_busy tracking via MAIN_704 port_trace_mpr_callback
+ *      + real Movie recording_busy tracking via mainline port_trace_mpr_callback
  *        (0x1006 MPR_STARTED -> busy=1; 0x1007/0x100a/0x1031 -> busy=0; Movie standby
  *        0x1030 no longer greys out Setup > USB > USB硬盘外录!).
  *   2. Single-port USB stack preservation (verified live on 6.29):
  *        - usb_is_supported_hook (@ 0x1c14cb0) & usb_is_visible_hook (@ 0x1c14b90) return 0
  *          strictly for id == 0x449, preserving stock single-port A7M4 USB MSC/MTP/Remote!
- *   3. Menu stay-open on USB SSD media change (v6.30 + v6.34 scr7001_1001..1005 0x2d4..0x2d7/0x2ed):
+ *   3. Menu stay-open on USB SSD media change (scr7001_1001..1005 0x2d4..0x2d7/0x2ed):
  *        - Hooks the 4 callers (0x1ba8e2c/0x1ba8fac/0x1ba9178/0x1ba92f0) of
  *          master_input_eventgp_media_screen_screengp_Other_controller::open_screen (0x1b97d78)
  *          so toggling USB硬盘外录, switching target slot, or plugging/unplugging SSD inside
@@ -47,14 +47,16 @@
 #include "usb_ssd_proto.h"
 
 /* Linux AArch64 syscalls */
-#define SYS_openat    56L
-#define SYS_close     57L
-#define SYS_futex     98L
-#define SYS_nanosleep 101L
-#define SYS_munmap    215L
-#define SYS_mmap      222L
+#define SYS_openat        56L
+#define SYS_close         57L
+#define SYS_futex         98L
+#define SYS_nanosleep     101L
+#define SYS_clock_gettime 113L
+#define SYS_munmap        215L
+#define SYS_mmap          222L
+#define CLOCK_MONOTONIC_VAL 1L
 
-/* v6.71: cross-process (NON-private) FUTEX_WAKE on st->cmd_seq so usb_ssd_daemon, which now blocks
+/* cross-process (NON-private) FUTEX_WAKE on st->cmd_seq so usb_ssd_daemon, which now blocks
  * in FUTEX_WAIT instead of a 20/50 ms usleep mailbox poll, handles menu/lifecycle commands in < 1 ms.
  * usb_ssd_state.bin is a MAP_SHARED tmpfs file shared with another process -> FUTEX_PRIVATE_FLAG
  * must NOT be set. */
@@ -84,16 +86,17 @@
 #define USB_INHIBIT_CAUTION_ID      0x0395u
 #define USB_SSD_NAME_MAX_CHARS      24u
 
-/* Stock / MAIN_704 external bindings (resolved PC-relatively via linker script; hidden = zero GOT) */
+/* Stock / mainline external bindings (resolved PC-relatively via linker script; hidden = zero GOT) */
 #pragma GCC visibility push(hidden)
 extern void prev_usb_inhibit_caution_get_data(void *mgr, void *arg1, void *out_buf);
 extern void prev_usb_inhibit_caution_clear(void *mgr, uint32_t id);
+extern void cdng_inhibit_caution_clear_hook(void *mgr, uint32_t id); /* head of 0x0395 chain */
 extern void native_inhibit_caution_set(void *mgr, const uint16_t *cid);
-extern void stock_inhibit_caution_clear(void *mgr, uint32_t id);
 extern void *native_caution_mgr_ptr; /* *(void**)0x75aabb8 */
 
 extern void main_trace_mpr_callback(const uint32_t *payload, uint32_t id); /* 0x93a0510 */
 extern void main_cp_power_suspend(void);                                   /* og_cp_power_suspend */
+extern void me_dbl_quiesce_for_power_off(void);                            /* PH[28] me_dbl_ap.c */
 extern int  ap_cdng_is_recording(void);                                    /* ap_cdng_is_recording */
 extern uint32_t stock_get_menu_value_text(void *menu_db, uint32_t mid,
                                           void *out_var_container);        /* 0x1c07fd0 */
@@ -121,7 +124,10 @@ extern uint8_t usb_menu_045e_leaf_va; /* 0x5960400 */
 static volatile usb_ssd_state_t *g_state;
 static volatile uint32_t g_usb_caution_kind; /* 0=none, 1=usb_lock, 2=slot_off */
 static volatile uint32_t g_usb_suppress_exit_cnt; /* recent toggle-OFF / slot-switch media events */
-static uint32_t g_rec_busy_local;
+static volatile uint32_t g_rec_busy_local;
+static volatile uint32_t g_usb_cmd_lock;     /* pure ARMv8.0 LL/SC mailbox spinlock */
+static uint32_t g_usb_last_set_op;           /* set()+commit() dedup (guarded by g_usb_cmd_lock) */
+static uint32_t g_usb_last_set_arg;
 
 /* Pure uint32_t inhibit caution string table (zero pointers / zero relocs; indexed by kind - 1) */
 static const uint32_t usb_caution_sids[2][4] = {
@@ -263,7 +269,8 @@ static volatile usb_ssd_state_t *usb_ap_get_state(void)
 
     if (mapped && mapped->magic == USB_SSD_STATE_MAGIC &&
         mapped->version == USB_SSD_STATE_VERSION) {
-        if (g_rec_busy_local) {
+        if (__atomic_load_n(&g_rec_busy_local, __ATOMIC_ACQUIRE) != 0u ||
+            ap_cdng_is_recording() != 0) {
             __atomic_store_n(&mapped->recording_busy, 1u, __ATOMIC_RELEASE);
         }
         return mapped;
@@ -279,10 +286,67 @@ static int usb_ap_is_enabled(void)
 
 static int usb_ap_is_recording(void)
 {
-    if (g_rec_busy_local) return 1;
-    if (ap_cdng_is_recording()) return 1;
+    if (__atomic_load_n(&g_rec_busy_local, __ATOMIC_ACQUIRE) != 0u) return 1;
+    if (ap_cdng_is_recording() != 0) return 1;
     volatile usb_ssd_state_t *st = usb_ap_get_state();
-    return (st && st->recording_busy != 0u) ? 1 : 0;
+    return (st && __atomic_load_n(&st->recording_busy, __ATOMIC_ACQUIRE) != 0u) ? 1 : 0;
+}
+
+typedef struct {
+    long tv_sec;
+    long tv_nsec;
+} usb_timespec_t;
+
+/* Pure ARMv8.0-A LL/SC CAS (ldaxr/stlxr/clrex, 0 LSE, 0 FP/SIMD). */
+static inline int usb_cas_u32(volatile uint32_t *ptr, uint32_t expected, uint32_t desired)
+{
+    uint32_t cur, status;
+    __asm__ volatile(
+        "1:\n"
+        "  ldaxr %w0, [%2]\n"
+        "  cmp   %w0, %w3\n"
+        "  b.ne  2f\n"
+        "  stlxr %w1, %w4, [%2]\n"
+        "  cbnz  %w1, 1b\n"
+        "  mov   %w1, #1\n"
+        "  b     3f\n"
+        "2:\n"
+        "  clrex\n"
+        "  mov   %w1, #0\n"
+        "3:\n"
+        : "=&r"(cur), "=&r"(status)
+        : "r"(ptr), "r"(expected), "r"(desired)
+        : "cc", "memory"
+    );
+    return (int)status;
+}
+
+/* Pure ARMv8.0-A LL/SC spinlock (0 LSE) serializing shared mailbox writes,
+ * with 64-yield fast path -> 1 ms nanosleep backoff so a contended AP thread
+ * never busy-spins / priority-inverts while another AP thread waits up to 100 ms. */
+__attribute__((noinline))
+static void usb_cmd_lock_acquire(void)
+{
+    uint32_t spins = 0u;
+    usb_timespec_t ts1;
+    ts1.tv_sec = 0;
+    ts1.tv_nsec = 1000000L; /* 1 ms */
+    for (;;) {
+        if (usb_cas_u32(&g_usb_cmd_lock, 0u, 1u)) {
+            return;
+        }
+        if (spins < 64u) {
+            spins++;
+            __asm__ volatile("yield" ::: "memory");
+        } else {
+            (void)raw_syscall4(SYS_nanosleep, (long)&ts1, 0L, 0L, 0L);
+        }
+    }
+}
+
+static void usb_cmd_lock_release(void)
+{
+    __atomic_store_n(&g_usb_cmd_lock, 0u, __ATOMIC_RELEASE);
 }
 
 static void usb_ap_wake_daemon(volatile usb_ssd_state_t *st)
@@ -291,24 +355,132 @@ static void usb_ap_wake_daemon(volatile usb_ssd_state_t *st)
                        USB_FUTEX_WAKE_ALL_VAL, 0L, 0L, 0L);
 }
 
+static uint64_t usb_mono_ms(int *ok_out)
+{
+    usb_timespec_t ts;
+    ts.tv_sec = 0;
+    ts.tv_nsec = 0;
+    if (raw_syscall4(SYS_clock_gettime, CLOCK_MONOTONIC_VAL, (long)&ts, 0L, 0L) != 0L ||
+        ts.tv_sec < 0 || ts.tv_nsec < 0) {
+        if (ok_out) *ok_out = 0;
+        return 0ULL;
+    }
+    if (ok_out) *ok_out = 1;
+    return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)ts.tv_nsec / 1000000ULL;
+}
+
+/* True cross-process even/odd seqlock on st->cmd_seq (ABI unchanged, 0 LSE, noinline):
+ *   1) Fast path (64 iters): claim even -> odd via ARMv8.0 LL/SC CAS (ldaxr/stlxr); yield if odd.
+ *   2) Slow path (single while(!claimed) loop mirroring daemon_post_cmd):
+ *      - Even cur: reset odd-tracking state and attempt normal even -> odd LL/SC CAS.
+ *      - Odd cur: track (observed_odd, odd_since_ms, have_clk, stale_ticks); reset timer on any
+ *        new odd value so back-to-back live writers or winning concurrent recoverers are NEVER stomped.
+ *      - Only after the exact same odd cur persists >= 100 ms (monotonic clock with backward-clock
+ *        guard; strictly else-branch >= 100 non-EINTR 1 ms sleeps ONLY when CLOCK_MONOTONIC fails)
+ *        attempt crashed-odd LL/SC CAS cur -> ((cur + 2u) | 1u) (0xFFFFFFFF -> 1u), retrying cleanly
+ *        on CAS fail with ZERO blind-stomp fallback.
+ *   3) dmb ish -> write (cmd_op, cmd_arg) -> dmb ish -> stlr(even) (wrapping 0 -> 2). */
+__attribute__((noinline))
+static uint32_t usb_ap_enqueue_cmd_locked(volatile usb_ssd_state_t *st, uint32_t op, uint32_t arg)
+{
+    uint32_t odd = 0u;
+    int claimed = 0;
+
+    for (uint32_t i = 0u; i < 64u; i++) {
+        uint32_t cur = __atomic_load_n(&st->cmd_seq, __ATOMIC_ACQUIRE);
+        if ((cur & 1u) == 0u) {
+            uint32_t cand = cur + 1u;
+            if (usb_cas_u32(&st->cmd_seq, cur, cand)) {
+                odd = cand;
+                claimed = 1;
+                break;
+            }
+        } else {
+            __asm__ volatile("yield" ::: "memory");
+        }
+    }
+
+    int have_odd = 0;
+    uint32_t observed_odd = 0u;
+    int have_clk = 0;
+    uint64_t odd_since_ms = 0ULL;
+    uint32_t stale_ticks = 0u;
+    usb_timespec_t ts1;
+    ts1.tv_sec = 0;
+    ts1.tv_nsec = 1000000L; /* 1 ms */
+
+    while (!claimed) {
+        uint32_t cur = __atomic_load_n(&st->cmd_seq, __ATOMIC_ACQUIRE);
+        if ((cur & 1u) == 0u) {
+            have_odd = 0;
+            stale_ticks = 0u;
+            uint32_t cand = cur + 1u;
+            if (usb_cas_u32(&st->cmd_seq, cur, cand)) {
+                odd = cand;
+                claimed = 1;
+                break;
+            }
+            continue;
+        }
+
+        uint32_t stalled = 0u;
+        if (!have_odd || cur != observed_odd) {
+            observed_odd = cur;
+            odd_since_ms = usb_mono_ms(&have_clk);
+            stale_ticks = 0u;
+            have_odd = 1;
+        } else {
+            int ok_now = 0;
+            uint64_t now_ms = usb_mono_ms(&ok_now);
+            if (have_clk && ok_now) {
+                if (now_ms < odd_since_ms) {
+                    odd_since_ms = now_ms;
+                } else if ((now_ms - odd_since_ms) >= 100ULL) {
+                    stalled = 1u;
+                }
+            } else {
+                if (stale_ticks >= 100u) {
+                    stalled = 1u;
+                }
+            }
+        }
+
+        if (stalled) {
+            uint32_t rec_odd = (cur + 2u) | 1u;
+            if (usb_cas_u32(&st->cmd_seq, cur, rec_odd)) {
+                odd = rec_odd;
+                claimed = 1;
+                break;
+            }
+            continue;
+        }
+
+        long slp_rc = raw_syscall4(SYS_nanosleep, (long)&ts1, 0L, 0L, 0L);
+        if (slp_rc != -4L && stale_ticks < 100u) {
+            stale_ticks++;
+        }
+    }
+
+    __asm__ volatile("dmb ish" ::: "memory");
+    st->cmd_op = op;
+    st->cmd_arg = arg;
+    __asm__ volatile("dmb ish" ::: "memory");
+    uint32_t even = odd + 1u;
+    if (even == 0u) even = 2u;
+    __atomic_store_n(&st->cmd_seq, even, __ATOMIC_RELEASE);
+    return even;
+}
+
 static int usb_ap_send_cmd(uint32_t op, uint32_t arg)
 {
     volatile usb_ssd_state_t *st = usb_ap_get_state();
     if (!st) return -1;
-    st->cmd_op = op;
-    st->cmd_arg = arg;
-    __asm__ volatile("dmb ish" ::: "memory");
-    uint32_t next_seq = st->cmd_seq + 1u;
-    if (next_seq == 0u) next_seq = 1u;
-    __atomic_store_n(&st->cmd_seq, next_seq, __ATOMIC_RELEASE);
+    usb_cmd_lock_acquire();
+    (void)usb_ap_enqueue_cmd_locked(st, op, arg);
+    usb_cmd_lock_release();
     usb_ap_wake_daemon(st);
     return 0;
 }
-
-typedef struct {
-    long tv_sec;
-    long tv_nsec;
-} usb_timespec_t;
 
 /* Send mailbox command and wait synchronously (10ms nanosleep ticks) until daemon ACKs
  * or timeout_ms elapses. Bounded so power-off can never hang if daemon is absent. */
@@ -316,12 +488,9 @@ static int usb_ap_send_cmd_sync(uint32_t op, uint32_t arg, uint32_t timeout_ms)
 {
     volatile usb_ssd_state_t *st = usb_ap_get_state();
     if (!st) return -1;
-    st->cmd_op = op;
-    st->cmd_arg = arg;
-    __asm__ volatile("dmb ish" ::: "memory");
-    uint32_t next_seq = st->cmd_seq + 1u;
-    if (next_seq == 0u) next_seq = 1u;
-    __atomic_store_n(&st->cmd_seq, next_seq, __ATOMIC_RELEASE);
+    usb_cmd_lock_acquire();
+    uint32_t next_seq = usb_ap_enqueue_cmd_locked(st, op, arg);
+    usb_cmd_lock_release();
     usb_ap_wake_daemon(st);
 
     uint32_t max_ticks = (timeout_ms + 9u) / 10u;
@@ -329,7 +498,8 @@ static int usb_ap_send_cmd_sync(uint32_t op, uint32_t arg, uint32_t timeout_ms)
     ts.tv_sec = 0;
     ts.tv_nsec = 10000000L; /* 10 ms */
     for (uint32_t i = 0u; i < max_ticks; i++) {
-        if (__atomic_load_n(&st->cmd_ack_seq, __ATOMIC_ACQUIRE) == next_seq) {
+        uint32_t ack = __atomic_load_n(&st->cmd_ack_seq, __ATOMIC_ACQUIRE);
+        if (ack == next_seq) {
             return st->cmd_result;
         }
         (void)raw_syscall4(SYS_nanosleep, (long)&ts, 0L, 0L, 0L);
@@ -337,22 +507,81 @@ static int usb_ap_send_cmd_sync(uint32_t op, uint32_t arg, uint32_t timeout_ms)
     return (__atomic_load_n(&st->cmd_ack_seq, __ATOMIC_ACQUIRE) == next_seq) ? st->cmd_result : -110;
 }
 
+/* Serialized menu command dispatch with set()+commit() deduplication under g_usb_cmd_lock. */
+static void usb_menu_dispatch_cmd(uint32_t op, uint32_t arg, int from_commit)
+{
+    volatile usb_ssd_state_t *st = usb_ap_get_state();
+    if (!st) return;
+
+    usb_cmd_lock_acquire();
+    if (from_commit) {
+        if (g_usb_last_set_op == op && g_usb_last_set_arg == arg) {
+            g_usb_last_set_op = 0u;
+            g_usb_last_set_arg = 0u;
+            usb_cmd_lock_release();
+            return;
+        }
+        g_usb_last_set_op = 0u;
+        g_usb_last_set_arg = 0u;
+    }
+
+    uint32_t seq1 = __atomic_load_n(&st->cmd_seq, __ATOMIC_ACQUIRE);
+    uint32_t ack_seq = __atomic_load_n(&st->cmd_ack_seq, __ATOMIC_ACQUIRE);
+    int same_inflight = 0;
+    int already_in_state = 0;
+    if ((seq1 & 1u) == 0u) {
+        if (seq1 != ack_seq) {
+            uint32_t cur_op = st->cmd_op;
+            uint32_t cur_arg = st->cmd_arg;
+            __asm__ volatile("dmb ish" ::: "memory");
+            uint32_t seq2 = __atomic_load_n(&st->cmd_seq, __ATOMIC_ACQUIRE);
+            if (seq1 == seq2 && cur_op == op && cur_arg == arg) {
+                same_inflight = 1;
+            }
+        } else {
+            if (op == USB_SSD_CMD_SET_ENABLE) {
+                already_in_state = ((st->enabled != 0u) == (arg != 0u)) ? 1 : 0;
+            } else if (op == USB_SSD_CMD_SET_SLOT) {
+                already_in_state = (st->target_slot == (uint8_t)arg) ? 1 : 0;
+            }
+        }
+    }
+    if (same_inflight || already_in_state) {
+        if (!from_commit) {
+            g_usb_last_set_op = op;
+            g_usb_last_set_arg = arg;
+        }
+        usb_cmd_lock_release();
+        return;
+    }
+
+    if (!from_commit) {
+        g_usb_last_set_op = op;
+        g_usb_last_set_arg = arg;
+    }
+    if (op == USB_SSD_CMD_SET_SLOT || (op == USB_SSD_CMD_SET_ENABLE && arg == 0u)) {
+        __atomic_store_n(&g_usb_suppress_exit_cnt, 4u, __ATOMIC_RELEASE);
+    }
+    (void)usb_ap_enqueue_cmd_locked(st, op, arg);
+    usb_cmd_lock_release();
+    usb_ap_wake_daemon(st);
+}
+
 /* Warm Suspend / Resume lifecycle hooks (vtable .rela.dyn replacements):
  *   - sequence_power_off::run (vtable 0x59cd9f8 -> 0x34b84b0):
- *       1) Quiesce MAIN_704/CinemaDNG via main_cp_power_suspend() (og_cp_power_suspend(),
- *          100% idempotent with 0x34b84dc -> port_seq_power_off_enter inside stock run)
- *          STRICTLY FIRST so CinemaDNG stops and closes all PrFILE2/block handles cleanly.
- *       2) Synchronously quiesce SSD/xHCI/DWC3/Beets back to 100% stock Sink/Device
- *          BEFORE Sony enters Warm Suspend-to-RAM (warm.mode=2).
- *       3) Chain to stock_sequence_power_off_run(self).
- *   - sequence_power_on::run (0x59cdb10) & sequence_power_off_cancel::run (0x59cdac0):
- *     re-arm Beets DRP/Host AFTER Sony's power-on USB init completes. */
+ *       1) Quiesce mainline/CinemaDNG via main_cp_power_suspend() FIRST.
+ *       2) Quiesce any in-flight Double Exposure blend / PrFILE2 / sidb::Flush worker
+ *          BEFORE USB_SSD_CMD_SUSPEND tears down /dev/sda.
+ *       3) Synchronously quiesce SSD/xHCI/DWC3/Beets back to 100% stock Sink/Device
+ *          with 5000 ms timeout (matching daemon's CinemaDNG+MP4 flush window).
+ *       4) Chain to stock_sequence_power_off_run(self). */
 __attribute__((visibility("default")))
 void usb_power_off_run_hook(void *self)
 {
     main_cp_power_suspend();
+    me_dbl_quiesce_for_power_off();
     if (usb_ap_is_enabled()) {
-        (void)usb_ap_send_cmd_sync(USB_SSD_CMD_SUSPEND, 0u, 2000u);
+        (void)usb_ap_send_cmd_sync(USB_SSD_CMD_SUSPEND, 0u, 5000u);
     }
     stock_sequence_power_off_run(self);
 }
@@ -375,11 +604,11 @@ void usb_power_off_cancel_run_hook(void *self)
     }
 }
 
-/* Real Movie recording start/stop hook chained onto MAIN_704 port_trace_mpr_callback (0x93a0510):
+/* Real Movie recording start/stop hook chained onto mainline port_trace_mpr_callback (0x93a0510):
  *   - 0x1006 (MPR_STARTED) with payload[2] == 0 -> recording_busy = 1
- *   - 0x1007 (MPR_STOPPED) / 0x100a (MPR_ALL_WRITTEN) / 0x1031 (MPR_EXIT_REC) -> recording_busy = 0
- *   - 0x1030 (MPR_ENTER_REC = Movie standby mode) is NOT hooked, so Setup > USB > USB硬盘外录
- *     remains freely toggleable in Movie standby mode! */
+ *   - 0x100a (MPR_ALL_WRITTEN) / 0x1031 (MPR_EXIT_REC) -> recording_busy = 0 (NOT prematurely
+ *     on 0x1007 MPR_STOPPED while MP4 tail is still flushing to SSD!). Also preserves busy=1 if
+ *     ap_cdng_is_recording() is active! */
 __attribute__((visibility("default")))
 void usb_trace_mpr_callback_hook(const uint32_t *payload, uint32_t id)
 {
@@ -388,14 +617,15 @@ void usb_trace_mpr_callback_hook(const uint32_t *payload, uint32_t id)
         if (payload && payload[2] == 0u) {
             next_busy = 1u;
         }
-    } else if (id == 0x1007u || id == 0x100au || id == 0x1031u) {
+    } else if (id == 0x100au || id == 0x1031u) {
         next_busy = 0u;
     }
     if (next_busy <= 1u) {
-        g_rec_busy_local = next_busy;
+        __atomic_store_n(&g_rec_busy_local, next_busy, __ATOMIC_RELEASE);
         volatile usb_ssd_state_t *st = usb_ap_get_state();
         if (st) {
-            __atomic_store_n(&st->recording_busy, next_busy, __ATOMIC_RELEASE);
+            uint32_t shm_busy = (next_busy != 0u || ap_cdng_is_recording() != 0) ? 1u : 0u;
+            __atomic_store_n(&st->recording_busy, shm_busy, __ATOMIC_RELEASE);
         }
     }
     main_trace_mpr_callback(payload, id);
@@ -422,13 +652,10 @@ __attribute__((visibility("default")))
 void usb_menu_045d_set(uint32_t raw)
 {
     if (raw == 1u) {
-        if (!usb_ap_is_enabled()) {
-            (void)usb_ap_send_cmd(USB_SSD_CMD_SET_ENABLE, 1u);
-        }
+        usb_menu_dispatch_cmd(USB_SSD_CMD_SET_ENABLE, 1u, 0);
     } else if (raw == 0u) {
         if (!usb_ap_is_recording()) {
-            __atomic_store_n(&g_usb_suppress_exit_cnt, 4u, __ATOMIC_RELEASE);
-            (void)usb_ap_send_cmd(USB_SSD_CMD_SET_ENABLE, 0u);
+            usb_menu_dispatch_cmd(USB_SSD_CMD_SET_ENABLE, 0u, 0);
         }
     }
 }
@@ -437,13 +664,10 @@ __attribute__((visibility("default")))
 void usb_menu_045d_commit(uint32_t alias)
 {
     if (alias == 0xd6bu) {
-        if (!usb_ap_is_enabled()) {
-            (void)usb_ap_send_cmd(USB_SSD_CMD_SET_ENABLE, 1u);
-        }
+        usb_menu_dispatch_cmd(USB_SSD_CMD_SET_ENABLE, 1u, 1);
     } else if (alias == 0xd6cu) {
         if (!usb_ap_is_recording()) {
-            __atomic_store_n(&g_usb_suppress_exit_cnt, 4u, __ATOMIC_RELEASE);
-            (void)usb_ap_send_cmd(USB_SSD_CMD_SET_ENABLE, 0u);
+            usb_menu_dispatch_cmd(USB_SSD_CMD_SET_ENABLE, 0u, 1);
         }
     }
 }
@@ -471,8 +695,7 @@ void usb_menu_045c_set(uint32_t raw)
 {
     if (!usb_ap_is_enabled() || usb_ap_is_recording()) return;
     if (raw <= 1u) {
-        __atomic_store_n(&g_usb_suppress_exit_cnt, 4u, __ATOMIC_RELEASE);
-        (void)usb_ap_send_cmd(USB_SSD_CMD_SET_SLOT, raw);
+        usb_menu_dispatch_cmd(USB_SSD_CMD_SET_SLOT, raw, 0);
     }
 }
 
@@ -481,11 +704,9 @@ void usb_menu_045c_commit(uint32_t alias)
 {
     if (!usb_ap_is_enabled() || usb_ap_is_recording()) return;
     if (alias == 0xd65u) {
-        __atomic_store_n(&g_usb_suppress_exit_cnt, 4u, __ATOMIC_RELEASE);
-        (void)usb_ap_send_cmd(USB_SSD_CMD_SET_SLOT, 0u);
+        usb_menu_dispatch_cmd(USB_SSD_CMD_SET_SLOT, 0u, 1);
     } else if (alias == 0xd66u) {
-        __atomic_store_n(&g_usb_suppress_exit_cnt, 4u, __ATOMIC_RELEASE);
-        (void)usb_ap_send_cmd(USB_SSD_CMD_SET_SLOT, 1u);
+        usb_menu_dispatch_cmd(USB_SSD_CMD_SET_SLOT, 1u, 1);
     }
 }
 
@@ -796,9 +1017,8 @@ static int trigger_usb_inhibit_caution(uint32_t kind)
     void *mgr = native_caution_mgr_ptr;
     if (!mgr) return 0;
     uint16_t cid = (uint16_t)USB_INHIBIT_CAUTION_ID;
-    if (*(const uint16_t *)((const uint8_t *)mgr + 0x18u) == cid) {
-        stock_inhibit_caution_clear(mgr, (uint32_t)cid);
-    }
+    /* Clear ALL upstream + downstream shared 0x0395 owners via head of chain. */
+    cdng_inhibit_caution_clear_hook(mgr, (uint32_t)cid);
     __atomic_store_n(&g_usb_caution_kind, kind, __ATOMIC_RELEASE);
     native_inhibit_caution_set(mgr, &cid);
     return 1;

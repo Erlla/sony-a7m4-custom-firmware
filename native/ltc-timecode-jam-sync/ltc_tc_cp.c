@@ -29,8 +29,9 @@
 
 /* Disassembly-verified A7M4 6.02 CP InfraBB TC / StateManager globals (read-only!) */
 #define LTC_TC_CP_LIVE_VA       0x0106B078u /* 5 x u32: hh, mm, ss, ff, half_step (0x005fd046 / 0x001bf4f0) */
-#define LTC_TC_CP_MODE_VA       0x0121FCC0u /* u32 sTCMode: 1=RecRun, 2=FreeRun (0x001bf908 / 0x001c07b4) */
+#define LTC_TC_CP_MODE_VA       0x0121FCC0u /* u32 sTCMode: 1=RecRun, 2=FreeRun, 3=DF-forced (0x005fd09c) */
 #define LTC_TC_CP_FPS_IDX_VA    0x0121FCC4u /* u32 fps_idx: 0/1=60p/50p, 2/3=30p/25p, 4=24p (0x005fd052) */
+#define LTC_TC_CP_DF_VA         0x0121FCD0u /* u32 sDropFrame: 0=DF enabled, !=0=NDF (0x005fd0ae) */
 #define LTC_TC_CP_SQ_FLAG_VA    0x00F58100u /* u32 StateManager+8 (0x00600428=0x00f580f8, 0x0060047c=[r0,#8]) */
 
 /* Locked 0xE9 "LTCT" wire protocol constants */
@@ -43,6 +44,8 @@
 #define LTC_CP_REQ_LEN          16u
 #define LTC_CP_REP_LEN          32u
 #define LTC_CP_TEAR_RETRIES     4u
+#define LTC_CP_SPIN_PASS_ITERS  64u  /* SMP spacing between Pass 1 & Pass 2 (>10x 0x005fd046 window) */
+#define LTC_CP_SPIN_BDRY_ITERS  128u /* Extra spacing for boundary confirm (half_step==0 / HH:00:00:00) */
 
 /* Verified A7M4 CP OSAL Thumb helpers (matching lenswb_cp.c & vfx_mlut.c) */
 #define LTC_OSAL_VALLOC_VA      0x004CC3ADu /* int (u32 dst_q, void **out, u32 sz, u32 wait_flg) */
@@ -71,6 +74,117 @@ static inline struct ltc_tc_cp_state *ltc_tc_state(void) {
 
 static inline void ltc_dmb_sy(void) {
     __asm__ volatile("dmb sy" ::: "memory");
+}
+
+static inline uint32_t ltc_irq_save(void) {
+    uint32_t cpsr;
+    __asm__ volatile(
+        "mrs %0, cpsr\n\t"
+        "cpsid i\n\t"
+        : "=r"(cpsr)
+        :
+        : "memory"
+    );
+    return cpsr;
+}
+
+static inline void ltc_irq_restore(uint32_t cpsr) {
+    __asm__ volatile(
+        "msr cpsr_c, %0\n\t"
+        :
+        : "r"(cpsr)
+        : "memory"
+    );
+}
+
+static void ltc_spin_delay(uint32_t iters) {
+    for (uint32_t i = 0u; i < iters; ++i) {
+        __asm__ volatile("nop" ::: "memory");
+    }
+    ltc_dmb_sy();
+}
+
+typedef struct {
+    uint32_t hh;
+    uint32_t mm;
+    uint32_t ss;
+    uint32_t ff;
+    uint32_t half_step;
+    uint32_t s_tc_mode;
+    uint32_t fps_idx;
+    uint32_t s_drop_frame;
+    uint32_t sq_flag;
+} ltc_tc_snapshot_t;
+
+/* Atomically snapshot ALL 9 read-only TC & InfraBB metadata words under local IRQ mask.
+ * Local IRQ mask prevents same-core ISR preemption during the 9-word load; IRQs are ALWAYS
+ * restored immediately before any inter-pass SMP spacing delay so a same-core TC task cannot
+ * be starved. */
+static void ltc_read_snapshot(ltc_tc_snapshot_t *out) {
+    const volatile uint32_t *tc = (const volatile uint32_t *)(uintptr_t)LTC_TC_CP_LIVE_VA;
+    uint32_t cpsr = ltc_irq_save();
+    ltc_dmb_sy();
+    out->hh           = tc[0];
+    out->mm           = tc[1];
+    out->ss           = tc[2];
+    out->ff           = tc[3];
+    out->half_step    = tc[4];
+    out->s_tc_mode    = *(const volatile uint32_t *)(uintptr_t)LTC_TC_CP_MODE_VA;
+    out->fps_idx      = *(const volatile uint32_t *)(uintptr_t)LTC_TC_CP_FPS_IDX_VA;
+    out->s_drop_frame = *(const volatile uint32_t *)(uintptr_t)LTC_TC_CP_DF_VA;
+    out->sq_flag      = *(const volatile uint32_t *)(uintptr_t)LTC_TC_CP_SQ_FLAG_VA;
+    ltc_dmb_sy();
+    ltc_irq_restore(cpsr);
+}
+
+static uint32_t ltc_snap_eq(const ltc_tc_snapshot_t *a, const ltc_tc_snapshot_t *b) {
+    return (a->hh == b->hh &&
+            a->mm == b->mm &&
+            a->ss == b->ss &&
+            a->ff == b->ff &&
+            a->half_step == b->half_step &&
+            a->s_tc_mode == b->s_tc_mode &&
+            a->fps_idx == b->fps_idx &&
+            a->s_drop_frame == b->s_drop_frame &&
+            a->sq_flag == b->sq_flag) ? 1u : 0u;
+}
+
+/* Exact fps_idx-specific ff upper bound matching stock 0x00bb6d1c = {29, 24, 29, 24} + 23. */
+static uint32_t ltc_max_ff_for_fps(uint32_t fps_idx) {
+    if (fps_idx == 0u || fps_idx == 2u) return 30u; /* 60p / 30p: 0..29 */
+    if (fps_idx == 1u || fps_idx == 3u) return 25u; /* 50p / 25p: 0..24 */
+    if (fps_idx == 4u)                  return 24u; /* 24p:       0..23 */
+    return 0u;
+}
+
+/* Detect stock 0x005fd3aa..0x005fd3e2 illegal DF non-10th-minute intermediate state (HH:MM:00:00/01).
+ * Matches stock 0x005fd09c..0x005fd0c0 DF predicate: (fps_idx in {0, 2}) && (sTCMode==3 || sDropFrame==0).
+ * Uses shift/sub loop instead of % to guarantee ZERO libgcc __aeabi_uidivmod helpers. */
+static uint32_t ltc_is_illegal_df_torn(const ltc_tc_snapshot_t *s) {
+    if ((s->fps_idx != 0u && s->fps_idx != 2u) || s->ss != 0u || s->ff >= 2u || s->mm >= 60u) {
+        return 0u;
+    }
+    if (s->s_tc_mode != 3u && s->s_drop_frame != 0u) {
+        return 0u;
+    }
+    uint32_t m10 = s->mm;
+    while (m10 >= 10u) {
+        m10 -= 10u;
+    }
+    return (m10 != 0u) ? 1u : 0u;
+}
+
+/* Valid-looking intermediate states exposed by stock 0x005fd046..0x005fd3fa:
+ *   - 50p/60p even field (0x005fd07c clears half_step=0 12+ insns before 0x005fd38a ff++)
+ *   - Hour / midnight rollover (0x005fd3aa stores ff=0,ss=0,mm=0 6 insns before 0x005fd3f8 hh++) */
+static uint32_t ltc_is_boundary_risk(const ltc_tc_snapshot_t *s) {
+    if (s->fps_idx <= 1u && s->half_step == 0u) {
+        return 1u;
+    }
+    if (s->mm == 0u && s->ss == 0u && s->ff == 0u) {
+        return 1u;
+    }
+    return 0u;
 }
 
 static uint32_t ltc_get32(const uint8_t *p) {
@@ -147,41 +261,56 @@ uint32_t ltc_tc_cp_handle_rx(const uint8_t *msg, uint32_t src) {
     st->last_seq = seq;
     st->last_src = src;
 
-    /* Lock-free 2-pass tear-free read of live binary TC at 0x0106b078..0x0106b088 (max 4 retries). */
-    const volatile uint32_t *tc = (const volatile uint32_t *)(uintptr_t)LTC_TC_CP_LIVE_VA;
-    uint32_t a0 = tc[0];
-    uint32_t a1 = tc[1];
-    uint32_t a2 = tc[2];
-    uint32_t a3 = tc[3];
-    uint32_t a4 = tc[4];
-    ltc_dmb_sy();
+    /* Hardened lock-free multi-pass tear-free read of live binary TC (0x0106b078..0x0106b088)
+     * AND metadata (sTCMode / fps_idx / sDropFrame / sq_flag) inside the same retry loop:
+     *   - Each snapshot is locally IRQ-masked (~15 ns) and immediately unmasked before spacing.
+     *   - Inter-pass SMP spacing spans >10x stock 0x005fd046..0x005fd3fa's ~15-insn write window.
+     *   - Illegal DF non-10th-minute states (HH:MM:00:00/01) trigger explicit retry instead of
+     *     returning torn DF TC.
+     *   - High-risk boundary states (50p/60p half_step==0 or hour/midnight HH:00:00:00) require
+     *     an extra delayed confirmation pass so cross-core torn writes cannot pass twice unchanged. */
+    ltc_tc_snapshot_t a;
+    ltc_read_snapshot(&a);
 
     uint32_t matched = 0u;
     for (uint32_t attempt = 0u; attempt < LTC_CP_TEAR_RETRIES; ++attempt) {
-        uint32_t b0 = tc[0];
-        uint32_t b1 = tc[1];
-        uint32_t b2 = tc[2];
-        uint32_t b3 = tc[3];
-        uint32_t b4 = tc[4];
-        ltc_dmb_sy();
-        if (a0 == b0 && a1 == b1 && a2 == b2 && a3 == b3 && a4 == b4) {
-            matched = 1u;
-            break;
+        ltc_spin_delay(LTC_CP_SPIN_PASS_ITERS);
+        ltc_tc_snapshot_t b;
+        ltc_read_snapshot(&b);
+        if (!ltc_snap_eq(&a, &b)) {
+            a = b;
+            st->diag_tear_retry++;
+            continue;
         }
-        a0 = b0;
-        a1 = b1;
-        a2 = b2;
-        a3 = b3;
-        a4 = b4;
-        st->diag_tear_retry++;
+        if (ltc_is_illegal_df_torn(&a)) {
+            st->diag_tear_retry++;
+            ltc_spin_delay(LTC_CP_SPIN_BDRY_ITERS);
+            ltc_read_snapshot(&a);
+            continue;
+        }
+        if (ltc_is_boundary_risk(&a)) {
+            ltc_spin_delay(LTC_CP_SPIN_BDRY_ITERS);
+            ltc_tc_snapshot_t c;
+            ltc_read_snapshot(&c);
+            if (!ltc_snap_eq(&a, &c)) {
+                a = c;
+                st->diag_tear_retry++;
+                continue;
+            }
+        }
+        matched = 1u;
+        break;
     }
 
-    uint32_t s_tc_mode = *(const volatile uint32_t *)(uintptr_t)LTC_TC_CP_MODE_VA;
-    uint32_t fps_idx   = *(const volatile uint32_t *)(uintptr_t)LTC_TC_CP_FPS_IDX_VA;
-    uint32_t sq_flag   = *(const volatile uint32_t *)(uintptr_t)LTC_TC_CP_SQ_FLAG_VA;
-    ltc_dmb_sy();
-
-    uint8_t valid = (matched != 0u && a0 < 24u && a1 < 60u && a2 < 60u && a3 < 30u) ? 1u : 0u;
+    uint32_t max_ff = ltc_max_ff_for_fps(a.fps_idx);
+    uint8_t valid = (matched != 0u &&
+                     max_ff != 0u &&
+                     a.hh < 24u &&
+                     a.mm < 60u &&
+                     a.ss < 60u &&
+                     a.ff < max_ff &&
+                     a.half_step <= 1u &&
+                     !ltc_is_illegal_df_torn(&a)) ? 1u : 0u;
     if (valid == 0u) {
         st->diag_invalid_tc++;
     }
@@ -212,15 +341,15 @@ uint32_t ltc_tc_cp_handle_rx(const uint8_t *msg, uint32_t src) {
     ltc_put32(rep + 4u, LTC_CP_IPC_MAGIC);
     ltc_put32(rep + 8u, seq);
     if (valid != 0u) {
-        rep[16] = (uint8_t)a0;
-        rep[17] = (uint8_t)a1;
-        rep[18] = (uint8_t)a2;
-        rep[19] = (uint8_t)a3;
-        rep[20] = (uint8_t)(a4 & 1u);
+        rep[16] = (uint8_t)a.hh;
+        rep[17] = (uint8_t)a.mm;
+        rep[18] = (uint8_t)a.ss;
+        rep[19] = (uint8_t)a.ff;
+        rep[20] = (uint8_t)(a.half_step & 1u);
     }
-    rep[21] = (uint8_t)s_tc_mode;
-    rep[22] = (uint8_t)sq_flag;
-    rep[23] = (uint8_t)fps_idx;
+    rep[21] = (uint8_t)a.s_tc_mode;
+    rep[22] = (uint8_t)a.sq_flag;
+    rep[23] = (uint8_t)a.fps_idx;
     ltc_put32(rep + 12u, ltc_wire_fnv1a(rep, LTC_CP_REP_LEN));
 
     if (((fn_snd_msg_t)(uintptr_t)LTC_OSAL_SND_MSG_VA)(src, rep) != 0) {

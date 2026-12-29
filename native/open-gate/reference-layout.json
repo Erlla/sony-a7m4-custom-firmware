@@ -417,6 +417,7 @@
       "native_ntsc_get": "0x290a420",
       "native_proxy_get": "0x28f5218",
       "native_proxy_setting_get": "0x28f5268",
+      "native_movie_rec_media_get": "0x28f54c0",
       "native_fn_grid_mid_ptr": "0x28f18f0",
       "native_apsc_get": "0x28f5290",
       "native_apsc_disabled_get": "0x28fc254",
@@ -673,8 +674,8 @@
       }
     },
     "rw_shadow_pool": {
-      "sgc_l": "0x001141c0",
-      "sgc_r": "0x00114fc0",
+      "sgc_l": "0x01566840",
+      "sgc_r": "0x01567400",
       "lenswb_state": "0x00117020..0x0011703f",
       "blbt_state": "0x00117040..0x0011705f",
       "ltc_tc_state": "0x00117060..0x0011707f",
@@ -792,9 +793,9 @@
     "og_hooks_count": 6,
     "ff_proxy_src0_hooks_count": 4,
     "dfs_4k_threshold_patches": ["0x1633c8", "0x171ef4"],
-    "synthetic_descriptors": 153,
+    "synthetic_descriptors": 159,
     "hevc_profiles": 76,
-    "avc_profiles": 77,
+    "avc_profiles": 83,
     "builder": "native/open-gate/build_og_cp_avcam.py"
   },
   "uxc": {

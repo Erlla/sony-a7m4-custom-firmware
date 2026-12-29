@@ -925,8 +925,14 @@ static int jdec_decode_block_full(me_dbl_jdec_t *dec, int comp_idx, uint8_t out[
     int s = jdec_huff_decode(dec, dc_ht);
     if (s < 0 || s > 15) return ME_DBL_ERR_JPEG_PARSE;
     int32_t diff = jdec_receive_extend(dec, s);
-    ci->dc_pred += diff;
-    coef[0] = ci->dc_pred * (int32_t)qt[0];
+    int64_t dc_sum = (int64_t)ci->dc_pred + (int64_t)diff;
+    if (dc_sum < -32768) dc_sum = -32768;
+    else if (dc_sum > 32767) dc_sum = 32767;
+    ci->dc_pred = (int32_t)dc_sum;
+    int64_t dc_q = (int64_t)ci->dc_pred * (int64_t)qt[0];
+    if (dc_q < -32768) dc_q = -32768;
+    else if (dc_q > 32767) dc_q = 32767;
+    coef[0] = (int32_t)dc_q;
 
     int k = 1;
     while (k < 64) {
@@ -945,7 +951,10 @@ static int jdec_decode_block_full(me_dbl_jdec_t *dec, int comp_idx, uint8_t out[
         if (k >= 64) return ME_DBL_ERR_JPEG_PARSE;
         int32_t ac = jdec_receive_extend(dec, sz);
         uint8_t pos = k_zigzag[k];
-        coef[pos] = ac * (int32_t)qt[pos];
+        int64_t ac_q = (int64_t)ac * (int64_t)qt[pos];
+        if (ac_q < -32768) ac_q = -32768;
+        else if (ac_q > 32767) ac_q = 32767;
+        coef[pos] = (int32_t)ac_q;
         k++;
     }
 
@@ -966,8 +975,14 @@ static int jdec_decode_block_dc_only(me_dbl_jdec_t *dec, int comp_idx, uint8_t *
     int s = jdec_huff_decode(dec, dc_ht);
     if (s < 0 || s > 15) return ME_DBL_ERR_JPEG_PARSE;
     int32_t diff = jdec_receive_extend(dec, s);
-    ci->dc_pred += diff;
-    int32_t dc_val = ci->dc_pred * (int32_t)qt[0];
+    int64_t dc_sum = (int64_t)ci->dc_pred + (int64_t)diff;
+    if (dc_sum < -32768) dc_sum = -32768;
+    else if (dc_sum > 32767) dc_sum = 32767;
+    ci->dc_pred = (int32_t)dc_sum;
+    int64_t dc_q = (int64_t)ci->dc_pred * (int64_t)qt[0];
+    if (dc_q < -32768) dc_q = -32768;
+    else if (dc_q > 32767) dc_q = 32767;
+    int32_t dc_val = (int32_t)dc_q;
     *out_dc = clamp_u8(((dc_val + 4) >> 3) + 128);
 
     /* Skip all 63 AC coefficients (no dequant, no IDCT) */
@@ -2024,6 +2039,17 @@ static int pipe_init_start(decode_pipe_t *p, me_dbl_jdec_t *dec,
     return ME_DBL_OK;
 }
 
+/* Optional peer-liveness/cancel hook installed by me_dbl_daemon during socket RPCs.
+ * Returning 0 aborts streaming encode & unlinks .tmp BEFORE final rename so a timed-out
+ * or terminated AP RPC never leaves a 15-25 MiB orphan output file on /tmp_wbshd tmpfs. */
+static int (*g_blend_commit_check_fn)(void *ctx) = NULL;
+static void *g_blend_commit_check_ctx = NULL;
+
+void me_dbl_jpeg_set_commit_hook(int (*fn)(void *ctx), void *ctx) {
+    g_blend_commit_check_fn = fn;
+    g_blend_commit_check_ctx = ctx;
+}
+
 /* =========================================================================
  * Public: Full Streaming 2-Shot JPEG Blend + EXIF/ICC + 160x120 Thumbnail
  * ========================================================================= */
@@ -2250,6 +2276,11 @@ int me_dbl_blend_2shot_files(const char *path1, const char *path2,
         }
         if (rc != ME_DBL_OK) break;
 
+        if (g_blend_commit_check_fn && !g_blend_commit_check_fn(g_blend_commit_check_ctx)) {
+            rc = ME_DBL_ERR_IO;
+            break;
+        }
+
         y_done += rows1;
     }
 
@@ -2304,6 +2335,10 @@ int me_dbl_blend_2shot_files(const char *path1, const char *path2,
 
 cleanup_out:
     if (fclose(out_fp) != 0 && rc == ME_DBL_OK) rc = ME_DBL_ERR_IO;
+    if (rc == ME_DBL_OK && g_blend_commit_check_fn &&
+        !g_blend_commit_check_fn(g_blend_commit_check_ctx)) {
+        rc = ME_DBL_ERR_IO;
+    }
     if (rc == ME_DBL_OK) {
 #if defined(_WIN32)
         remove(out_path);

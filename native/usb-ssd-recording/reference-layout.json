@@ -32,6 +32,9 @@
     "target_triple": "aarch64-linux-musl",
     "cpu": "cortex_a53",
     "static_binary": true,
+    "zero_lse_atomics": true,
+    "release_no_log_flag": "--no-log",
+    "log_cap_bytes": 131072,
     "hardware_controls": {
       "beets_typec_driver": "/sys/devices/platform/1f000000.sio/spi0.0/beets",
       "dwc3_controller": "/sys/devices/platform/f10c0000.usb",
@@ -48,7 +51,7 @@
       "usb2_480m_auto_retrain_max": 1,
       "hot_unplug_3layer_hardening": true,
       "warm_suspend_quiesce": true,
-      "ipc_futex_mailbox": "Cross-process shared FUTEX_WAIT/FUTEX_WAKE on st->cmd_seq (OFF 1/60 Hz 0 fusb I/O, WAITING 25 Hz / 40 ms, READY 5 Hz, <1 ms command wake)"
+      "ipc_futex_mailbox": "ARMv8.0 LL/SC cross-process even/odd seqlock (100 ms stalled-odd CAS recovery) + shared FUTEX_WAIT/FUTEX_WAKE on st->cmd_seq (OFF 1/60 Hz 0 fusb I/O, WAITING 25 Hz / 40 ms, READY 5 Hz, <1 ms command wake)"
     }
   },
   "stage1b_media_proxy": {
@@ -161,6 +164,8 @@
       "0x059cdac0": "usb_power_off_cancel_run_hook"
     },
     "menudb_03eb07a0_immutable_guard": true,
+    "dormant_mid_0462_cnt_cleared": "0x0592c57c (4 -> 0)",
+    "vtb_vis_cache_bypass_rela": "0x058f9118 (sq_cached_option_visible_hook)",
     "csnd_100ms_policy_cadence_patches": ["0x09049108", "0x08fb0cc4", "0x08fb06d8"],
     "drec_ue_check_file7_hooks": ["0x09307608", "0x0930b34c"],
     "uxc_strings": {
@@ -195,7 +200,7 @@
     "cohosted_method30_manifest": "native/ltc-timecode-jam-sync/reference-layout.json"
   },
   "verification": {
-    "offline_emulation": "Stage 1A mock-root state machine (incl. sysfs queue-ready wait, noop sched, VBUS-drop abort, cross-process FUTEX mailbox), 8-gate 54-struct uas.ko ABI audit, Stage 1B Unicorn ARM64 (14/14 Common incl. 4 KiB USB_PIN_AIO_MIN_BYTES RU-split AIO & 0x0239c0 VPG pgMode preservation hook; 11/11 Detect incl. 1000/100 ms dynamic cycle), and Stage 1C 2x-ASLR Unicorn ARM64 (Methods 19/20/22/23 menus, main_cp_power_suspend ordering & 84 UXC strings) verified.",
+    "offline_emulation": "Stage 1A mock-root state machine (incl. sysfs queue-ready wait, noop sched, VBUS-drop abort, ARMv8.0 LL/SC cross-process seqlock + FUTEX mailbox, --no-log parity), 8-gate 54-struct uas.ko ABI audit, Stage 1B Unicorn ARM64 (14/14 Common incl. 4 KiB USB_PIN_AIO_MIN_BYTES RU-split AIO & 0x0239c0 VPG pgMode preservation hook; 11/11 Detect incl. 1000/100 ms dynamic cycle), and Stage 1C 2x-ASLR Unicorn ARM64 (Methods 19/20/22/23/25-30 menus, main_cp_power_suspend ordering & 121 UXC strings) verified.",
     "on_camera_verified": true,
     "verification_notes": "USB-C SSD mount/recording, UASP 32-stream uas.ko, BOT 4096 KiB fallback, queue sysfs-ready/noop/nr_requests=128/rq_affinity=1 tuning, 480 Mbps auto-retrain, 3-layer hot-unplug hardening, zero-copy 1 MiB UASP AIO, UPIN 0x80200 pinned-wring async DNG (4 KiB sub-2MiB RU-split + 0x0239c0 VPG pgMode preservation), cross-process FUTEX idle daemon, dynamic MediaDetect cycle, and Warm Suspend/Resume quiesce are verified on-camera and via offline Unicorn regression."
   }

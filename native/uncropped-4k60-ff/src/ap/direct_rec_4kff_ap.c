@@ -24,9 +24,9 @@
  *   - Transparent pre-hook `drec_es_flush_pre_hook` at `0x01f0591c` (`bl 0x09307470`) disarms
  *     stale Direct-REC `owned_r358_seq` synchronously on the `es_flush` thread BEFORE `r326_flush`
  *     runs (even when `ad_mpr_standby == 1` on fast Still->Movie entry; `*direct_rec == 0` skips).
- *   - `drec_4kff_tick()` in `DREC_IDLE` ONLY disarms on Still LV (`*mode == 1 && standby == 0`);
- *     on non-Still modes (`Playback`/`Movie`) or after a 2 s (`100`-tick) watchdog, immediately
- *     clears `sweep_armed = 0` so 50 Hz can NEVER stay locked indefinitely.
+ *   - `drec_4kff_tick()` in `DREC_IDLE` ONLY disarms on Still LV (`*mode == 2 && standby == 0`);
+ *     on non-Still modes (`BOOT=1` / `Movie=3` / `Playback=4`) or after a 2 s (`100`-tick) watchdog,
+ *     immediately clears `sweep_armed = 0` so 50 Hz can NEVER stay locked indefinitely.
  *   - `disarm_lock` (ARMv8.0 LL/SC) serializes `r350_rearm_on_play_exit(1u)` across UI
  *     `272e738_pre`, `es_flush`, and `tick_worker`.
  */
@@ -40,7 +40,7 @@
 #pragma GCC visibility push(hidden)
 
 /* Stock Sony PRM getters (0x028e..../0x028f....) */
-extern const volatile uint32_t *drec_native_mode_get(void);       /* 0x028ecdf8: 1=Still, 3=Movie/S&Q, 4=PB */
+extern const volatile uint32_t *drec_native_mode_get(void);       /* 0x028ecdf8 -> *0x07fdb4b8: 1=BOOT, 2=REC_STILL, 3=REC_MOVIE/S&Q, 4=PLAY_STILL */
 extern const volatile uint32_t *native_direct_rec_get(void);      /* 0x028ede5c: PRM 0x0237 (0=DirectREC ON, 1=OFF) */
 extern const volatile uint32_t *native_format_get(void);          /* 0x028f3ee0: 6=HS4K, 7=S4K */
 extern const volatile uint32_t *native_hs_frame_get(void);        /* 0x028f3f58: 0=60p, 1=50p */
@@ -91,6 +91,9 @@ enum {
     DREC_COMMITTING      = 3u,
     DREC_WAIT_FF_APPLIED = 4u,
     DREC_REPLAYING       = 5u,
+
+    /* Real A7M4 *0x07fdb4b8 system_mode enum: 0=INIT, 1=BOOT, 2=REC_STILL, 3=REC_MOVIE/S&Q, 4=PLAY_STILL */
+    DREC_SYS_MODE_REC_STILL = 2u,
 
     DREC_RAW_HS4K        = 6u,
     DREC_RAW_S4K         = 7u,
@@ -472,7 +475,7 @@ void drec_4kff_on_272e738_pre(void) {
     if (__atomic_load_n(&g_drec.w[DREC_W_OWNED_SEQ], __ATOMIC_ACQUIRE) == 0u)
         return;
     const volatile uint32_t *mode_p = drec_native_mode_get();
-    if (!mode_p || *mode_p != 1u)
+    if (!mode_p || *mode_p != DREC_SYS_MODE_REC_STILL)
         return;
     drec_try_disarm_still_r358(1, DREC_DF_CHECK_STANDBY);
 }
@@ -567,8 +570,8 @@ static __attribute__((noinline)) void drec_tick_idle(drec_4kff_state_t *d) {
     const volatile uint32_t *mode_p   = drec_native_mode_get();
     if (!direct_p || *direct_p == 0u || !mode_p)
         return;
-    if (*mode_p != 1u) {
-        /* Non-Still mode (Playback / Movie): immediately drop 50 Hz keep-awake while
+    if (*mode_p != DREC_SYS_MODE_REC_STILL) {
+        /* Non-Still mode (BOOT=1 / Movie=3 / Playback=4): immediately drop 50 Hz keep-awake while
          * keeping owned_r358_seq intact for synchronous drec_es_flush_pre_hook / 272e738. */
         __atomic_store_n(&d->w[DREC_W_SWEEP_ARMED], 0u, __ATOMIC_RELEASE);
         return;

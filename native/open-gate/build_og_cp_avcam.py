@@ -339,9 +339,10 @@ def build_avcam(input_av: Path, output_av: Path, zig: str, *, include_ff_proxy_h
         struct.pack_into("<HH", rec, 0x7E, 3456, 2304)
         descs.extend(rec)
 
-    # S&Q Mode: 50 additional A1+A2 rows (14 stock-cloned + 6 synth AVC 3.5K OG u04=120
+    # S&Q Mode: 56 additional A1+A2 rows (14 stock-cloned + 6 synth AVC 3.5K OG u04=120
+    # + 6 synth AVC 4K 3840x2160 60p/50p 140M/50M u04=120
     # + 14 stock-cloned + 6 synth HEVC 3.5K OG u04=120 + 10 HEVC 1920x1080 u04=240), bringing totals
-    # to 153 descs / 77 AVC / 76 HEVC profiles.
+    # to 159 descs / 83 AVC / 76 HEVC profiles.
     sq_35k_avc_rows = (27, 50, 51, 52, 53, 54, 55, 56, 121, 122, 123, 124, 125, 140)
     sq_35k_hevc_rows = (411, 412, 413, 424, 429, 430, 435, 436, 450, 451, 538, 539, 540, 549)
     sq_hd_hevc_rows = tuple(range(522, 532))
@@ -360,6 +361,17 @@ def build_avcam(input_av: Path, output_av: Path, zig: str, *, include_ff_proxy_h
         (451, 537, 34, 0x420014, "sq_hevc_50p_50m_422_10b"),
         (435, 519, 34, 0x420015, "sq_hevc_60p_50m_420_10b"),
         (436, 520, 34, 0x420016, "sq_hevc_50p_50m_420_10b"),
+    ]
+    # S&Q 4K (3840x2160) XAVC S 4K 60p/50p 140M/50M 2-CORE rows (u04=120, codec=4,
+    # matching appFw PRM 0x563 raw 14/23/25 & libmpr.so, Vsize_Core0=1072,
+    # verbatim stock Sony AVC HRD blocks @ A2+0xb0..0xc7).
+    sq_4k_avc_synth_specs = [
+        (121, 70, 24, 0x420021, "sq_4k_avc_60p_140m_422_10b"),
+        (122, 71, 24, 0x420022, "sq_4k_avc_50p_140m_422_10b"),
+        (121, 38, 34, 0x420023, "sq_4k_avc_60p_50m_422_10b"),
+        (122, 39, 34, 0x420024, "sq_4k_avc_50p_50m_422_10b"),
+        (50,  80, 34, 0x420025, "sq_4k_avc_60p_50m_420_8b"),
+        (27,  81, 34, 0x420026, "sq_4k_avc_50p_50m_420_8b"),
     ]
 
     sq_35k_avc_pairs = []
@@ -433,7 +445,20 @@ def build_avcam(input_av: Path, output_av: Path, zig: str, *, include_ff_proxy_h
         struct.pack_into("<I", rec, 0x28, syn_key)
         struct.pack_into("<HH", rec, 0x7E, 3456, 2304)
         descs.extend(rec)
-    assert len(descs) == 153 * 0x90, len(descs) // 0x90
+
+    for base_a1, hrd_a1, target_u10, syn_key, _ in sq_4k_avc_synth_specs:
+        rec = bytearray(raw[0x38393C + base_a1 * 0x90:0x38393C + (base_a1 + 1) * 0x90])
+        hrd_desc = raw[0x38393C + hrd_a1 * 0x90:0x38393C + (hrd_a1 + 1) * 0x90]
+        c, u04, u08, u0c = struct.unpack_from("<4I", rec, 0x00)
+        assert c == 4 and u04 == 120 and u0c == 0 and u08 in (0, 1)
+        assert struct.unpack_from("<HH", rec, 0x7E) == (3840, 2160)
+        assert struct.unpack_from("<2I", rec, 0x38) == (2, 6)
+        assert struct.unpack_from("<I", hrd_desc, 0x00)[0] == 4 and struct.unpack_from("<I", hrd_desc, 0x10)[0] == target_u10
+        assert struct.unpack_from("<I", rec, 0x28)[0] in avc_key_to_row
+        struct.pack_into("<I", rec, 0x10, target_u10)
+        struct.pack_into("<I", rec, 0x28, syn_key)
+        descs.extend(rec)
+    assert len(descs) == 159 * 0x90, len(descs) // 0x90
 
     for img, h_rows, a_rows, key_off in ((av4k, r4k_hevc, r4k_avc, 0x100000), (av57, r57_hevc, r57_avc, 0x200000)):
         for row in h_rows:
@@ -509,6 +534,20 @@ def build_avcam(input_av: Path, output_av: Path, zig: str, *, include_ff_proxy_h
         struct.pack_into("<HH", rec, 0x8E, 3456, 2304)
         rec[0xB0:0xC8] = hrd_prof[0xB0:0xC8]
         avc_profs.extend(rec)
+    for base_a1, hrd_a1, target_u10, syn_key, _ in sq_4k_avc_synth_specs:
+        base_key = struct.unpack_from("<I", raw, 0x38393C + base_a1 * 0x90 + 0x28)[0]
+        hrd_key = struct.unpack_from("<I", raw, 0x38393C + hrd_a1 * 0x90 + 0x28)[0]
+        a_row = avc_key_to_row[base_key]
+        hrd_row = avc_key_to_row[hrd_key]
+        rec = bytearray(raw[0x39BCCC + a_row * 0x100:0x39BCCC + (a_row + 1) * 0x100])
+        hrd_prof = raw[0x39BCCC + hrd_row * 0x100:0x39BCCC + (hrd_row + 1) * 0x100]
+        assert struct.unpack_from("<HH", rec, 0x04) == (3840, 2160)
+        assert struct.unpack_from("<I", rec, 0x08)[0] == 120
+        assert struct.unpack_from("<H", rec, 0x56)[0] == 1072
+        struct.pack_into("<I", rec, 0x14, target_u10)
+        struct.pack_into("<I", rec, 0x20, syn_key)
+        rec[0xB0:0xC8] = hrd_prof[0xB0:0xC8]
+        avc_profs.extend(rec)
     for _, h_row in sq_35k_hevc_pairs:
         rec = bytearray(raw[0x3B32CC + h_row * 0x100:0x3B32CC + (h_row + 1) * 0x100])
         orig_key = struct.unpack_from("<I", rec, 0x20)[0]
@@ -546,7 +585,7 @@ def build_avcam(input_av: Path, output_av: Path, zig: str, *, include_ff_proxy_h
         struct.pack_into("<I", rec, 0x20, orig_key + 0x500000)
         struct.pack_into("<I", rec, 0x54, 0x02200101)
         hevc_profs.extend(rec)
-    assert len(avc_profs) == 77 * 0x100 and len(hevc_profs) == 76 * 0x100
+    assert len(avc_profs) == 83 * 0x100 and len(hevc_profs) == 76 * 0x100
 
     a0_4k = bytearray(raw[0x38389C:0x38389C + 0x80])
     a0_4k[0x30:0x40] = struct.pack("<4I", 0x486, 0x474, 0x477, 0x47A)
@@ -647,9 +686,9 @@ def build_avcam(input_av: Path, output_av: Path, zig: str, *, include_ff_proxy_h
         "input_sha256": sha_bytes(raw),
         "output_sha256": sha_bytes(bytes(av_out)),
         "section_bytes": len(sec_data),
-        "descriptors_count": 153,
+        "descriptors_count": 159,
         "hevc_profiles_count": 76,
-        "avc_profiles_count": 77,
+        "avc_profiles_count": 83,
     }
 
 
@@ -670,8 +709,24 @@ def build_cp(
     assert not any(raw[CP_GATE_LO - CP_BASE:CP_GATE_HI - CP_BASE]), "CP gate cave 0xba33e0..0xba35f0 not zero"
     assert not any(raw[CP_GATE2_LO - CP_BASE:CP_GATE2_HI - CP_BASE]), "CP gate2 cave 0xba6594..0xba66e8 not zero"
     assert not any(raw[CP_GATE3_LO - CP_BASE:CP_GATE3_HI - CP_BASE]), "CP gate3 cave 0xf31e40..0xf32000 not zero"
-    assert not any(raw[0x114200 - CP_BASE:0x116300 - CP_BASE]), "CP RW cave 0x114200..0x116300 not zero"
     assert not any(raw[0x117020 - CP_BASE:0x117F00 - CP_BASE]), "CP RW cave 0x117020..0x117f00 not zero"
+    # Relocated OG_SGC_SHADOW_L/R (2 x 3000 B) inside native boot-zeroed CP BSS (0x01046418..0x01568000):
+    # strictly disjoint from R356 N1WO 3-slot pool (0x00114008..0x00116a08), mainline RW (0x00117020..0x00117f20),
+    # ext BSS structs (0x01564a84..0x01566838), and early L1 page table (0x01568000+).
+    OG_SGC_SHADOW_L = 0x01566840
+    OG_SGC_SHADOW_R = 0x01567400
+    OG_SGC_SHADOW_SZ = 3000
+    for s_lo, s_hi in ((OG_SGC_SHADOW_L, OG_SGC_SHADOW_L + OG_SGC_SHADOW_SZ),
+                       (OG_SGC_SHADOW_R, OG_SGC_SHADOW_R + OG_SGC_SHADOW_SZ)):
+        assert 0x01046418 <= s_lo < s_hi <= 0x01568000, f"SGC shadow {hex(s_lo)}..{hex(s_hi)} outside boot-zeroed CP BSS"
+        for r_lo, r_hi, r_name in (
+            (0x00114000, 0x00116FE0, "R356 N1WO + globals"),
+            (0x00117000, 0x00117F20, "Mainline RW + R356 boot ready"),
+            (0x01564A84, 0x01566838, "ext BSS structs"),
+            (0x01568000, 0x01574000, "CP early L1 page table"),
+        ):
+            assert s_hi <= r_lo or r_hi <= s_lo, f"SGC shadow {hex(s_lo)}..{hex(s_hi)} overlaps {r_name} {hex(r_lo)}..{hex(r_hi)}"
+    assert OG_SGC_SHADOW_L + OG_SGC_SHADOW_SZ <= OG_SGC_SHADOW_R, "SGC L/R shadows overlap each other"
 
     def patch_map(design: dict):
         mp = {}
@@ -882,6 +937,30 @@ def build_cp(
         gate_data = elf.get_section_by_name(".og_cp_gates").data()
         gate2_data = elf.get_section_by_name(".og_cp_gates2").data()
         gate3_data = elf.get_section_by_name(".og_cp_gates3").data()
+
+        # Hard ELF check: verify compiled .og_cp_rx has zero literal or Thumb-2 MOVW/MOVT refs
+        # into R356 N1WO 3-slot pool (0x00114008..0x00116a08) and emits relocated OG_SGC_SHADOW_L.
+        rx_refs = set()
+        for off in range(0, len(rx_data) - 3, 4):
+            w = struct.unpack_from("<I", rx_data, off)[0]
+            rx_refs.add(w)
+            assert not (0x00114008 <= w < 0x00116A08), f".og_cp_rx literal @ +{off:#x} references N1WO {w:#x}"
+        for off in range(0, len(rx_data) - 7, 2):
+            h1, h2 = struct.unpack_from("<HH", rx_data, off)
+            if (h1 & 0xFBF0) == 0xF240 and (h2 & 0x8000) == 0:
+                rd = (h2 >> 8) & 0xF
+                lo16 = ((h1 & 0xF) << 12) | (((h1 >> 10) & 1) << 11) | (((h2 >> 12) & 7) << 8) | (h2 & 0xFF)
+                for d in range(4, 24, 2):
+                    if off + d + 4 > len(rx_data):
+                        break
+                    t1, t2 = struct.unpack_from("<HH", rx_data, off + d)
+                    if (t1 & 0xFBF0) == 0xF2C0 and (t2 & 0x8000) == 0 and ((t2 >> 8) & 0xF) == rd:
+                        hi16 = ((t1 & 0xF) << 12) | (((t1 >> 10) & 1) << 11) | (((t2 >> 12) & 7) << 8) | (t2 & 0xFF)
+                        val32 = (hi16 << 16) | lo16
+                        rx_refs.add(val32)
+                        assert not (0x00114008 <= val32 < 0x00116A08), f".og_cp_rx MOVW/MOVT @ +{off:#x} references N1WO {val32:#x}"
+                        break
+        assert OG_SGC_SHADOW_L in rx_refs, f"Relocated OG_SGC_SHADOW_L ({OG_SGC_SHADOW_L:#x}) missing from .og_cp_rx"
 
         boot_ins_S = work / "boot_ins.S"
         boot_ins_S.write_text(".syntax unified\n.thumb\n.cpu cortex-a9\nmov.w r1, #0x6000\nmov.w r2, #0x6000\n", encoding="ascii")
@@ -1442,7 +1521,7 @@ def build_cp(
         put_ext(0x00D6EEB4, "00809d02", struct.pack("<I", 0x029C8000))
         put_ext(0x0012814C, "f4ff5100", struct.pack("<I", 0x00522000))
         put_ext(0x001083EC, "ff1f04e3", struct.pack("<I", 0xE3031FFF))
-        put_ext(0x00574CE4, "f43f05e3", struct.pack("<I", 0xE3063800))
+        put_ext(0x00574CE4, "f43f05e3", struct.pack("<I", 0xE3083000))
         if include_cdng:
             cg_va, cg_hi = ext_bundle["cdng_gates_va"], ext_bundle["cdng_gates_hi"]
             assert not any(cp_out[cg_va - CP_BASE:cg_hi - CP_BASE]), "0x00f31fb0..0x00f32000 not zero after .og_cp_gates3"

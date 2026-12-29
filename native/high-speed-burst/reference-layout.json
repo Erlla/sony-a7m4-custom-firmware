@@ -65,7 +65,7 @@
     "fast_eshutter_12bit_interop": {
       "companion_module": "native/fast-electronic-shutter/reference-layout.json",
       "threshold_tv": "0x1daa (1/12800 s)",
-      "behavior": "Auto-promotes electronic shutter >1/12800 s to 12-bit readout (0xA100 FF / 0xA130 APS-C) for cRAW/Lossless/JPEG/HEIF while keeping Uncompressed RAW strictly 14-bit"
+      "behavior": "Auto-promotes electronic shutter >1/12800 s to 12-bit readout (0xA100 FF / 0xA130 APS-C) for cRAW/Lossless/JPEG/HEIF across single/burst/AE-bracket (cap_mode == 2 || cap_mode == 0x17 for AE bracket) while keeping Uncompressed RAW and <=1/12800 s Single Shot strictly 14-bit"
     },
     "burst_shutter_hw_exposure_sync": {
       "source": "native/custom-sounds/burst/async/cp_shutter_burst_handoff.c",

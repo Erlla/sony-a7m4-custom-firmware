@@ -225,7 +225,7 @@ og_av_a1_desc_miss:
     b       av_a1_desc_epilogue
 .La1_next:
     add     x0, x0, #1
-    cmp     x0, #153
+    cmp     x0, #159
     b.lo    .La1_loop
     mov     w0, #-1
     b       av_a1_desc_epilogue
@@ -233,13 +233,13 @@ og_av_a1_desc_miss:
 /* =========================================================================
  * Hook 4: A1-desc getter tail (0xcd5cc4, inside R236 getter 0xcd5ca4)
  * R236 already handled 0x2b1..0x2b4 before reaching 0xcd5cc4.
- *   - 0x2b5 <= w0 < 0x2b5 + 153: return &og_av_descs[w0 - 0x2b5]
+ *   - 0x2b5 <= w0 < 0x2b5 + 159: return &og_av_descs[w0 - 0x2b5]
  *   - All else: stock 0xffffffc00138393c + (u64)w0 * 0x90
  * ========================================================================= */
     .global og_av_a1_desc_get
 og_av_a1_desc_get:
     sub     w8, w0, #0x2b5
-    cmp     w8, #153
+    cmp     w8, #159
     b.hs    .La1_get_stock
     mov     w9, #0x90
     adrp    x10, og_av_descs
@@ -274,7 +274,7 @@ og_av_a2_profile_hook:
 .La2_avc:
     adrp    x11, og_av_avc_profiles
     add     x11, x11, :lo12:og_av_avc_profiles
-    mov     w12, #77
+    mov     w12, #83
 .La2_avc_loop:
     ldr     w15, [x11, #0x20]
     cmp     w15, w19
@@ -311,7 +311,7 @@ og_av_a2_profile_hook:
 
 /* =========================================================================
  * Hook 6: FF 4K60/50P Real Proxy VDT can_rc_resize (0x1de350, orig: ldr w9, [x0])
- * Allows SRC0 (rc_resize) to attach when IMYCO1 is 3824x2152 (Main 6.10 16:9
+ * Allows SRC0 (rc_resize) to attach when IMYCO1 is 3824x2152 (16:9
  * proportional 16px right-margin geometry) or legacy 3824x2160 and Proxy target
  * is 1280x720 or 1920x1080 @ <=60fps.
  * All other inputs execute the exact untouched stock 0x1de350 predicate!

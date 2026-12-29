@@ -80,6 +80,7 @@ X:/SONY_RAW/
 ```
 
 > **Usage & storage recommendations**:
+> - **Dual-slot media routing (Slot 1 / Slot 2 / USB SSD)**: [`cdng_ap_bridge.c`](../../native/cinemadng-raw-video/cdng_ap_bridge.c) queries Sony's Rec. Media Settings (`native_movie_rec_media_get`, `0x28f54c0`) to record transparently to **Slot 1 (CFexpress Type A / SD)**, **Slot 2 (SD)**, or a virtual **USB-C SSD** target slot, with clean Route B `ENOSPC` flush/drain on full media.
 > - **Pre-RAW snapshot & restore + `MID 34` format lock**: Enabling `RAW Video` atomically snapshots prior Normal Movie & S&Q format/FPS/Proxy/APS-C settings into `/setting/cdng_prev.bin` (`'CDPR'` checksummed) via [`cdng_menu_hooks.c`](../../native/cinemadng-raw-video/cdng_menu_hooks.c) and [`cdng_ap_bridge.c`](../../native/cinemadng-raw-video/cdng_ap_bridge.c), locks and grays out `File Format (MID 34)`, Movie Settings, S&Q, Proxy, and APS-C live in-menu, and cleanly restores the exact pre-RAW stock/custom format when turned Off while keeping Sony's MenuDB `0x03eb07a0` table byte-identical.
 > - **2.3K 24/25/30p DNG** or **2.3K–3.5K RDC6 SRAW**: Fast CFexpress Type A or a 10 Gbps USB-C SSD ([Method 19](../19-usb-ssd-recording/README.en.md)) provides generous margin.
 > - **3.5K OG 50p DNG** or **4.6K / 5.8K / 7K RDC6 SRAW**: **CFexpress Type A** or an **exFAT 10 Gbps USB-C SSD** (with UASP 32-stream `uas.ko` + Route B zero-copy AIO / `UPIN 0x80200` async DNG) is strongly recommended.

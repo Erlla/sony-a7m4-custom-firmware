@@ -347,13 +347,16 @@ def test_open_gate_manifest_designs_and_builders():
     assert manifest["cp"]["xn_protected_range"] == "0x0011c000..0x0011e000"
     assert "0x449274" in manifest["cp"]["clock_control_guard_hooks"]
     assert "0x44e392" in manifest["cp"]["clock_control_guard_hooks"]
+    assert manifest["cp"]["rw_shadow_pool"]["sgc_l"] == "0x01566840"
+    assert manifest["cp"]["rw_shadow_pool"]["sgc_r"] == "0x01567400"
     assert manifest["cp"]["rw_shadow_pool"]["drec_cache"] == "0x00117180"
     assert manifest["cp"]["rw_shadow_pool"]["drec_lock"] == "0x0011718c"
+    assert manifest["ap"]["native_bindings"]["native_movie_rec_media_get"] == "0x28f54c0"
     assert manifest["mpr"]["hooks_count"] == 24
     assert manifest["mpr"]["comb8_mask_patches"] == 8
-    assert manifest["avcam"]["synthetic_descriptors"] == 153
+    assert manifest["avcam"]["synthetic_descriptors"] == 159
     assert manifest["avcam"]["hevc_profiles"] == 76
-    assert manifest["avcam"]["avc_profiles"] == 77
+    assert manifest["avcam"]["avc_profiles"] == 83
 
     for rel in (
         manifest["mpr"]["builder"],
@@ -536,6 +539,7 @@ def test_display_color_calibration_method18_and_619_fixes(tmp_path: Path):
     layout = json.loads((dcal_dir / "reference-layout.json").read_text("utf-8"))
     assert layout["verification"]["on_camera_verified"] is True
     assert layout["ui_design_reference"]["project"] == "nolan2628/ZVE10-Plugin"
+    assert layout["cp"]["cp_ext_bss_clear_end"] == "0x01568000"
     assert layout["cp"]["lcd_slot_count"] == 1
     assert layout["cp"]["k60_copy1_guard"] == "0x015667E0u - DCAL_STATE_ADDR"
     assert layout["ap"]["profile_ui"]["cjk_glyph_count"] == 55
@@ -1234,9 +1238,10 @@ def test_methods_25_to_30_and_sq_direct_rec_updates():
     assert "#define CAP 16u" in shutter_c and "queue.busy_ticks = 0;" in shutter_c
     assert "0x01564fa0" in shutter_ld
 
-    # 10. Verify extended 121-string shared UXC bank in build_usb_ssd_ap_uxc.py
+    # 10. Verify extended 121-string shared UXC bank in build_usb_ssd_ap_uxc.py (incl. Japanese USB SSD & updated HSB help)
     usb_ap_mod = _load_module("build_usb_ssd_ap_uxc_m25_30", ROOT / "native/usb-ssd-recording/build_usb_ssd_ap_uxc.py")
     assert len(usb_ap_mod.USB_UXC_STRINGS) == 121
+    assert "-Xclang" in usb_ap_mod.COMPILE_FLAGS and "-neon" in usb_ap_mod.COMPILE_FLAGS and "-fp-armv8" in usb_ap_mod.COMPILE_FLAGS
     og_uxc_mod = _load_module("build_og_uxc_m25_30", OG_DIR / "build_og_uxc.py")
     base_common = _make_synthetic_common_uxc(count=10, first_rid=0x0204E886)
     _, after_og = og_uxc_mod.extend_shared_uxc(base_common, "string_english.uxc")
@@ -1247,6 +1252,34 @@ def test_methods_25_to_30_and_sq_direct_rec_updates():
     assert parsed[0x0204E903] == "Double Exposure"
     assert parsed[0x0204E911] == "3rd-Party Lens WB"
     assert parsed[0x0204E918] == "3.5mm LTC Sync"
+    assert "Lossless RAW S/M/L / JPEG" in parsed[0x0204E8C9]
+
+    _, after_og_ja = og_uxc_mod.extend_shared_uxc(base_common, "string_japanese.uxc")
+    after_all_ja = usb_ap_mod.extend_usb_uxc_bank(after_og_ja, "string_japanese.uxc")
+    parsed_ja = usb_ap_mod.parse_uxc(after_all_ja)
+    assert parsed_ja[0x0204E8A5] == "USB SSD録画"
+    assert parsed_ja[0x0204E8B3] == "USB SSD割当スロット"
+    assert parsed_ja[0x0204E8B9] == "USB接続速度"
+
+    # 11. Verify hardened CP/AV/Daemon/AP invariants
+    cp_src = (OG_DIR / "og_cp_branch.c").read_text("utf-8")
+    assert "0x01566840u" in cp_src and "0x01567400u" in cp_src
+    cp_builder = (OG_DIR / "build_og_cp_avcam.py").read_text("utf-8")
+    assert "0xE3083000" in cp_builder and "0x420021" in cp_builder and "0x420026" in cp_builder
+    fw_sync_h = (OG_DIR / "src" / "ap" / "og_fw_sync.h").read_text("utf-8")
+    assert "OG_MR_TOTAL_SLOTS" in fw_sync_h and "og_mr_table_load_all" in fw_sync_h
+    assert "DREC_SYS_MODE_REC_STILL" in drec_src
+    assert "ap_pblut_invalidate_dmm_cache" in pblut_src
+    assert "cdng_wring_eos" in (ROOT / "native" / "cinemadng-raw-video" / "cdng_ap_bridge.c").read_text("utf-8")
+    assert "gam_uploading" in (ROOT / "native" / "display-color-calibration" / "dcal_cp.c").read_text("utf-8")
+    assert "me_dbl_quiesce_for_power_off" in (ROOT / "native" / "double-exposure" / "ap" / "me_dbl_ap.c").read_text("utf-8")
+
+    usb_daemon_builder = (ROOT / "native" / "usb-ssd-recording" / "build_usb_ssd_daemon.py").read_text("utf-8")
+    assert "--no-log" in usb_daemon_builder and "-DUSB_SSD_NO_LOG" in usb_daemon_builder
+    usb_daemon_src = (ROOT / "native" / "usb-ssd-recording" / "usb_ssd_daemon.c").read_text("utf-8")
+    assert "USB_SSD_NO_LOG" in usb_daemon_src and "g_xhci_torn_down_at_ms" in usb_daemon_src
+    usb_ap_builder_src = (ROOT / "native" / "usb-ssd-recording" / "build_usb_ssd_ap_uxc.py").read_text("utf-8")
+    assert "0x58f9118" in usb_ap_builder_src and "0x592c57c" in usb_ap_builder_src
 
 
 

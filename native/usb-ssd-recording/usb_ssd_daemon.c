@@ -68,7 +68,7 @@
 #define UAS_SAFE_MAX_SECTORS_KB    1024u
 #define QUEUE_TARGET_NR_REQUESTS   128u
 
-/* v6.71 idle power: event-driven mailbox wakeups via a cross-process (NON-private) futex on
+/* Idle power: event-driven mailbox wakeups via a cross-process (NON-private) futex on
  * st->cmd_seq. usb_ssd_state_t lives in the MAP_SHARED file /tmp_wbshd/usb_ssd_state.bin shared by
  * im.elf (usb_ssd_ap.c), this daemon and the CLI client, so FUTEX_WAIT/FUTEX_WAKE MUST NOT carry
  * FUTEX_PRIVATE_FLAG (the futex key is the shmem inode+offset, not the per-process mm). */
@@ -97,10 +97,12 @@
 static volatile sig_atomic_t g_stop = 0;
 static const char *g_mock_root = NULL;
 static const char *g_cfg_override = NULL;
+static int g_no_log = 0;
 
 static uint64_t g_boot_rearm_ms = 0;
 static uint64_t g_suspend_boot_delta_ms = 0;
 static uint64_t g_suspend_start_mono_ms = 0;
+static uint64_t g_xhci_torn_down_at_ms = 0;
 static int g_auto_retrain_done = 0;
 
 static int g_futex_unsupported = 0;
@@ -112,7 +114,8 @@ static void on_signal(int sig)
 }
 
 /* Install SIGINT/SIGTERM WITHOUT SA_RESTART so a blocking FUTEX_WAIT returns -EINTR immediately
- * (musl/glibc signal() would set SA_RESTART). */
+ * (musl/glibc signal() would set SA_RESTART). Also ignore SIGCHLD so children spawned before
+ * `exec usb_ssd_daemon` (e.g. me_dbl_daemon under --release-601) never become zombies. */
 static void install_signal_handlers(void)
 {
 #if defined(__linux__)
@@ -123,9 +126,19 @@ static void install_signal_handlers(void)
     sa.sa_flags = 0;
     (void)sigaction(SIGINT, &sa, NULL);
     (void)sigaction(SIGTERM, &sa, NULL);
+
+    struct sigaction sa_chld;
+    memset(&sa_chld, 0, sizeof(sa_chld));
+    sa_chld.sa_handler = SIG_IGN;
+    sigemptyset(&sa_chld.sa_mask);
+    sa_chld.sa_flags = SA_NOCLDWAIT;
+    (void)sigaction(SIGCHLD, &sa_chld, NULL);
 #else
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
+#ifdef SIGCHLD
+    signal(SIGCHLD, SIG_IGN);
+#endif
 #endif
 }
 
@@ -154,8 +167,32 @@ static uint64_t boottime_ms(void)
     return mono_ms();
 }
 
+#ifdef USB_SSD_NO_LOG
+#define log_msg(...) ((void)0)
+#else
+#define USB_SSD_LOG_MAX_BYTES (128u * 1024u)
+
+static void log_cap_stderr_if_regular(void)
+{
+#if defined(__linux__)
+    int fd = fileno(stderr);
+    if (fd >= 0) {
+        struct stat sb;
+        if (fstat(fd, &sb) == 0 && S_ISREG(sb.st_mode) &&
+            sb.st_size >= (off_t)USB_SSD_LOG_MAX_BYTES) {
+            fflush(stderr);
+            if (ftruncate(fd, 0) == 0) {
+                (void)lseek(fd, 0, SEEK_SET);
+            }
+        }
+    }
+#endif
+}
+
 static void log_msg(const char *fmt, ...)
 {
+    if (g_no_log) return;
+    log_cap_stderr_if_regular();
     va_list ap;
     fprintf(stderr, "[usb_ssd %u] ", mono_sec());
     va_start(ap, fmt);
@@ -164,6 +201,7 @@ static void log_msg(const char *fmt, ...)
     fputc('\n', stderr);
     fflush(stderr);
 }
+#endif
 
 static void resolve_path(char *out, size_t out_sz, const char *abs_path)
 {
@@ -174,11 +212,9 @@ static void resolve_path(char *out, size_t out_sz, const char *abs_path)
     }
 }
 
-static int read_text_file(const char *abs_path, char *buf, size_t buf_sz)
+static int read_text_file_raw(const char *full_path, char *buf, size_t buf_sz)
 {
-    char p[512];
-    resolve_path(p, sizeof(p), abs_path);
-    int fd = open(p, O_RDONLY | O_CLOEXEC);
+    int fd = open(full_path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return -errno;
     ssize_t n = read(fd, buf, buf_sz - 1);
     int err = (n < 0) ? -errno : 0;
@@ -186,6 +222,13 @@ static int read_text_file(const char *abs_path, char *buf, size_t buf_sz)
     if (n < 0) return err;
     buf[n] = '\0';
     return (int)n;
+}
+
+static int read_text_file(const char *abs_path, char *buf, size_t buf_sz)
+{
+    char p[512];
+    resolve_path(p, sizeof(p), abs_path);
+    return read_text_file_raw(p, buf, buf_sz);
 }
 
 static int write_text_file(const char *abs_path, const char *text)
@@ -601,6 +644,149 @@ static uint8_t beets_query_cc_lane(void)
     return lane;
 }
 
+static int is_usb_iface_name(const char *s);
+static int iface_to_dev_id(const char *iface_id, char *dev_out, size_t dev_sz);
+static int extract_usb_iface_from_path(const char *path, char *out, size_t out_sz);
+
+static int probe_usb_dev_dir_raw(const char *dir_path, usb_ssd_state_t *st, int *out_is_hub)
+{
+    char rel[640];
+    char buf[128];
+    if (out_is_hub) *out_is_hub = 0;
+
+    snprintf(rel, sizeof(rel), "%s/idVendor", dir_path);
+    if (read_text_file_raw(rel, buf, sizeof(buf)) < 0) return 0;
+    unsigned long vid = strtoul(buf, NULL, 16);
+    if (vid == 0x1d6bUL || vid == 0UL) return 0; /* skip Linux xHCI root hubs */
+
+    snprintf(rel, sizeof(rel), "%s/bDeviceClass", dir_path);
+    if (read_text_file_raw(rel, buf, sizeof(buf)) >= 0) {
+        if (strtoul(buf, NULL, 16) == 0x09UL && out_is_hub) {
+            *out_is_hub = 1;
+        }
+    }
+
+    st->usb_vid = (uint16_t)vid;
+    st->usb_pid = 0;
+    st->speed_mbps = 0;
+    st->product[0] = '\0';
+
+    snprintf(rel, sizeof(rel), "%s/idProduct", dir_path);
+    if (read_text_file_raw(rel, buf, sizeof(buf)) >= 0) {
+        st->usb_pid = (uint16_t)strtoul(buf, NULL, 16);
+    }
+    snprintf(rel, sizeof(rel), "%s/speed", dir_path);
+    if (read_text_file_raw(rel, buf, sizeof(buf)) >= 0) {
+        st->speed_mbps = (uint32_t)strtoul(buf, NULL, 10);
+    }
+    snprintf(rel, sizeof(rel), "%s/product", dir_path);
+    if (read_text_file_raw(rel, buf, sizeof(buf)) >= 0) {
+        trim_copy(st->product, sizeof(st->product), buf);
+    }
+    return 1;
+}
+
+static int probe_usb_dev_by_id(const char *dev_id, usb_ssd_state_t *st)
+{
+    if (!dev_id || !dev_id[0]) return 0;
+    char abs_dir[256];
+    char full_dir[512];
+    snprintf(abs_dir, sizeof(abs_dir), "/sys/bus/usb/devices/%s", dev_id);
+    resolve_path(full_dir, sizeof(full_dir), abs_dir);
+    return probe_usb_dev_dir_raw(full_dir, st, NULL);
+}
+
+static int probe_usb_dev_for_sda(usb_ssd_state_t *st)
+{
+    /* 1. Real Linux sysfs parent walk starting from /sys/block/sda/device:
+     *    First parent directory carrying idVendor (!= 1d6b) is the actual USB
+     *    storage bridge (even when connected behind a USB hub!). */
+#if !defined(_WIN32)
+    {
+        char dev_p[512];
+        char canon[512];
+        resolve_path(dev_p, sizeof(dev_p), "/sys/block/sda/device");
+        if (realpath(dev_p, canon) != NULL) {
+            size_t min_len = (g_mock_root && g_mock_root[0]) ? strlen(g_mock_root) : 0u;
+            for (;;) {
+                if (probe_usb_dev_dir_raw(canon, st, NULL)) {
+                    return 1;
+                }
+                char *slash = strrchr(canon, '/');
+                if (!slash || slash == canon) break;
+                *slash = '\0';
+                if (strlen(canon) <= min_len) break;
+                if (!g_mock_root && strcmp(canon, "/sys") == 0) break;
+            }
+        }
+    }
+#endif
+
+    /* 2. Symlink resolution on /sys/block/sda/device and /sys/block/sda:
+     *    Extracts the deepest USB interface (e.g. "2-1.2:1.0" -> "2-1.2") so
+     *    both real sysfs and virtualized readlink tests pinpoint the SSD itself. */
+    {
+        char linkbuf[512];
+        char iface_id[64];
+        char dev_id[64];
+        if (read_symlink("/sys/block/sda/device", linkbuf, sizeof(linkbuf)) > 0 &&
+            extract_usb_iface_from_path(linkbuf, iface_id, sizeof(iface_id)) &&
+            iface_to_dev_id(iface_id, dev_id, sizeof(dev_id)) &&
+            probe_usb_dev_by_id(dev_id, st)) {
+            return 1;
+        }
+        if (read_symlink("/sys/block/sda", linkbuf, sizeof(linkbuf)) > 0 &&
+            extract_usb_iface_from_path(linkbuf, iface_id, sizeof(iface_id)) &&
+            iface_to_dev_id(iface_id, dev_id, sizeof(dev_id)) &&
+            probe_usb_dev_by_id(dev_id, st)) {
+            return 1;
+        }
+    }
+
+    /* 3. Fallback scan of /sys/bus/usb/devices: skip root hubs (1d6b) and prefer
+     *    non-hub devices (bDeviceClass != 0x09) over hubs. */
+    char udir[512];
+    resolve_path(udir, sizeof(udir), "/sys/bus/usb/devices");
+    DIR *dir = opendir(udir);
+    if (!dir) return 0;
+
+    usb_ssd_state_t hub_fallback;
+    int have_hub = 0;
+    int found_dev = 0;
+    struct dirent *de;
+    while ((de = readdir(dir)) != NULL) {
+        if (de->d_name[0] == '.') continue;
+        char full_dir[640];
+        snprintf(full_dir, sizeof(full_dir), "%s/%s", udir, de->d_name);
+        usb_ssd_state_t cand;
+        memset(&cand, 0, sizeof(cand));
+        int is_hub = 0;
+        if (!probe_usb_dev_dir_raw(full_dir, &cand, &is_hub)) continue;
+        if (!is_hub) {
+            st->usb_vid = cand.usb_vid;
+            st->usb_pid = cand.usb_pid;
+            st->speed_mbps = cand.speed_mbps;
+            memcpy(st->product, cand.product, sizeof(st->product));
+            found_dev = 1;
+            break;
+        }
+        if (!have_hub) {
+            hub_fallback = cand;
+            have_hub = 1;
+        }
+    }
+    closedir(dir);
+
+    if (!found_dev && have_hub) {
+        st->usb_vid = hub_fallback.usb_vid;
+        st->usb_pid = hub_fallback.usb_pid;
+        st->speed_mbps = hub_fallback.speed_mbps;
+        memcpy(st->product, hub_fallback.product, sizeof(st->product));
+        found_dev = 1;
+    }
+    return found_dev;
+}
+
 static int probe_sda_info(usb_ssd_state_t *st)
 {
     char buf[128];
@@ -635,42 +821,12 @@ static int probe_sda_info(usb_ssd_state_t *st)
         st->model[0] = '\0';
     }
 
-    /* Scan /sys/bus/usb/devices for non-root-hub USB device (idVendor != 1d6b) */
+    /* Resolve actual USB device backing /sys/block/sda (hub-safe parent walk -> symlink -> fallback) */
     st->speed_mbps = 0;
     st->usb_vid = 0;
     st->usb_pid = 0;
     st->product[0] = '\0';
-
-    char udir[512];
-    resolve_path(udir, sizeof(udir), "/sys/bus/usb/devices");
-    DIR *dir = opendir(udir);
-    if (dir) {
-        struct dirent *de;
-        while ((de = readdir(dir)) != NULL) {
-            if (de->d_name[0] == '.') continue;
-            char rel[256];
-            snprintf(rel, sizeof(rel), "/sys/bus/usb/devices/%s/idVendor", de->d_name);
-            if (read_text_file(rel, buf, sizeof(buf)) < 0) continue;
-            unsigned long vid = strtoul(buf, NULL, 16);
-            if (vid == 0x1d6bUL || vid == 0) continue; /* skip Linux xHCI root hubs */
-
-            st->usb_vid = (uint16_t)vid;
-            snprintf(rel, sizeof(rel), "/sys/bus/usb/devices/%s/idProduct", de->d_name);
-            if (read_text_file(rel, buf, sizeof(buf)) >= 0) {
-                st->usb_pid = (uint16_t)strtoul(buf, NULL, 16);
-            }
-            snprintf(rel, sizeof(rel), "/sys/bus/usb/devices/%s/speed", de->d_name);
-            if (read_text_file(rel, buf, sizeof(buf)) >= 0) {
-                st->speed_mbps = (uint32_t)strtoul(buf, NULL, 10);
-            }
-            snprintf(rel, sizeof(rel), "/sys/bus/usb/devices/%s/product", de->d_name);
-            if (read_text_file(rel, buf, sizeof(buf)) >= 0) {
-                trim_copy(st->product, sizeof(st->product), buf);
-            }
-            break;
-        }
-        closedir(dir);
-    }
+    (void)probe_usb_dev_for_sda(st);
 
     st->usb_speed_warn = (st->speed_mbps > 0 && st->speed_mbps < 5000u) ? 1u : 0u;
     snprintf(st->dev_path, sizeof(st->dev_path), "/dev/sda");
@@ -773,6 +929,9 @@ static void teardown_xhci_ex(uint32_t xhci_timeout_ms, uint32_t post_orient_ms, 
             usleep((useconds_t)settle_ms * 1000u);
         }
         (void)dwc3_set_power_control("auto");
+        g_xhci_torn_down_at_ms = 0ULL;
+    } else if (was_host || had_xhci || orient_was_set) {
+        g_xhci_torn_down_at_ms = mono_ms();
     }
 }
 
@@ -788,13 +947,52 @@ static void mark_hw_disconnect_if_gone(usb_ssd_state_t *st)
     }
 }
 
-static int pending_cancel_cmd(const usb_ssd_state_t *st)
+/* True even/odd seqlock mailbox reader (preserves 100% unchanged usb_ssd_state_t ABI):
+ *   - Writers publish odd cmd_seq -> dmb ish -> (cmd_op, cmd_arg) -> dmb ish -> even cmd_seq.
+ *   - Reader rejects odd seq1 (writer mid-update) and seq1 != seq2 (torn read) and retries.
+ *   - Never accepts an odd/torn snapshot on retry exhaustion: returns 0 so caller retries
+ *     safely on the next iteration instead of executing a torn command. Never calls usleep(). */
+static int read_pending_cmd(const usb_ssd_state_t *st,
+                            uint32_t *out_seq,
+                            uint32_t *out_op,
+                            uint32_t *out_arg)
 {
     if (!st) return 0;
-    uint32_t cseq = __atomic_load_n(&st->cmd_seq, __ATOMIC_ACQUIRE);
-    if (cseq == st->cmd_ack_seq) return 0;
-    uint32_t op = st->cmd_op;
-    uint32_t arg = st->cmd_arg;
+    uint32_t ack = __atomic_load_n(&st->cmd_ack_seq, __ATOMIC_ACQUIRE);
+    for (int tries = 0; tries < 64; tries++) {
+        uint32_t seq1 = __atomic_load_n(&st->cmd_seq, __ATOMIC_ACQUIRE);
+        if ((seq1 & 1u) != 0u) {
+#if defined(__aarch64__)
+            __asm__ volatile("yield" ::: "memory");
+#endif
+            continue;
+        }
+        if (seq1 == ack) return 0;
+        uint32_t op  = __atomic_load_n(&st->cmd_op, __ATOMIC_RELAXED);
+        uint32_t arg = __atomic_load_n(&st->cmd_arg, __ATOMIC_RELAXED);
+#if defined(__aarch64__)
+        __asm__ volatile("dmb ish" ::: "memory");
+#else
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+#endif
+        uint32_t seq2 = __atomic_load_n(&st->cmd_seq, __ATOMIC_ACQUIRE);
+        if (seq1 == seq2) {
+            if (out_seq) *out_seq = seq1;
+            if (out_op)  *out_op  = op;
+            if (out_arg) *out_arg = arg;
+            return 1;
+        }
+#if defined(__aarch64__)
+        __asm__ volatile("yield" ::: "memory");
+#endif
+    }
+    return 0;
+}
+
+static int pending_cancel_cmd(const usb_ssd_state_t *st)
+{
+    uint32_t op = 0u, arg = 0u;
+    if (!read_pending_cmd(st, NULL, &op, &arg)) return 0;
     return (op == USB_SSD_CMD_SUSPEND ||
             op == USB_SSD_CMD_EJECT ||
             (op == USB_SSD_CMD_SET_ENABLE && arg == 0u)) ? 1 : 0;
@@ -1117,10 +1315,12 @@ static uint32_t read_sda_u32(const char *abs_path)
     return (uint32_t)strtoul(buf, NULL, 10);
 }
 
+#ifndef USB_SSD_NO_LOG
 static uint32_t read_sda_queue_depth(void)
 {
     return read_sda_u32("/sys/block/sda/device/queue_depth");
 }
+#endif
 
 static uint32_t read_sda_max_sectors_kb(void)
 {
@@ -1325,9 +1525,11 @@ static int tune_sda_queue(usb_ssd_state_t *st, int uasp_active)
         return q_ready; /* -EINTR (canceled) or -ENODEV (VBUS dropped before queue sysfs appeared) */
     }
 
+#ifndef USB_SSD_NO_LOG
     char iface_id[64];
     char dev_id[64];
     (void)discover_sda_usb_iface(iface_id, sizeof(iface_id), dev_id, sizeof(dev_id));
+#endif
 
     /* 1. Protocol-specific max_sectors / max_sectors_kb tuning (SuperSpeed >= 5000 Mbps only;
      *    USB 2.0 480 Mbps drives keep stock 240-sector / 120 KiB safety limit untouched). */
@@ -1388,7 +1590,7 @@ static int tune_sda_queue(usb_ssd_state_t *st, int uasp_active)
      *      - nr_requests = 128 (fallback 64): prevent AIO burst tag exhaustion
      *      - nomerges = 0: full front/back bio merging
      *      - rq_affinity = 1: keep block softirq completions on CPU 2 / submitting group
-     *        without forced cross-CPU IPI1 CSDs onto submitting CPU 0/1 (v6.62 fix)
+     *        without forced cross-CPU IPI1 CSDs onto submitting CPU 0/1
      *      - read_ahead_kb = 256: prevent 32-64 MiB VPD io_opt read-ahead thrashing RAM */
     int nr_rc = write_text_file("/sys/block/sda/queue/nr_requests", "128\n");
     uint32_t nr_req = read_sda_nr_requests();
@@ -1410,6 +1612,7 @@ static int tune_sda_queue(usb_ssd_state_t *st, int uasp_active)
         }
     }
 
+#ifndef USB_SSD_NO_LOG
     uint32_t proto = usb_iface_read_protocol(dev_id, iface_id);
     if (proto == 0u) {
         proto = uasp_active ? 0x62u : 0x50u;
@@ -1430,6 +1633,10 @@ static int tune_sda_queue(usb_ssd_state_t *st, int uasp_active)
         log_msg("BOT queue tuned: %s (proto=%02x, queue_depth=%u, max_sectors_kb=%u, max_hw_sectors_kb=%u, nr_requests=%u)",
                 iface_id, proto, qd, st->max_sectors_kb, hw_kb, nr_req);
     }
+#else
+    (void)bot_tuned;
+    (void)nr_req;
+#endif
     return 0;
 }
 
@@ -1462,10 +1669,11 @@ static int bringup_host_for_cc(usb_ssd_state_t *st, uint8_t cc_lane, uint64_t vb
                     (unsigned)cc_lane, cc_lane == 1u ? 3u : 4u, want_orient);
         }
 
-        /* CRITICAL (v6.57): Wake DWC3 + parent f1080000.usbs runtime PM BEFORE portMonitor/orientation!
-         * Tightened bringup (v6.59): keep VBUS -> drd=1 < 250 ms so SuperSpeed LFPS Rx.Detect
+        /* CRITICAL: Wake DWC3 + parent f1080000.usbs runtime PM BEFORE portMonitor/orientation!
+         * Tightened bringup: keep VBUS -> drd=1 < 250 ms so SuperSpeed LFPS Rx.Detect
          * starts promptly before enclosures fall back to USB 2.0 (480 Mbps).
          * fusb_set_orientation() is a zero-write, zero-delay no-op when already at want_orient. */
+        g_xhci_torn_down_at_ms = 0ULL;
         (void)dwc3_set_power_control("on");
         if (!g_mock_root) usleep(10000);
         (void)portmon_select_cc(cc_lane);
@@ -1473,11 +1681,15 @@ static int bringup_host_for_cc(usb_ssd_state_t *st, uint8_t cc_lane, uint64_t vb
         (void)fusb_set_orientation(want_orient);
         (void)fusb_set_drd(1);
 
+#ifndef USB_SSD_NO_LOG
         if (attempt == 0 && vbus_t0_ms > 0) {
             uint64_t drd_elapsed = mono_ms() - vbus_t0_ms;
             log_msg("Host DRD=1 asserted for CC%u in %llu ms from VBUS detect",
                     (unsigned)cc_lane, (unsigned long long)drd_elapsed);
         }
+#else
+        (void)vbus_t0_ms;
+#endif
 
         /* Wait up to 4.5s for /dev/sda enumeration; abort promptly on SUSPEND/EJECT/DISABLE! */
         uint64_t deadline = mono_ms() + (g_mock_root ? 500ULL : 4500ULL);
@@ -1613,10 +1825,12 @@ static int bringup_host_for_cc(usb_ssd_state_t *st, uint8_t cc_lane, uint64_t vb
                 return -EINTR;
             }
 
+#ifndef USB_SSD_NO_LOG
             uint32_t ready_qd = read_sda_queue_depth();
             uint32_t ready_hw_kb = read_sda_max_hw_sectors_kb();
             if (ready_hw_kb == 0u) ready_hw_kb = st->max_sectors_kb;
             uint32_t ready_nr_req = read_sda_nr_requests();
+#endif
 
             st->usb_state = USB_SSD_STATE_READY;
             st->media_online = 1u;
@@ -1673,6 +1887,7 @@ static void unmount_media_if_online(usb_ssd_state_t *st, uint8_t next_state)
 static void resume_from_suspend(usb_ssd_state_t *st, const char *reason)
 {
     __atomic_and_fetch(&st->flags, (uint8_t)~USB_SSD_FLAG_HW_DISCONNECTED, __ATOMIC_RELEASE);
+    g_xhci_torn_down_at_ms = 0ULL;
     (void)dwc3_set_power_control("on");
     int rc = buspwr_set_role(BUSPWR_ROLE_DRP_HOST);
     clear_dev_info(st);
@@ -1688,6 +1903,7 @@ static void resume_from_suspend(usb_ssd_state_t *st, const char *reason)
         }
     }
     publish_state(st);
+    (void)reason;
     log_msg("Resumed from Warm Suspend (%s): DWC3 PM=on & Beets re-armed to DRP/Host (rc=%d)", reason, rc);
 }
 
@@ -1701,6 +1917,18 @@ static int handle_command(usb_ssd_state_t *st, usb_ssd_cfg_t *cfg, uint32_t op, 
         if (want == 0u && busy) {
             log_msg("Refusing disable while recording_busy=%u", busy);
             return -EBUSY;
+        }
+        /* Deduplicate redundant SET_ENABLE(cur) from back-to-back MenuDB set+commit so we never
+         * double-tear-down xHCI, wear /setting flash, or reset active bringup/READY state. */
+        if (!want && cfg->enabled == 0u && st->enabled == 0u &&
+            st->usb_state == USB_SSD_STATE_OFF && !st->media_online) {
+            return 0;
+        }
+        if (want && cfg->enabled == 1u && st->enabled == 1u &&
+            (st->usb_state == USB_SSD_STATE_WAITING ||
+             st->usb_state == USB_SSD_STATE_LINKING ||
+             st->usb_state == USB_SSD_STATE_READY)) {
+            return 0;
         }
         cfg->enabled = want;
         (void)cfg_save(cfg);
@@ -1720,6 +1948,7 @@ static int handle_command(usb_ssd_state_t *st, usb_ssd_cfg_t *cfg, uint32_t op, 
             log_msg("Disabled: restored USB-C to Sink/Peripheral & DWC3 PM=auto");
         } else {
             __atomic_and_fetch(&st->flags, (uint8_t)~USB_SSD_FLAG_HW_DISCONNECTED, __ATOMIC_RELEASE);
+            g_xhci_torn_down_at_ms = 0ULL;
             (void)dwc3_set_power_control("on");
             int rc = buspwr_set_role(BUSPWR_ROLE_DRP_HOST);
             if (rc < 0) {
@@ -1745,7 +1974,10 @@ static int handle_command(usb_ssd_state_t *st, usb_ssd_cfg_t *cfg, uint32_t op, 
             return -EBUSY;
         }
         uint8_t new_slot = (uint8_t)arg;
-        if (cfg->target_slot == new_slot) return 0;
+        if (cfg->target_slot == new_slot && st->target_slot == new_slot &&
+            st->target_rm_index == usb_ssd_slot_to_rm_index(new_slot)) {
+            return 0;
+        }
 
         int was_online = st->media_online;
         if (was_online) {
@@ -1757,11 +1989,25 @@ static int handle_command(usb_ssd_state_t *st, usb_ssd_cfg_t *cfg, uint32_t op, 
         st->target_slot = new_slot;
         st->target_rm_index = usb_ssd_slot_to_rm_index(new_slot);
 
-        if (was_online && probe_sda_info(st)) {
-            __atomic_and_fetch(&st->flags, (uint8_t)~USB_SSD_FLAG_HW_DISCONNECTED, __ATOMIC_RELEASE);
-            st->media_online = 1u;
-            st->usb_state = USB_SSD_STATE_READY;
-            __atomic_add_fetch(&st->media_gen, 1u, __ATOMIC_RELEASE);
+        if (was_online) {
+            fusb_info_t fi_slot;
+            int vbus_ok = (read_fusb(&fi_slot) != 0 || fi_slot.vbus_port1 != 0);
+            if (vbus_ok && probe_sda_info(st)) {
+                __atomic_and_fetch(&st->flags, (uint8_t)~USB_SSD_FLAG_HW_DISCONNECTED, __ATOMIC_RELEASE);
+                st->media_online = 1u;
+                st->usb_state = USB_SSD_STATE_READY;
+                st->last_errno = 0;
+                __atomic_add_fetch(&st->media_gen, 1u, __ATOMIC_RELEASE);
+            } else {
+                log_msg("SSD disconnected during slot switch -> tearing down xHCI & returning to WAITING");
+                __atomic_or_fetch(&st->flags, USB_SSD_FLAG_HW_DISCONNECTED, __ATOMIC_RELEASE);
+                st->media_online = 0u;
+                teardown_xhci_ex(3000u, 0u, /*restore_pm_auto=*/0);
+                g_auto_retrain_done = 0;
+                clear_dev_info(st);
+                st->last_errno = ENODEV;
+                st->usb_state = USB_SSD_STATE_WAITING;
+            }
         }
         publish_state(st);
         log_msg("Target slot switched -> SLOT_%u (rm%u, online=%u)",
@@ -1793,6 +2039,7 @@ static int handle_command(usb_ssd_state_t *st, usb_ssd_cfg_t *cfg, uint32_t op, 
     case USB_SSD_CMD_RECONNECT: {
         if (!st->enabled) return -EINVAL;
         __atomic_and_fetch(&st->flags, (uint8_t)~USB_SSD_FLAG_HW_DISCONNECTED, __ATOMIC_RELEASE);
+        g_xhci_torn_down_at_ms = 0ULL;
         (void)dwc3_set_power_control("on");
         int rc = buspwr_set_role(BUSPWR_ROLE_DRP_HOST);
         if (rc < 0) {
@@ -1812,18 +2059,87 @@ static int handle_command(usb_ssd_state_t *st, usb_ssd_cfg_t *cfg, uint32_t op, 
     case USB_SSD_CMD_SUSPEND: {
         /* Quiesce SSD, xHCI, DWC3 & Beets to 100% stock Sink/Device mode BEFORE Sony's
          * Warm Suspend-to-RAM (warm.mode=2) so dwc3-cxd suspends/resumes cleanly without
-         * crashing into a cold-boot fallback. Preserves st->enabled & /setting/usb_ssd.bin! */
+         * crashing into a cold-boot fallback. Preserves st->enabled & /setting/usb_ssd.bin!
+         * Wait up to 3500 ms total for recording_busy==0 (keeping media_online==1 so CinemaDNG
+         * & MP4 flush cleanly!) and active_open_count==0, aborting early on HW_DISCONNECTED,
+         * staying strictly within AP's 5000 ms sync timeout. */
         if (!st->enabled) return 0;
+        if (st->usb_state == USB_SSD_STATE_SUSPENDED) return 0;
         mark_hw_disconnect_if_gone(st);
+
+        uint32_t total_budget_ms = g_mock_root ? 300u : 3500u;
+        uint32_t rec_budget_ms   = g_mock_root ? 200u : 3000u;
+        uint64_t t_start         = mono_ms();
+        uint64_t total_deadline  = t_start + total_budget_ms;
+        uint64_t rec_deadline    = t_start + rec_budget_ms;
+
+        /* Phase 1: Keep media_online=1 while CinemaDNG/MP4 finishes flushing */
+        while (st->media_online &&
+               __atomic_load_n(&st->recording_busy, __ATOMIC_ACQUIRE) != 0u) {
+            if ((__atomic_load_n(&st->flags, __ATOMIC_ACQUIRE) & USB_SSD_FLAG_HW_DISCONNECTED) != 0u ||
+                !sda_present()) {
+                __atomic_or_fetch(&st->flags, USB_SSD_FLAG_HW_DISCONNECTED, __ATOMIC_RELEASE);
+                st->last_errno = ENODEV;
+                st->cc_lane = 0u;
+                break;
+            }
+            if (mono_ms() >= rec_deadline) {
+                log_msg("WARN: SUSPEND timeout waiting for recording_busy=%u to clear",
+                        st->recording_busy);
+                break;
+            }
+            usleep(g_mock_root ? 10000 : 25000);
+        }
+
+        /* Phase 2: Mark offline & drain open block handles within remaining 3500 ms budget */
+        mark_hw_disconnect_if_gone(st);
+        int had_online = st->media_online ? 1 : 0;
         if (st->media_online) {
             st->usb_state = USB_SSD_STATE_EJECTING;
             st->media_online = 0u;
             __atomic_add_fetch(&st->media_gen, 1u, __ATOMIC_RELEASE);
             publish_state(st);
-            wait_handles_closed(st, g_mock_root ? 150u : 500u);
-            if (!g_mock_root && !(st->flags & USB_SSD_FLAG_HW_DISCONNECTED)) sync();
         }
-        teardown_xhci_ex(1000u, 300u, /*restore_pm_auto=*/1);
+        while (__atomic_load_n(&st->active_open_count, __ATOMIC_ACQUIRE) > 0u) {
+            if ((__atomic_load_n(&st->flags, __ATOMIC_ACQUIRE) & USB_SSD_FLAG_HW_DISCONNECTED) != 0u ||
+                !sda_present()) {
+                __atomic_or_fetch(&st->flags, USB_SSD_FLAG_HW_DISCONNECTED, __ATOMIC_RELEASE);
+                st->last_errno = ENODEV;
+                st->cc_lane = 0u;
+                break;
+            }
+            if (mono_ms() >= total_deadline) {
+                log_msg("WARN: SUSPEND timeout waiting for active_open_count=%u to reach 0",
+                        st->active_open_count);
+                break;
+            }
+            usleep(g_mock_root ? 10000 : 25000);
+        }
+        if (had_online && !g_mock_root &&
+            (__atomic_load_n(&st->flags, __ATOMIC_ACQUIRE) & USB_SSD_FLAG_HW_DISCONNECTED) == 0u) {
+            sync();
+        }
+
+        /* Avoid redundant double teardown_xhci_ex when aborted enumeration already tore down xHCI */
+        fusb_info_t fi_susp;
+        int already_torndown = (g_xhci_torn_down_at_ms != 0ULL &&
+                                !xhci_plat_present() &&
+                                read_fusb(&fi_susp) == 0 &&
+                                fi_susp.drd_host == 0 &&
+                                fi_susp.orientation == 0);
+        if (already_torndown) {
+            if (!g_mock_root) {
+                uint64_t elapsed = mono_ms() - g_xhci_torn_down_at_ms;
+                if (elapsed < 300ULL) {
+                    usleep((useconds_t)((300ULL - elapsed) * 1000ULL));
+                }
+            }
+            (void)dwc3_set_power_control("auto");
+            g_xhci_torn_down_at_ms = 0ULL;
+        } else {
+            teardown_xhci_ex(1000u, 300u, /*restore_pm_auto=*/1);
+        }
+
         (void)buspwr_set_role(BUSPWR_ROLE_SINK);
         clear_dev_info(st);
         __atomic_and_fetch(&st->flags, (uint8_t)~USB_SSD_FLAG_HW_DISCONNECTED, __ATOMIC_RELEASE);
@@ -1951,6 +2267,18 @@ static void daemon_poll_once(usb_ssd_state_t *st, uint64_t now)
             st->usb_state = USB_SSD_STATE_WAITING;
             publish_state(st);
         }
+    } else if (st->enabled && st->usb_state == USB_SSD_STATE_LINKING) {
+        /* Safety net: bringup_host_for_cc() runs synchronously; if usb_state is ever
+         * observed wedged in LINKING during polling, tear down xHCI and recover cleanly. */
+        log_msg("Unexpected LINKING state in poll -> tearing down xHCI & recovering to WAITING");
+        __atomic_or_fetch(&st->flags, USB_SSD_FLAG_HW_DISCONNECTED, __ATOMIC_RELEASE);
+        st->media_online = 0u;
+        teardown_xhci_ex(3000u, 0u, /*restore_pm_auto=*/0);
+        g_auto_retrain_done = 0;
+        clear_dev_info(st);
+        st->last_errno = 0;
+        st->usb_state = USB_SSD_STATE_WAITING;
+        publish_state(st);
     } else if (st->enabled && st->usb_state == USB_SSD_STATE_ERROR) {
         /* If user unplugged after error, return to WAITING so replug retries automatically */
         fusb_info_t fi;
@@ -1966,7 +2294,7 @@ static void daemon_poll_once(usb_ssd_state_t *st, uint64_t now)
     }
 }
 
-/* ---------- v6.71 Event-Driven Main Loop (cross-process futex on st->cmd_seq) ---------- */
+/* ---------- Event-Driven Main Loop (cross-process futex on st->cmd_seq) ---------- */
 
 static uint64_t daemon_poll_interval_ms(const usb_ssd_state_t *st)
 {
@@ -1976,7 +2304,7 @@ static uint64_t daemon_poll_interval_ms(const usb_ssd_state_t *st)
     return g_mock_root ? 50ULL : (uint64_t)USB_SSD_HEALTH_POLL_MS;
 }
 
-/* Legacy fixed loop tick (pre-v6.71), still used for --mock-root runs and as the ENOSYS fallback */
+/* Legacy fixed loop tick (fixed-interval fallback), still used for --mock-root runs and as the ENOSYS fallback */
 static uint32_t daemon_legacy_loop_sleep_us(const usb_ssd_state_t *st)
 {
     if (st->enabled && st->usb_state == USB_SSD_STATE_WAITING) {
@@ -1992,16 +2320,89 @@ static void daemon_futex_wake(usb_ssd_state_t *st)
                   (void *)0, (void *)0, 0L);
 }
 
-/* Post a mailbox command (CLI client) and wake the daemon; returns the new cmd_seq */
+/* Post a mailbox command (CLI client) using the true even/odd seqlock protocol on st->cmd_seq
+ * (matching usb_ssd_ap.c) and wake the daemon; returns the committed even cmd_seq (never 0).
+ *   1. Fast path: up to 64 yield iterations claiming even cur -> odd via ARMv8.0 LL/SC CAS.
+ *   2. Contended path: sleep 1 ms per iteration up to 100 ms (mono_ms()) retrying even -> odd
+ *      CAS so a live preempted AP/CLI writer is NEVER hijacked mid-update.
+ *   3. Crashed-odd recovery (>= 100 ms unchanged odd): claim cur -> next_odd = (cur + 2u) | 1u
+ *      via LL/SC CAS (0xFFFFFFFF -> 1u -> commit 2u), resetting the 100 ms timer if cur changes
+ *      so concurrent recoverers serialize cleanly without stomping each other. */
 static uint32_t daemon_post_cmd(usb_ssd_state_t *st, uint32_t op, uint32_t arg)
 {
-    uint32_t next_seq = __atomic_load_n(&st->cmd_seq, __ATOMIC_ACQUIRE) + 1u;
-    if (next_seq == 0u) next_seq = 1u;
-    st->cmd_op = op;
-    st->cmd_arg = arg;
-    __atomic_store_n(&st->cmd_seq, next_seq, __ATOMIC_RELEASE);
+    uint32_t odd = 1u;
+    int claimed = 0;
+
+    for (int tries = 0; tries < 64; tries++) {
+        uint32_t cur = __atomic_load_n(&st->cmd_seq, __ATOMIC_ACQUIRE);
+        if ((cur & 1u) != 0u) {
+#if defined(__aarch64__)
+            __asm__ volatile("yield" ::: "memory");
+#endif
+            continue;
+        }
+        odd = (cur + 1u) | 1u;
+        if (__atomic_compare_exchange_n(&st->cmd_seq, &cur, odd, 0,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            claimed = 1;
+            break;
+        }
+    }
+
+    if (!claimed) {
+        uint32_t observed_odd = 0u;
+        int have_odd = 0;
+        uint64_t odd_since_ms = 0ULL;
+        while (!claimed) {
+            uint32_t cur = __atomic_load_n(&st->cmd_seq, __ATOMIC_ACQUIRE);
+            if ((cur & 1u) == 0u) {
+                have_odd = 0;
+                odd = (cur + 1u) | 1u;
+                if (__atomic_compare_exchange_n(&st->cmd_seq, &cur, odd, 0,
+                                                __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+                    claimed = 1;
+                    break;
+                }
+                continue;
+            }
+            uint64_t now = mono_ms();
+            if (!have_odd || cur != observed_odd) {
+                observed_odd = cur;
+                odd_since_ms = now;
+                have_odd = 1;
+            } else if (now >= odd_since_ms && (now - odd_since_ms) >= 100ULL) {
+                /* Same odd sequence persisted >= 100 ms: crashed-odd recovery via LL/SC CAS.
+                 * (0xFFFFFFFF + 2u) | 1u == 1u -> commit 2u; if CAS fails, loop re-samples cur. */
+                uint32_t next_odd = (cur + 2u) | 1u;
+                if (__atomic_compare_exchange_n(&st->cmd_seq, &cur, next_odd, 0,
+                                                __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+                    odd = next_odd;
+                    claimed = 1;
+                    break;
+                }
+                continue;
+            }
+            usleep(1000);
+        }
+    }
+
+#if defined(__aarch64__)
+    __asm__ volatile("dmb ish" ::: "memory");
+#else
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+#endif
+    __atomic_store_n(&st->cmd_op, op, __ATOMIC_RELAXED);
+    __atomic_store_n(&st->cmd_arg, arg, __ATOMIC_RELAXED);
+#if defined(__aarch64__)
+    __asm__ volatile("dmb ish" ::: "memory");
+#else
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+#endif
+    uint32_t even = odd + 1u;
+    if (even == 0u) even = 2u;
+    __atomic_store_n(&st->cmd_seq, even, __ATOMIC_RELEASE);
     daemon_futex_wake(st);
-    return next_seq;
+    return even;
 }
 
 /* Block until cmd_seq != seen_seq (FUTEX_WAKE from AP/CLI), timeout_ms elapses, or a signal arrives.
@@ -2025,7 +2426,7 @@ static void daemon_wait_for_cmd(usb_ssd_state_t *st, uint32_t seen_seq, uint32_t
         int e = errno;
         if (e != EAGAIN && e != ETIMEDOUT && e != EINTR) {
             /* Kernel without futex on this mapping (should never happen on 4.9 shmem): fall back to
-             * the exact pre-v6.71 polling cadence forever. */
+             * the fixed-interval polling cadence forever. */
             g_futex_unsupported = 1;
             log_msg("WARN: FUTEX_WAIT unsupported (errno=%d) -> legacy %u us mailbox polling",
                     e, daemon_legacy_loop_sleep_us(st));
@@ -2037,11 +2438,9 @@ static void daemon_wait_for_cmd(usb_ssd_state_t *st, uint32_t seen_seq, uint32_t
 /* One iteration of the daemon main loop: mailbox -> hardware poll (if due) -> event wait */
 static void daemon_loop_iter(usb_ssd_state_t *st, usb_ssd_cfg_t *cfg, uint64_t *next_poll_ms)
 {
-    /* 1. Process pending UI / CLI mailbox commands */
-    uint32_t cseq = __atomic_load_n(&st->cmd_seq, __ATOMIC_ACQUIRE);
-    if (cseq != st->cmd_ack_seq) {
-        uint32_t op = st->cmd_op;
-        uint32_t arg = st->cmd_arg;
+    /* 1. Process pending UI / CLI mailbox commands (seqlock-validated against torn reads) */
+    uint32_t cseq = 0u, op = 0u, arg = 0u;
+    if (read_pending_cmd(st, &cseq, &op, &arg)) {
         int res = handle_command(st, cfg, op, arg);
         st->cmd_result = res;
         __atomic_store_n(&st->cmd_ack_seq, cseq, __ATOMIC_RELEASE);
@@ -2065,10 +2464,14 @@ static void daemon_loop_iter(usb_ssd_state_t *st, usb_ssd_cfg_t *cfg, uint64_t *
         return;
     }
 
-    /* 3. Sleep until the next poll is due or a new command is posted (whichever comes first) */
+    /* 3. Sleep until the next poll is due or a new command is posted (whichever comes first).
+     *    Only short-circuit on a COMMITTED even sequence (seen & 1 == 0 && seen != ack); if seen
+     *    is odd (preempted/crashed writer), park in FUTEX_WAIT(&st->cmd_seq, seen) so we avoid
+     *    100% CPU busy-spin and wake immediately (-EAGAIN or FUTEX_WAKE) on even commit. */
     uint32_t seen = __atomic_load_n(&st->cmd_seq, __ATOMIC_ACQUIRE);
-    if (seen != __atomic_load_n(&st->cmd_ack_seq, __ATOMIC_ACQUIRE)) {
-        return; /* command arrived during the poll: handle it right away */
+    uint32_t ack  = __atomic_load_n(&st->cmd_ack_seq, __ATOMIC_ACQUIRE);
+    if ((seen & 1u) == 0u && seen != ack) {
+        return; /* committed command arrived during the poll: handle it right away */
     }
     uint32_t wait_ms;
     if (!st->enabled) {
@@ -2091,7 +2494,11 @@ static int run_daemon(void)
 
     usb_ssd_state_t *st = state_map(1);
     if (!st) {
-        fprintf(stderr, "Failed to mmap state file (errno=%d: %s)\n", errno, strerror(errno));
+#ifndef USB_SSD_NO_LOG
+        if (!g_no_log) {
+            fprintf(stderr, "Failed to mmap state file (errno=%d: %s)\n", errno, strerror(errno));
+        }
+#endif
         return 1;
     }
 
@@ -2109,6 +2516,7 @@ static int run_daemon(void)
     g_boot_rearm_ms = 0;
     g_suspend_start_mono_ms = 0;
     g_suspend_boot_delta_ms = 0;
+    g_xhci_torn_down_at_ms = 0;
     g_auto_retrain_done = 0;
     if (cfg.enabled) {
         log_msg("Boot restore: enabled=1, target=SLOT_%u (rm%u)",
@@ -2215,7 +2623,7 @@ static int cli_set_flag(const char *which, uint32_t val)
 static void usage(const char *prog)
 {
     fprintf(stderr,
-            "Usage: %s [--mock-root DIR] [-v] <command>\n"
+            "Usage: %s [--mock-root DIR] [--cfg-path PATH] [--no-log] [-v] <command>\n"
             "Commands:\n"
             "  daemon                Run hotplug & control daemon\n"
             "  status                Print current shared state\n"
@@ -2241,6 +2649,9 @@ int main(int argc, char **argv)
             i++;
         } else if (strcmp(argv[i], "--cfg-path") == 0 && i + 1 < argc) {
             g_cfg_override = argv[++i];
+            i++;
+        } else if (strcmp(argv[i], "--no-log") == 0) {
+            g_no_log = 1;
             i++;
         } else if (strcmp(argv[i], "-v") == 0) {
             i++; /* accepted for CLI compatibility */

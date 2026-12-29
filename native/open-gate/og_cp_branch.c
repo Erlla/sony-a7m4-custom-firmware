@@ -1,5 +1,5 @@
 /*
- * Pure firmware-branch runtime for Sony A7M4 CP (CPAPP-B.BIN, Cortex-A9 Thumb-2), v6.97.
+ * Pure firmware-branch runtime for Sony A7M4 CP (CPAPP-B.BIN, Cortex-A9 Thumb-2).
  *
  * Layered cleanly on top of CP.R356.bin with ZERO touches to ARM reset stack (0x108000..0x10a000)
  * and ZERO touches to CP .data (0x00f32000..0x01046000):
@@ -7,10 +7,12 @@
  *     CRC32-verified RX cave 0x0010a000..0x0010d000 (extended r320_boot_check 0x10a000, 0x6000 B).
  *   - Cold-boot permanent-RX gates + compact u16 dispatch table placed in 0x00ba33e0..0x00ba35f0
  *     (true .rodata AP=7 XN=0 dead zero padding).
- *   - Writable state & shadow buffers placed strictly inside R356's boot-zeroed RW pool:
- *       * 0x00114200..0x00115978: 2 x 3000 B materialized SGC L/R shadow buffers
- *       * 0x00115f00..0x00116200: og_cp_state + 2 x 348 B shadow CP_DRIVE_RECORD buffers
- *     (leaving 0x00114000..0x001141ff and 0x00116200..0x00116fe0 untouched for R356!).
+ *   - Writable state & shadow buffers:
+ *       * 0x01566840..0x01567fb8: 2 x 3000 B materialized SGC L/R shadow buffers in native
+ *         boot-zeroed CP BSS (cleared by 0x00574CE4 -> 0x01568000; 100% disjoint from R356
+ *         N1WO 3-slot pool 0x00114008..0x00116a08 & early L1 @ 0x01568000!).
+ *       * 0x00117020..0x00117eff: og_cp_state + shadow CP_DRIVE_RECORD / S4 / LCDFILL buffers
+ *         (100% outside R356 N1WO 0x00114008..0x00116fe0 and boot-ready 0x00117f00..0x00117f14!).
  *   - ZERO mutations to stock ROM tables or stock RAM q->records.
  *   - Strict isolation:
  *       * R356 FF active (*(u32*)0x00116ae0 != 0) forces og_cp_base_mode() == 0.
@@ -54,27 +56,30 @@
 #define CP_CLK_FLAG_ADDR   0x014f7220u /* ClockControl active flag */
 #define CP_CLK_OWNER_ADDR  0x014f7222u /* ClockControl HW owner acquired flag (0x5e5cfa/0x5e5d38) */
 
-/* Legacy 4K/5.7K OG SGC shadows (NEVER written when R356 4KFF is active; kept clear of N1WO headers/tails) */
-#define OG_SGC_SHADOW_L     0x001141c0u /* 3000 B -> 0x114d78 (legacy OG only; clear of N1WO Slot0 hdr/tail) */
-#define OG_SGC_SHADOW_R     0x00114fc0u /* 3000 B -> 0x115b78 (legacy OG only; clear of N1WO Slot1 hdr/tail) */
+/* Legacy 4K/5.7K OG SGC shadows placed strictly inside native MMU-mapped, cold-boot-zeroed CP BSS
+ * (0x01046000..0x01568000, cleared to 0x01568000 by 0x00574CE4):
+ * 100% disjoint from R356 N1WO 3-slot pool (0x00114008..0x00116a08), mainline RW (0x00117020..0x00117f14),
+ * ext BSS structs (0x01564a84..0x01566838), and early L1 page table (0x01568000+). */
+#define OG_SGC_SHADOW_L     0x01566840u /* 3000 B -> 0x015673f8 (8 B guard after VEF_MLUT_BYPASS_L1D @ 0x01566838) */
+#define OG_SGC_SHADOW_R     0x01567400u /* 3000 B -> 0x01567fb8 (8 B gap after L; 72 B guard before L1 @ 0x01568000) */
 
 /* Permanent RW state & shadows in unused boot-zeroed 0x00117020..0x00117eff:
  * 100% outside R356 N1WO 3-slot pool (0x00114008..0x00116a08) & R356 globals (0x00116a08..0x00116fe0),
  * and strictly clear of R356 0x117000..0x11701c (hdr->bss_size=0x1c) & 0x117f00..0x117f14 (boot ready). */
-#define OG_STATE_ADDR       0x00117100u /*   32 B -> 0x117120 */
-#define OG_LUT_CACHE_ADDR   0x00117120u /*   32 B -> 0x117140 (2-slot 3D-grid SRAM upload dedup) */
+#define OG_STATE_ADDR       0x00117100u /* 32 B -> 0x117120 */
+#define OG_LUT_CACHE_ADDR   0x00117120u /* 32 B -> 0x117140 (2-slot 3D-grid SRAM upload dedup) */
 /* 0x00117140..0x0011717c: OG_DDX_RT_ADDR (60 B in og_cp_ddx.c) */
-#define OG_DREC_CACHE_ADDR  0x00117180u /*   12 B -> 0x11718c (3-slot materialize-once cache) */
-#define OG_DREC_LOCK_ADDR   0x0011718cu /*    4 B -> 0x117190 (IRQ-save spinlock for drec cache) */
-#define OG_PENDING_24P_ADDR 0x00117190u /*    4 B -> 0x117194 (0=none, 1=pending non-24p, 2=pending 24p) */
-#define OG_PROXY_MODE_ADDR  0x00117194u /*    4 B -> 0x117198 (0=OFF, 1=1080p SRC2, 2=720p SRC2) */
-#define OG_PROXY_DIRTY_ADDR 0x00117198u /*    4 B -> 0x11719c (1=SyncTask 0x44b7c0 must refresh 4-slot + tcalc_isp) */
-#define OG_PROXY_FRAME_ADDR 0x0011719cu /*    4 B -> 0x1171a0 (IMYCO1: zero unknown, otherwise mode + 1) */
-#define OG_S4_SHADOW_ADDR   0x001171a0u /*  384 B -> 0x117320 (materialized S4 table) */
-#define OG_SHADOW_5002_24P  0x00117320u /*  348 B -> 0x11747c (dedicated 0x5002 24p shadow) */
-#define OG_LCDFILL_SHADOW   0x00117480u /*  360 B -> 0x1175e8 (3 x 120 B materialized AF/LCD tables) */
-#define OG_SHADOW_NTSC_ADR  0x00117600u /*  348 B -> 0x11775c */
-#define OG_SHADOW_PAL_ADR   0x00117760u /*  348 B -> 0x1178bc */
+#define OG_DREC_CACHE_ADDR  0x00117180u /* 12 B -> 0x11718c (3-slot materialize-once cache) */
+#define OG_DREC_LOCK_ADDR   0x0011718cu /* 4 B -> 0x117190 (IRQ-save spinlock for drec cache) */
+#define OG_PENDING_24P_ADDR 0x00117190u /* 4 B -> 0x117194 (0=none, 1=pending non-24p, 2=pending 24p) */
+#define OG_PROXY_MODE_ADDR  0x00117194u /* 4 B -> 0x117198 (0=OFF, 1=1080p SRC2, 2=720p SRC2) */
+#define OG_PROXY_DIRTY_ADDR 0x00117198u /* 4 B -> 0x11719c (1=SyncTask 0x44b7c0 must refresh 4-slot + tcalc_isp) */
+#define OG_PROXY_FRAME_ADDR 0x0011719cu /* 4 B -> 0x1171a0 (IMYCO1: zero unknown, otherwise mode + 1) */
+#define OG_S4_SHADOW_ADDR   0x001171a0u /* 384 B -> 0x117320 (materialized S4 table) */
+#define OG_SHADOW_5002_24P  0x00117320u /* 348 B -> 0x11747c (dedicated 0x5002 24p shadow) */
+#define OG_LCDFILL_SHADOW   0x00117480u /* 360 B -> 0x1175e8 (3 x 120 B materialized AF/LCD tables) */
+#define OG_SHADOW_NTSC_ADR  0x00117600u /* 348 B -> 0x11775c */
+#define OG_SHADOW_PAL_ADR   0x00117760u /* 348 B -> 0x1178bc */
 
 #define SGC_BLOB_BYTES     3000u
 #define DRIVE_MODE_PAL     0x0880u
@@ -83,7 +88,7 @@
 #define STORED_DELTA_LEN   26u
 #define DREC_5002_24P_LEN  52u
 
-/* st->flags layout (Main 6.19):
+/* st->flags layout:
  *   bits[1:0]: deferred outgoing legacy OG retirement (0=none, 1=4K OG, 2=5.7K OG)
  *   bits[3:2]: hardware-committed legacy OG mode on IMX710 (0=stock/non-legacy, 1=4K OG, 2=5.7K OG) */
 #define OG_FLAG_EXIT_MASK    0x03u
@@ -181,7 +186,7 @@ static inline uint32_t og_is_og_32(uint32_t m)
     return ((m - OG_MODE_4K_32) < 4u) ? 1u : 0u;
 }
 
-/* Forward declaration for 3D-LUT cache clear on mode/sensor transitions (Main 7.21). */
+/* Forward declaration for 3D-LUT cache clear on mode/sensor transitions. */
 __attribute__((noinline))
 static void og_lut_cache_clear(void);
 
@@ -200,10 +205,10 @@ static uint32_t og_cp_active_is_legacy_drv(void)
     return ((rd32_addr(CP_ACTIVE_DRV_ADDR) & ~0x40u) == DRIVE_MODE_PAL) ? 1u : 0u;
 }
 
-/* Main 7.21 / 7.24: While exiting Legacy OG (mode 1=4K OG / 2=5.7K OG) directly via MR switch, keep live
+/* While exiting Legacy OG (mode 1=4K OG / 2=5.7K OG) directly via MR switch, keep live
  * 0x880/0x8c0 sensor hooks serving the outgoing Legacy OG mode and hold 4K High Clock (level 3) until
  * UpdateModeState (0xa229b2 + 0x9ffcde) switches the sensor bank away from 0x880/0x8c0.
- * Main 7.24 fix: Read [0x011d0d28] ([fp + 0x1470], SyncTask's true active/OLD sensor mode logged by
+ * Read [0x011d0d28] ([fp + 0x1470], SyncTask's true active/OLD sensor mode logged by
  * 0xa229d2 -> RBUF[13] 0x2038 and passed to 0x9ffcde) directly! Prior 7.21-7.23 gated on [0x011d0dfc]
  * ([fp + 0x1544], written 1/2 by 0xa1e6ac and ALWAYS non-zero in Movie mode), which misread stale
  * [0x011d06a0] ([fp + 0xde8] = 0x0b20) and caused og_cp_live_legacy_exit() to return 0 on live hardware! */
@@ -243,7 +248,7 @@ static uint32_t og_cp_legacy_live_mode(void)
     return og_is_35k(m) ? og_cp_live_legacy_exit() : OG_MODE_OFF;
 }
 
-/* Movie-only gate (3.5K HD size_class=5 + S&Q 3.5K gate):
+/* Movie-only gate (#9 refinement + 3.5K HD size_class=5 fix + S&Q 3.5K gate):
  * [0x011d0a5c] holds Snapshot B size_class (3=4K, 5=HD).
  * [0x011cfc38] (+0x380) holds uc_SlowAndQuickMode (0=Normal, 1=S&Q, >=2=Timelapse).
  * [0x011d0a90] (+0x11d8) holds CMD 0x409d crank enum (6=25/30fps, 7=50/60fps).
@@ -337,7 +342,7 @@ static uint32_t og_cp_movie_is_35k(void)
     return og_is_35k(og_cp_movie_mode());
 }
 
-/* Main 7.16: Compensate 16:9 (640x360) -> 3:2 (640x427) tracking reticle aspect stretch (32/27)
+/* Compensate 16:9 (640x360) -> 3:2 (640x427) tracking reticle aspect stretch (32/27)
  * in Touch/Subject Tracking (0x5b08b2 -> 0x5afba8) across ALL 3:2 OG modes (1..4) on LCD/EVF/HDMI,
  * preserving exact vertical center cy = y + h/2 across the entire 0..100% 3:2 frame. */
 uint32_t og_cp_fix_track_box(uint32_t ret, uint32_t *box)
@@ -366,7 +371,7 @@ uint32_t og_cp_ff_or_35k_enabled(void)
     return og_cp_movie_is_35k() ? 2u : 0u;
 }
 
-/* Main 6.09: True when bank belongs to an R356-authenticated 4KFF 0x5002 pipeline:
+/* True when bank belongs to an R356-authenticated 4KFF 0x5002 pipeline:
  *   1) Committed 4KFF active (R356_FF_FLAG != 0 && COMMIT_LIN [0x00116a48] != 0), OR
  *   2) Pre-commit 4KFF staged by R356 0x0011328c for CP_NEW_BANK_ADDR (STAGED_LIN [0x00116a30] != 0
  *      && [0x00116a30 + 0x10] == CP_NEW_BANK_ADDR) — covering first-boot / first-entry 0x4455a4
@@ -383,7 +388,7 @@ static uint32_t og_cp_is_ff_5002_bank(uint32_t bank)
     return 0u;
 }
 
-/* Main 6.10: CMD 0x4000-aware idle predicate & R356 handoff hooks.
+/* CMD 0x4000-aware idle predicate & R356 handoff hooks.
  * 0x304558 (SendSyncReplyPending) is shared by 13 IPC commands; ONLY 0x304516 (complete_cb == 0x0030461d)
  * is CMD 0x4000. Non-CMD 0x4000 commands (0x409d, 0x414d, etc.) must NOT wipe R356_FF_FLAG or block idle(). */
 #define CP_CMD4000_COMPLETE_CB 0x0030461du
@@ -417,7 +422,7 @@ static inline uint32_t og_cp_is_ff_movie_pipe(uint32_t pipe)
     return og_cp_pipe_in(pipe, 6u);
 }
 
-/* Main 6.09: Allow valid 0x5002 Movie pipe transitions (LV <-> REC / AF) in post-0xa229b2 fallback commit. */
+/* Allow valid 0x5002 Movie pipe transitions (LV <-> REC / AF) in post-0xa229b2 fallback commit. */
 uint32_t og_cp_r356_post_commit_match(uint32_t bank, uint32_t staged)
 {
     typedef uint32_t (*r356_a7ac_fn)(uint32_t, uint32_t);
@@ -435,7 +440,7 @@ uint32_t og_cp_r356_post_commit_match(uint32_t bank, uint32_t staged)
     return og_cp_is_ff_movie_pipe(b[11]);
 }
 
-/* Main 6.10: Tail for 0x113ed0 (yc_mode_identity @ 0x113efc) using CMD 0x4000-only idle(). */
+/* Tail for 0x113ed0 (yc_mode_identity @ 0x113efc) using CMD 0x4000-only idle(). */
 uint32_t og_cp_r356_yc_mode_id_tail(uint32_t out_identity)
 {
     typedef uint32_t (*fn2_t)(uint32_t, uint32_t);
@@ -446,7 +451,7 @@ uint32_t og_cp_r356_yc_mode_id_tail(uint32_t out_identity)
     return og_cp_r356_cmd4000_idle();
 }
 
-/* Main 6.10: Replacement for 0x11ae50 (yc_capture_hold @ 0x113320) using CMD 0x4000-only idle(). */
+/* Replacement for 0x11ae50 (yc_capture_hold @ 0x113320) using CMD 0x4000-only idle(). */
 __attribute__((section(".og_cp_gates3_code")))
 uint32_t og_cp_r356_yc_capture_hold(uint32_t frame, uint32_t aggregate, uint32_t out)
 {
@@ -470,7 +475,7 @@ uint32_t og_cp_r356_yc_capture_hold(uint32_t frame, uint32_t aggregate, uint32_t
     return 0u;
 }
 
-/* Main 6.10: Replacement for 0x11aeec (yc_commit_live @ 0x1133ba) combining CMD 0x4000-only idle()
+/* Replacement for 0x11aeec (yc_commit_live @ 0x1133ba) combining CMD 0x4000-only idle()
  * and 0x5002 Movie pipe transition acceptance (og_cp_r356_post_commit_match).
  * Lives in .og_cp_rx (only invoked when R356 runtime_ready==1), keeping .og_cp_gates3 headroom free. */
 uint32_t og_cp_r356_yc_commit_live(uint32_t held, uint32_t frame, uint32_t aggregate)
@@ -493,7 +498,7 @@ uint32_t og_cp_r356_yc_commit_live(uint32_t held, uint32_t frame, uint32_t aggre
     return og_cp_r356_cmd4000_idle();
 }
 
-/* Main 6.10: Wrapper for 0x113330 (@ 0x11a78c inside 0x11a788).
+/* Wrapper for 0x113330 (@ 0x11a78c inside 0x11a788).
  * Root cause of REC STOP (0x3000) & AF END (0x2024) dropping 0x5002 -> 0x0b20:
  *   After 0x44ea14 commits 0x5002 and clears STAGED_LIN [0x116a30]=0, it sets [0x011cf8b8+0x17bb]=1.
  *   On CMD 0x3001 (REC START) / CMD 0x2023 (AF START), SyncTask hits 0x449a6e/0x449a9e and invokes
@@ -520,7 +525,7 @@ void og_cp_r356_on_commit(uint32_t frame)
     ((vfn1_t)0x00113331u)(frame);
 }
 
-/* Recognize the 3 additional Movie 0x5002 pipelines used by 3.5K modes (3..6) and 4KFF LV (Main 6.09):
+/* Recognize the 3 additional Movie 0x5002 pipelines used by 3.5K modes (3..6) and 4KFF LV:
  *   - 0x0043fc41 (case 28 Movie Live View @ 0x43029c)
  *   - 0x00a1f09b (case 21 Movie path A @ 0x430164/0x4302f8/0x430568)
  *   - 0x00a1f3a9 (case 23 Movie path B @ 0x4301b6/0x430314/0x4305da)
@@ -536,7 +541,7 @@ static uint32_t og_cp_is_35k_extra_pipe(uint32_t bank)
 }
 
 /* Helper for 0x44b8e0 hot slot (og_hot_wrap_446d7c):
- * Main 7.10: ALL 3.5K modes (3.5K OG 3..4 & 3.5K HD 5..6, FF==0) run in 1-stripe mode (split=0)
+ * ALL 3.5K modes (3.5K OG 3..4 & 3.5K HD 5..6, FF==0) run in 1-stripe mode (split=0)
  * and bypass R356 0x110180 (which forces 2-stripe 3840x2160) straight to stock 0x446d7c!
  * For 3.5K OG, also defensively ensure [0x011d0680 + 0xb2c] carries 3456x2304 if still 3840x2160.
  * Returns:
@@ -553,7 +558,7 @@ uint32_t og_cp_446d7c_policy(void)
 }
 
 /* Helper for 0xba5ba8 hot slot (og_hot_wrap_464ce8, wrapping 0x447460 -> 0x464ce8):
- * Main 7.10: In ALL 3.5K Movie modes (3..6, FF==0, 1-stripe split=0), bypass R356 0x113b48/0x113214
+ * In ALL 3.5K Movie modes (3..6, FF==0, 1-stripe split=0), bypass R356 0x113b48/0x113214
  * (which forces 2-stripe 3840x2560 -> y=200 crop -> 3840x2160 16:9!) and jump straight to stock
  * 0x464ce8 (whose 1-stripe table 0xba14f8 validates 3504%16==0 & <=8640 natively!).
  * Returns 1 to jump to stock 0x464ce9, or 0 to run stock R356 0x113b49 untouched. */
@@ -708,8 +713,9 @@ static void og_copy32(uint32_t dst_addr, uint32_t src_addr, uint32_t words)
 }
 
 /* SGC table selector: slot 0=880L, 1=880R, 2=8c0L, 3=8c0R.
- * Materializes the 3000 B OG SGC blob into boot-zeroed RW shadow buffer (L @ 0x114200, R @ 0x114dc0)
- * by copying stock ROM SGC and applying the compact run-length delta stream (100% STR-safe).
+ * Materializes the 3000 B OG SGC blob into boot-zeroed CP BSS shadow buffers
+ * (L @ 0x01566840, R @ 0x01567400) by copying stock ROM SGC and applying the compact
+ * run-length delta stream (100% STR-safe, 100% disjoint from R356 N1WO 0x00114008..0x00116a08).
  */
 uint32_t og_cp_select_sgc(uint32_t slot)
 {
@@ -743,7 +749,7 @@ uint32_t og_cp_select_sgc(uint32_t slot)
 }
 
 /* S0 regmat lookup (0xfb401c + idx*4): idx 9 (PAL 0x880) or 10 (NTSC 0x8c0) -> 5 when legacy 4K/5.7K OG active.
- * Note: Main 6.13 invalidates IMX710 [sens+0x534]=0 inline in og_hot_s0_a right AFTER 0x0089aa9e..0x0089aab4
+ * Note: invalidates IMX710 [sens+0x534]=0 inline in og_hot_s0_a right AFTER 0x0089aa9e..0x0089aab4
  * writes the NEW S0 SPI staging buffer when OG_FLAG_FORCE_COMMIT (0x20) is set! */
 uint32_t og_cp_s0_lookup(uint32_t idx)
 {
@@ -752,7 +758,7 @@ uint32_t og_cp_s0_lookup(uint32_t idx)
     return rd32_addr(0x00fb401cu + (idx << 2));
 }
 
-/* S4 table selector (0xc3dc4c -> boot-zeroed RW shadow 0x115980 with +0x3a/+0x46 zeroed when legacy 4K/5.7K OG active). */
+/* S4 table selector (0xc3dc4c -> boot-zeroed RW shadow 0x001171a0 with +0x3a/+0x46 zeroed when legacy 4K/5.7K OG active). */
 uint32_t og_cp_select_s4(uint32_t stock_ptr)
 {
     if (stock_ptr == 0x00c3dc4cu && og_cp_legacy_live_mode() != OG_MODE_OFF) {
@@ -766,7 +772,7 @@ uint32_t og_cp_select_s4(uint32_t stock_ptr)
 }
 
 /* AF/Tracking LCD rect table selector (gated on Movie mode + FF==0 + 3:2 OG active: modes 1..4).
- * Materialized dynamically into boot-zeroed RW 0x00115d60..0x00115ec8 (3 x 120 B, matching S4
+ * Materialized dynamically into boot-zeroed RW 0x00117480..0x001175e8 (3 x 120 B, matching S4
  * shadow pattern) to keep 360 B free inside CRC-verified .og_cp_rx while staying 100% STR-safe! */
 uint32_t og_cp_select_lcdfill(uint32_t which)
 {
@@ -803,7 +809,7 @@ uint32_t og_cp_split_override(uint32_t size_class)
     return *(const volatile uint8_t *)0x0143c9b8u;
 }
 
-/* Main 7.13 / 7.21 / 7.27: Dynamically register 3.5K OG (3456x2304, 2-stripe),
+/* Dynamically register 3.5K OG (3456x2304, 2-stripe),
  * 4K OG (3840x2560, 2-stripe), and 5.7K OG (5760x3840, 4-stripe) in empty slot [15] of
  * Sony's STP progressive picture table (0x0100c454 + sl * 0x300, sl = 0..6) so STP stitching
  * (0x4b0cfc & 0xa8d834) accepts all three cleanly without -14 (unregistered) or
@@ -869,7 +875,7 @@ uint32_t og_cp_outwh_sc3(uint32_t base_ptr)
     return rd32_addr(base_ptr + 0x88u);
 }
 
-/* Main 7.12: Native 3:2 aspect override for 3.5K OG (modes 3..4) at 0x4458f2 / 0x445de6 / 0x445e72.
+/* Native 3:2 aspect override for 3.5K OG (modes 3..4) at 0x4458f2 / 0x445de6 / 0x445e72.
  * 0x5002 outputs native 3:2 (3504x2336) pixels; stock Movie [bank+0x7c] == 0 (16:9) crops TDL/Fullscreen
  * to 3504x1971 (y=182.5) and vertically upscales/stretches 1.17x-1.20x into 3456x2304. Returning enum 2
  * (3:2) strictly inside these three aspect-read sites yields full-height 3:2 (3504x2336 -> 3456x2304, y=0)
@@ -882,7 +888,7 @@ uint32_t og_cp_aspect_35k_og(uint32_t bank_ptr)
     return rd32_addr(bank_ptr + 0x7cu);
 }
 
-/* Main 7.15: Deferred pending_24p tracking + compatibility break + commit on NEW->OLD copy.
+/* Deferred pending_24p tracking + compatibility break + commit on NEW->OLD copy.
  * Planning hooks (0x43029c LV, 0x430a30/0x430b64/0xa1c7d0 Rec) record desired cadence in
  * OG_PENDING_24P_ADDR ONLY when out_bank == CP_NEW_BANK_ADDR (ignoring 0x449da6's stack preview
  * query), leaving active st->is_24p untouched until 0x9ffcde commits the sensor switch. */
@@ -919,7 +925,7 @@ uint32_t og_cp_rec_sensor_mode(uint32_t r2_kind, uint32_t is_24p_site, uint32_t 
     return SENSOR_MODE_5002;
 }
 
-/* Main 7.15 / 7.21 / 6.10: Force full Sensor/TG/STP restart (0x44ad10 -> 0x44e980) whenever:
+/* Force full Sensor/TG/STP restart (0x44ad10 -> 0x44e980) whenever:
  *  1) Exiting Legacy OG (4K/5.7K OG) directly to ANY target mode; OR
  *  2) Active drive is 0x880/0x8c0 and desired Legacy OG mode differs from hardware-committed Legacy OG
  *     mode (covers BOTH cold boot / STR wake into 4K OG AND PAL AUTO 0x880 <-> MR3 4K OG 0x880!); OR
@@ -978,7 +984,7 @@ uint32_t og_cp_time_override(const cp_drive_q_t *q, uint32_t idx, uint32_t flag)
 }
 
 /* Shadow CP_DRIVE_RECORD getter (0x89b002 & 0x89b01a): NEVER mutates stock q->records!
- * Main 7.14: Materialize-once into 3 dedicated shadow buffers (0=legacy NTSC, 1=legacy PAL,
+ * Materialize-once into 3 dedicated shadow buffers (0=legacy NTSC, 1=legacy PAL,
  * 2=0x5002 24p @ 0x115c00) tracked by OG_DREC_CACHE_ADDR (0x115be0). Subsequent calls return
  * dst immediately with ZERO overwrites, eliminating concurrent task/VD-ISR torn 60p/24p reads
  * and preserving caller-written dynamic fields (e.g. [r6+0x10c] written by 0x89b5bc)! */
@@ -1043,7 +1049,7 @@ uint32_t og_cp_drec_get(const cp_drive_q_t *q, uint32_t idx, uint32_t flag, uint
 
 /* Runtime CP_DRIVE_RECORD builder hook (0x348ea4): uses stack q_copy with OG ROM pointers,
  * or 47.952 fps time table (0x00c98cf0) for 0x5002 in 3.5K NTSC 24p!
- * Main 7.14 hardened:
+ * Hardened:
  *  - Never clears dc[0..2] before build or for temporary buffers (e.g. 0x89b626 sb).
  *  - Preserves anti-flicker / variable-shutter writes (0x89b4fe -> 0x89c0de -> out_rec == shadow)
  *    by marking dc[slot] = stock_rec_addr AFTER build completes.
@@ -1069,7 +1075,7 @@ void og_cp_drec_build(const cp_drive_q_t *q, uint32_t a1, uint32_t a2, uint32_t 
             if (a2 == 0x00c98b28u && og_state()->is_24p != 0u && og_cp_movie_is_35k())
                 a2_use = (uint32_t)(uintptr_t)og_5002_24p_b0_time;
             if (out_addr == OG_SHADOW_5002_24P && stock_rec_addr != 0u) {
-                sync_stock = 1u; /* Main 6.10: Always keep stock q->records[5] synced when redirected to 24p shadow */
+                sync_stock = 1u; /* Always keep stock q->records[5] synced when redirected to 24p shadow */
                 shad_slot = 2u;
             }
         } else if ((dmode & ~0x40u) == DRIVE_MODE_PAL && og_cp_legacy_live_mode() != OG_MODE_OFF) {
@@ -1089,7 +1095,7 @@ void og_cp_drec_build(const cp_drive_q_t *q, uint32_t a1, uint32_t a2, uint32_t 
             uint32_t *qw = (uint32_t *)&q_copy;
             for (uint32_t i = 0u; i < 5u; i++) {
                 uint32_t wi = tbl_map[i].widx;
-                /* Main 6.10: Override even after k58_catalog_attach() relocates q->view[5/8/13/14/17] */
+                /* Override even after k58_catalog_attach() relocates q->view[5/8/13/14/17] */
                 if (qw[wi] != 0u) {
                     uint32_t st = tbl_map[i].stride;
                     uint32_t row_va = (uint32_t)(uintptr_t)(tbl_map[i].rows + (is_ntsc ? st : 0u));
@@ -1113,7 +1119,7 @@ void og_cp_drec_build(const cp_drive_q_t *q, uint32_t a1, uint32_t a2, uint32_t 
 }
 
 /* =========================================================================
- * Main 7.09 (fixing 7.08 XN=1 @ 0x11d000): ISP 405-point 3D-Grid SRAM upload deduplication
+ * ISP 405-point 3D-Grid SRAM upload deduplication
  * Placed inside proven boot-mapped RX cave .og_cp_rx (0x0010a000..0x0010d000, AP=7 XN=0,
  * CRC32-verified by r320_boot_check) and gated via permanent-RX .og_cp_gates (0x00ba33e0..0x00ba35f0)
  * so cold boot runs stock 0x6db656 / 0x6db6ea with ZERO touches to 0x10a000..0x10d000 or 0x115f20.
@@ -1196,9 +1202,9 @@ void og_lut_grid_dedup_6db6ea(uint32_t r0_ctx, uint32_t r1_desc)
     }
 }
 
-/* Main 7.25 / 6.05: Dual-point 4K High Clock (level 3/4, 533.9 MHz) guard across BOTH 0x449274
+/* Dual-point 4K High Clock (level 3/4, 533.9 MHz) guard across BOTH 0x449274
  * (SyncTask clock encode, is_ctl=0) AND 0x44e392 (sole ClockControl 0x42f000 caller, is_ctl=1).
- * Main 6.05 fix for NTSC 4K OG 24p -> Photo 20% band & post-sleep 5.7K OG ClockControl 0xe9 livelock:
+ * Fix for NTSC 4K OG 24p -> Photo 20% band & post-sleep 5.7K OG ClockControl 0xe9 livelock:
  *   1) NEVER intercept in Still Photo / Still Capture / Playback (og_cp_is_still_or_pb()) or
  *      sleep/standby (is_ctl && a0 == 0), so NTSC 0x08c0 -> 0x5020 drops 3->0 cleanly before 0x5020!
  *   2) ONLY hold clock 3/4 while active/OLD sensor [0x011d0d28] is ACTUALLY 0x08c0/0x0880 AND

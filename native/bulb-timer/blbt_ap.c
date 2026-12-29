@@ -142,8 +142,9 @@ typedef struct {
     volatile uint32_t persisted_en;
     volatile uint32_t persisted_sec;
 
-    volatile uint32_t last_065e_valid;   /* 1 once last_written_065e initialized */
-    volatile uint32_t last_written_065e; /* Last PRM 0x065e value written by blbt (0=ON, 1=OFF) */
+    volatile uint32_t last_065e_valid;       /* 1 once last_written_065e/_set initialized */
+    volatile uint32_t last_written_065e;     /* Last PRM 0x065e .act (effective) written by blbt (0=ON, 1=OFF) */
+    volatile uint32_t last_written_065e_set; /* Last PRM 0x065e .set (user intent) written by blbt */
 
     volatile uint32_t sync_gen;          /* Monotonic generation for strictly ordered CP OP_SET */
     volatile uint32_t need_cp_sync;
@@ -366,15 +367,16 @@ static int blbt_send_ipc(uint8_t op, uint8_t en, uint16_t sec) {
     return 1;
 }
 
-static void blbt_write_stock_prm_065e(uint32_t eff_en) {
-    uint32_t prm_off = eff_en ? 0u : 1u; /* PRM 0x065e polarity: 0 = ON, 1 = OFF */
+static void blbt_write_stock_prm_065e(uint32_t eff_en, uint32_t user_en) {
+    uint32_t prm_act = eff_en  ? 0u : 1u; /* PRM 0x065e .act polarity: 0 = ON, 1 = OFF (effective) */
+    uint32_t prm_set = user_en ? 0u : 1u; /* PRM 0x065e .set polarity: preserves user intent while blocked! */
     uint32_t changed = 0u;
 
     blbt_stock_prm_lock();
     volatile uint32_t *p_en = blbt_stock_prm_065e_ptr();
     if (p_en) {
-        if (*p_en != prm_off) {
-            *p_en = prm_off;
+        if (*p_en != prm_act) {
+            *p_en = prm_act;
             changed = 1u;
         }
     }
@@ -382,12 +384,14 @@ static void blbt_write_stock_prm_065e(uint32_t eff_en) {
     if (m_en) {
         volatile uint32_t *sh_en = *(volatile uint32_t * const *)((const uint8_t *)m_en + 8u);
         if (sh_en) {
-            *sh_en = prm_off;
+            *sh_en = prm_set;
         }
     }
-    /* Track our written value INSIDE 0x02ee71e8 so blbt_tick_poll never mistakes our own
-     * mirror write for an external MR Recall / Setting Reset! */
-    __atomic_store_n(&g_blbt.last_written_065e, prm_off, __ATOMIC_RELEASE);
+    /* Track BOTH .act (effective) and .set (user) values INSIDE 0x02ee71e8 so blbt_tick_poll
+     * distinguishes our blocked-state shadow write (.act=1, .set=0) from an external MR1..3
+     * Recall=OFF or Camera Settings Reset (.set=1, .act=1)! */
+    __atomic_store_n(&g_blbt.last_written_065e, prm_act, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_blbt.last_written_065e_set, prm_set, __ATOMIC_RELEASE);
     __atomic_store_n(&g_blbt.last_065e_valid, 1u, __ATOMIC_RELEASE);
     if (changed) {
         blbt_stock_prm_notify(BLBT_PRM_ID_ONOFF); /* 0x0256d4ec(0x065e) under 0x02ee71e8 */
@@ -457,10 +461,10 @@ retry_ipc:
             break;
         }
 
-        /* Mirror effective state into live + shadow PRM 0x065e (+ notify if changed) BEFORE IPC
-         * so physical S2 release (0x01bc4f7c), countdown UI (scr7246_0001::enter), LiveView OSD
-         * cache (0x02460cf8), and MID 0x01bd NEVER see stale ON (0) while blocked. */
-        blbt_write_stock_prm_065e(eff_en);
+        /* Mirror effective state into live .act and user intent into .set (+ notify if .act changed)
+         * BEFORE IPC so S2 release, countdown UI, LiveView OSD, and MID 0x01bd see effective OFF
+         * while blocked, yet .set preserves user intent for MR Recall / Reset detection! */
+        blbt_write_stock_prm_065e(eff_en, user_en);
 
         if (!blbt_send_ipc((uint8_t)BLBT_OP_SET, (uint8_t)eff_en, (uint16_t)sec)) {
             blbt_lock_acquire();
@@ -597,7 +601,7 @@ static void blbt_cold_boot_init(void) {
 
     if (!touched) {
         uint32_t eff_en = blbt_compute_eff_en(use_en);
-        blbt_write_stock_prm_065e(eff_en);
+        blbt_write_stock_prm_065e(eff_en, use_en);
         blbt_write_stock_prm_23d7(use_sec);
     }
 
@@ -622,18 +626,34 @@ void blbt_tick_poll(void) {
     uint32_t ext_065e_changed = 0u;
     uint32_t ext_user_en      = 0u;
     uint32_t live_sec         = 0u;
+    uint32_t cur_blocked      = (blbt_disabled_reason(0) != BLBT_CAUTION_NONE) ? 1u : 0u;
 
     blbt_stock_prm_lock();
     if (__atomic_load_n(&g_blbt.last_065e_valid, __ATOMIC_ACQUIRE) != 0u) {
         const volatile uint32_t *p_en = blbt_stock_prm_065e_ptr();
-        if (p_en) {
-            uint32_t cur_065e = *p_en;
-            if (cur_065e <= 1u &&
-                cur_065e != __atomic_load_n(&g_blbt.last_written_065e, __ATOMIC_ACQUIRE)) {
-                __atomic_store_n(&g_blbt.last_written_065e, cur_065e, __ATOMIC_RELEASE);
-                ext_user_en      = (cur_065e == 0u) ? 1u : 0u;
-                ext_065e_changed = 1u;
+        void *m_en = blbt_stock_prm_065e_meta();
+        const volatile uint32_t *sh_en =
+            m_en ? *(volatile uint32_t * const *)((const uint8_t *)m_en + 8u) : NULL;
+        uint32_t last_set = __atomic_load_n(&g_blbt.last_written_065e_set, __ATOMIC_ACQUIRE);
+        uint32_t last_act = __atomic_load_n(&g_blbt.last_written_065e, __ATOMIC_ACQUIRE);
+
+        if (sh_en && *sh_en <= 1u && *sh_en != last_set) {
+            /* Authoritative .set change (MR1..3 Recall / Camera Settings Reset / stock menu),
+             * detected EVEN while blocked (.act == 1 == last_act, .set 0 -> 1)! */
+            uint32_t cur_set = *sh_en;
+            __atomic_store_n(&g_blbt.last_written_065e_set, cur_set, __ATOMIC_RELEASE);
+            if (p_en && *p_en <= 1u) {
+                __atomic_store_n(&g_blbt.last_written_065e, *p_en, __ATOMIC_RELEASE);
             }
+            ext_user_en      = (cur_set == 0u) ? 1u : 0u;
+            ext_065e_changed = 1u;
+        } else if (p_en && *p_en <= 1u && *p_en != last_act &&
+                   (!cur_blocked || *p_en == 0u)) {
+            /* Fallback when only .act changed externally (never misinterpreting blocked HAITA .act=1). */
+            uint32_t cur_065e = *p_en;
+            __atomic_store_n(&g_blbt.last_written_065e, cur_065e, __ATOMIC_RELEASE);
+            ext_user_en      = (cur_065e == 0u) ? 1u : 0u;
+            ext_065e_changed = 1u;
         }
     }
     const volatile uint32_t *p_sec = blbt_stock_prm_23d7_ptr();

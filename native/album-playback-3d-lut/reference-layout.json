@@ -19,6 +19,7 @@
     "lifecycle_integration": {
       "pb_start_prearm": {"source": "native/open-gate/src/ap/playback_guard.c", "entry": "ap_pblut_on_pb_start"},
       "live_toggle_and_shoot_exit": {"source": "native/open-gate/src/ap/ap_lut_uipc.c", "entries": ["ap_pblut_sync", "ap_pblut_force_off"]},
+      "user_lut_delete_invalidation": {"source": "native/open-gate/src/ap/ap_lut_uipc.c", "entry": "ap_pblut_invalidate_dmm_cache"},
       "str_resume_reset": {"source": "native/open-gate/src/ap/event_bridge.c", "entry": "ap_pblut_on_power_on"}
     },
     "native_bindings": {

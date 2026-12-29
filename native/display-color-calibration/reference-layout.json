@@ -35,7 +35,7 @@
       "native/display-color-calibration/dcal_cp_hooks.S"
     ],
     "builder": "native/open-gate/build_og_cp_avcam.py",
-    "cp_ext_bss_clear_end": "0x01566800",
+    "cp_ext_bss_clear_end": "0x01568000",
     "lcd_slot_count": 1,
     "k60_copy1_guard": "0x015667E0u - DCAL_STATE_ADDR",
     "cmd4000_chain_hooks": {

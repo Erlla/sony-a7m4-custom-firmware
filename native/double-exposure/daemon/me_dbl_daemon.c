@@ -44,6 +44,11 @@
 static uint32_t g_ghost_gen = 0u;
 static int g_no_log = 0;
 
+#define ME_DBL_STAGE_OUT_TMP  ME_DBL_STAGE_OUT ".tmp"
+#define ME_DBL_GHOST_BIN_TMP  ME_DBL_GHOST_BIN ".tmp"
+
+extern void me_dbl_jpeg_set_commit_hook(int (*fn)(void *ctx), void *ctx);
+
 static uint64_t monotonic_ms(void) {
 #if !defined(_WIN32)
     struct timespec ts;
@@ -57,8 +62,25 @@ static uint64_t monotonic_ms(void) {
 #ifdef ME_DBL_NO_LOG
 #define log_msg(...) ((void)0)
 #elif !defined(_WIN32)
+#define ME_DBL_LOG_MAX_BYTES (128u * 1024u)
+
+static void log_cap_stderr_if_regular(void) {
+    int fd = fileno(stderr);
+    if (fd >= 0) {
+        struct stat sb;
+        if (fstat(fd, &sb) == 0 && S_ISREG(sb.st_mode) &&
+            sb.st_size >= (off_t)ME_DBL_LOG_MAX_BYTES) {
+            fflush(stderr);
+            if (ftruncate(fd, 0) == 0) {
+                (void)lseek(fd, 0, SEEK_SET);
+            }
+        }
+    }
+}
+
 static void log_msg(const char *fmt, ...) {
     if (g_no_log) return;
+    log_cap_stderr_if_regular();
     va_list ap;
     fprintf(stderr, "[me_dbl %llu] ", (unsigned long long)(monotonic_ms() / 1000ULL));
     va_start(ap, fmt);
@@ -157,10 +179,76 @@ static void handle_rpc_req(const me_dbl_req_t *req, me_dbl_resp_t *resp) {
  * AP Linux Unix Socket Server (0 Hz idle CPU, CPUs 0..2, nice +10)
  * ========================================================================= */
 static volatile sig_atomic_t g_stop_flag = 0;
+static volatile sig_atomic_t g_active_tmp_valid = 0;
+static char g_active_tmp_path[ME_DBL_PATH_MAX + 8u];
 
 static void on_stop_signal(int sig) {
     (void)sig;
     g_stop_flag = 1;
+    /* unlink() is POSIX async-signal-safe: ensure no stale 15-25 MiB .tmp survives SIGTERM/SIGINT */
+    (void)unlink(ME_DBL_STAGE_OUT_TMP);
+    if (g_active_tmp_valid) {
+        (void)unlink(g_active_tmp_path);
+    }
+}
+
+static void set_active_tmp_path(const char *out_path) {
+    g_active_tmp_valid = 0;
+    __atomic_signal_fence(__ATOMIC_SEQ_CST);
+    if (!out_path || out_path[0] == '\0') return;
+    size_t len = strlen(out_path);
+    if (len == 0u || len >= ME_DBL_PATH_MAX) return;
+    memcpy(g_active_tmp_path, out_path, len);
+    memcpy(g_active_tmp_path + len, ".tmp", 5u);
+    __atomic_signal_fence(__ATOMIC_SEQ_CST);
+    g_active_tmp_valid = 1;
+}
+
+static void clear_active_tmp_path(void) {
+    g_active_tmp_valid = 0;
+    __atomic_signal_fence(__ATOMIC_SEQ_CST);
+}
+
+/* Check whether the RPC client socket is still connected & daemon is not stopping.
+ * Used before final rename(me_out.jpg.tmp -> me_out.jpg) so an AP RPC timeout never
+ * leaves a 15-25 MiB orphan me_out.jpg on /tmp_wbshd tmpfs. */
+static int unix_client_is_alive(void *ctx) {
+    if (g_stop_flag) return 0;
+    int fd = *(const int *)ctx;
+    if (fd < 0) return 0;
+    struct pollfd pfd;
+    pfd.fd = fd;
+    pfd.events = POLLIN | POLLHUP | POLLERR
+#ifdef POLLRDHUP
+                 | POLLRDHUP
+#endif
+                 ;
+    pfd.revents = 0;
+    int pr;
+    do {
+        pr = poll(&pfd, 1, 0);
+    } while (pr < 0 && errno == EINTR);
+    if (pr < 0) return 0;
+    if (pr > 0) {
+        short bad = POLLERR | POLLHUP | POLLNVAL
+#ifdef POLLRDHUP
+                    | POLLRDHUP
+#endif
+                    ;
+        if ((pfd.revents & bad) != 0) {
+            return 0;
+        }
+        if ((pfd.revents & POLLIN) != 0) {
+            char b;
+            ssize_t r;
+            do {
+                r = recv(fd, &b, 1, MSG_PEEK | MSG_DONTWAIT);
+            } while (r < 0 && errno == EINTR);
+            if (r == 0) return 0;
+            if (r < 0 && errno != EAGAIN && errno != EWOULDBLOCK) return 0;
+        }
+    }
+    return 1;
 }
 
 static void configure_ap_process_policy(void) {
@@ -233,8 +321,10 @@ static int run_unix_daemon(const char *sock_path) {
     }
     strcpy(addr.sun_path, sock_path);
 
-    /* Remove stale socket file on startup */
+    /* Remove stale socket file and any leftover .tmp staging files on startup */
     (void)unlink(sock_path);
+    (void)unlink(ME_DBL_STAGE_OUT_TMP);
+    (void)unlink(ME_DBL_GHOST_BIN_TMP);
 
     if (bind(srv, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
         log_msg("bind(%s) failed (errno=%d)", sock_path, errno);
@@ -281,10 +371,29 @@ static int run_unix_daemon(const char *sock_path) {
         me_dbl_req_t req;
         me_dbl_resp_t resp;
         if (read_full_fd(cli, &req, sizeof(req)) == 0) {
+            int track_tmp = ((req.opcode == ME_DBL_OP_BLEND_2SHOT ||
+                              req.opcode == ME_DBL_OP_RENDER_GHOST) &&
+                             path_is_safe(req.out_path));
+            if (track_tmp) {
+                set_active_tmp_path(req.out_path);
+            }
+            if (req.opcode == ME_DBL_OP_BLEND_2SHOT) {
+                me_dbl_jpeg_set_commit_hook(unix_client_is_alive, &cli);
+            }
             handle_rpc_req(&req, &resp);
+            me_dbl_jpeg_set_commit_hook(NULL, NULL);
+            if (track_tmp && resp.status != ME_DBL_OK) {
+                (void)unlink(g_active_tmp_path);
+            }
+            clear_active_tmp_path();
             log_msg("rpc op=%u seq=%u status=%d ms=%u bytes=%u",
                     (unsigned)resp.opcode, resp.seq, resp.status, resp.elapsed_ms, resp.out_bytes);
-            (void)write_full_fd(cli, &resp, sizeof(resp));
+            int wrc = write_full_fd(cli, &resp, sizeof(resp));
+            if (wrc != 0 && req.opcode == ME_DBL_OP_BLEND_2SHOT &&
+                resp.status == ME_DBL_OK && path_is_safe(req.out_path)) {
+                /* Client disconnected between rename() and response write: remove orphan output */
+                (void)unlink(req.out_path);
+            }
         }
         close(cli);
 
@@ -298,6 +407,8 @@ static int run_unix_daemon(const char *sock_path) {
     }
 
     log_msg("exiting cleanly on signal");
+    (void)unlink(ME_DBL_STAGE_OUT_TMP);
+    (void)unlink(ME_DBL_GHOST_BIN_TMP);
     close(srv);
     (void)unlink(sock_path);
     return 0;

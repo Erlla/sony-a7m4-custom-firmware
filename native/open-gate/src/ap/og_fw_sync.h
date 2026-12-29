@@ -25,6 +25,8 @@ enum {
     OG_CP_MAGIC         = 0x5043474fu, /* 'OGCP' little-endian */
     OG_CP_STATUS_OK     = 0xf000u,
     OG_MR_SLOTS         = 8u,          /* [0]=Normal(mr=0), [1..3]=Body MR1..3(4..6), [4..7]=Card M1..M4(sub=5..8) */
+    OG_MR_SQ_SLOTS      = 7u,          /* [0..2]=S&Q Body MR1..3(mr=7..9), [3..6]=S&Q Card M1..M4(sub=9..12) */
+    OG_MR_TOTAL_SLOTS   = 15u,         /* Movie [0..7] + S&Q [8..14]; keeps sizeof(og_mr_table)==32 for Stage 1C ABI! */
     OG_MR_FF_NONE       = 0u,
     OG_MR_FF_S4K        = 1u,
     OG_MR_FF_HS4K       = 2u,
@@ -42,6 +44,10 @@ typedef struct {
 typedef struct {
     og_mr_entry slot[OG_MR_SLOTS];
 } og_mr_table;
+
+typedef struct {
+    og_mr_entry slot[OG_MR_SQ_SLOTS];
+} og_mr_sq_table;
 
 typedef struct {
     uint8_t fps_valid;
@@ -63,6 +69,8 @@ og_mode og_record_load(void);
 og_status og_record_save(og_mode mode);
 void og_mr_table_load(og_mr_table *out);
 og_status og_mr_table_save(const og_mr_table *table);
+void og_mr_table_load_all(og_mr_table *movie_out, og_mr_sq_table *sq_out);
+og_status og_mr_table_save_all(const og_mr_table *movie_tbl, const og_mr_sq_table *sq_tbl);
 int og_carrier_slots_load(og_carrier_slots *out);
 og_status og_carrier_slots_save(const og_carrier_slots *slots);
 

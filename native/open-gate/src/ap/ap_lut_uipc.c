@@ -71,7 +71,7 @@ extern volatile u32 g_pb_gamma_enum;      /* 0x8003360: PRM 0x10FB decoded PB cl
 volatile u32 g_lut_isp_state[4];
 volatile u32 g_log_profile_mode; /* 0=Sony S-Log3, 1=ARRI LogC3/AWG3, 2=RED Log3G10/RWG */
 
-/* Main 6.10: Cache Sony's last real (pre-override) Movie/S&Q DRO (0x4010), Creative Look (0x402F),
+/* Cache Sony's last real (pre-override) Movie/S&Q DRO (0x4010), Creative Look (0x402F),
  * PP1..PP11 (0x4056), and ISO pp_min/pp_max (0x4029) payloads so exiting Log Shooting or PPLUT1..4
  * cleanly restores CP DRO, Creative Look, pre-existing PP1..PP11, and ISO limits! */
 static struct {
@@ -85,8 +85,12 @@ static struct {
     uint8_t iso_pp_min;
     uint8_t iso_pp_max;
     uint8_t pp_id;
+    uint8_t cl_sliders_valid;
+    uint8_t cl_sliders[7];
     uint8_t pp_payload[48];
 } g_saved;
+
+extern void ap_pblut_invalidate_dmm_cache(void);
 
 #define MLUT_REMOTE_QID 0x92AE085Au
 #define MLUT_CTL_MAGIC  0x4C555431u  /* 'LUT1' */
@@ -256,6 +260,13 @@ static void send_log_isp_restore(u32 pp)
         send_u32_infra(0x4010u, tok, (u32)g_saved.dro_val);
     if (g_saved.cl_valid)
         send_u32_infra(0x402Fu, tok, (u32)g_saved.cl_val);
+    if (g_saved.cl_sliders_valid) {
+        static const uint16_t cl_cmds[7] = {
+            0x4030u, 0x4031u, 0x4032u, 0x40F3u, 0x40F4u, 0x40F5u, 0x40F7u
+        };
+        for (u32 i = 0u; i < 7u; ++i)
+            send_u32_infra((u32)cl_cmds[i], tok, (u32)g_saved.cl_sliders[i]);
+    }
     send_iso_uipc_restore(tok, pp);
 }
 
@@ -322,7 +333,7 @@ static void sync_log_profile_if_needed(void)
         ap_lut_send_log_profile_now();
 }
 
-/* Main 6.07: Disable/gray-out Custom Creative Look (MID 1589) AND suppress its CP 3D-grid whenever
+/* Disable/gray-out Custom Creative Look (MID 1589) AND suppress its CP 3D-grid whenever
  * EITHER Log Shooting is active in Movie/S&Q OR Picture Profile (PP1..PP11 / PPLUT1..4) is enabled. */
 u32 ap_custcl_menu_disabled(void)
 {
@@ -431,7 +442,7 @@ void ap_pp_hook(u32 cmd_id, uint8_t *payload, u64 sz)
             g_saved.pp_id = (uint8_t)pp;
             g_saved.pp_valid = 1u;
         }
-        /* Main 6.10: Always inject S-Log3 PP when Log Shooting / PPLUT1..4 is active,
+        /* Always inject S-Log3 PP when Log Shooting / PPLUT1..4 is active,
          * even if pre-existing PP1..PP11 left payload[46] == 1! */
         if (is_log_isp_active(&cine))
             fill_pp_payload(payload, 1u, cine);
@@ -498,6 +509,14 @@ void ap_bulk4063_hook(u32 cmd_id, uint8_t *buf, u64 sz)
             g_saved.dro_valid = 1u;
             g_saved.cl_val = buf[0x1C0];
             g_saved.cl_valid = 1u;
+            g_saved.cl_sliders[0] = buf[0x1CCu]; /* 0x4030 Contrast */
+            g_saved.cl_sliders[1] = buf[0x1D8u]; /* 0x4031 Saturation */
+            g_saved.cl_sliders[2] = buf[0x1E4u]; /* 0x4032 Sharpness */
+            g_saved.cl_sliders[3] = buf[0x6DCu]; /* 0x40F3 Highlights */
+            g_saved.cl_sliders[4] = buf[0x6E8u]; /* 0x40F4 Shadows */
+            g_saved.cl_sliders[5] = buf[0x6F4u]; /* 0x40F5 Fade */
+            g_saved.cl_sliders[6] = buf[0x70Cu]; /* 0x40F7 Clarity */
+            g_saved.cl_sliders_valid = 1u;
             u32 pp = g_picture_prof;
             if (pp <= 11u) {
                 g_saved.iso_pp_id = (uint8_t)pp;
@@ -525,7 +544,7 @@ void ap_bulk4063_hook(u32 cmd_id, uint8_t *buf, u64 sz)
             hi[12] = 0u;        /* 0x40F4 Shadows = 0 (&s[444]) */
             hi[24] = 0u;        /* 0x40F5 Fade = 0 (&s[447]) */
             hi[48] = 0u;        /* 0x40F7 Clarity = 0 (&s[453]) */
-            /* Main 6.10: Always inject S-Log3 PP even when pre-existing PP1..PP11 set buf[0x2A4+46]==1! */
+            /* Always inject S-Log3 PP even when pre-existing PP1..PP11 set buf[0x2A4+46]==1! */
             fill_pp_payload(buf + 0x2A4u, 1u, cine);
             ap_lut_apply(0, 0);
         }
@@ -618,7 +637,7 @@ static void send_boot_lut_core(void)
     u32 eff = ap_lut_effective_log_profile();
     fill_bulk_lut_a1(a1, en);
     a1[5] = eff;
-    /* Main 6.10: PPLUT1..4 always outputs S-Gamut3.Cine from ISP, so force rec_gamut=0 (SG3.Cine).
+    /* PPLUT1..4 always outputs S-Gamut3.Cine from ISP, so force rec_gamut=0 (SG3.Cine).
      * Path C: Custom Log (ARRI/RED) always uses S-Gamut3 carrier (r_gamut=1 -> lookname 12) and
      * bypasses Sony built-in s709/709(800%) presets (sel 1..2 -> 0 pass-through). */
     if (eff != 0u) {
@@ -648,13 +667,14 @@ void ap_lut_sync_log_profile_live(void)
     send_boot_lut_core();
 }
 
-/* Main 6.10: Resync CustCL domain AND S-Log3/3D-LUT CP state after MR1..3 <-> M recall (CMD 0x4057)
+/* Resync CustCL domain AND S-Log3/3D-LUT CP state after MR1..3 <-> M recall (CMD 0x4057)
  * when Bulk4063 is bypassed. Always invalidates stale previous-slot DRO/CL/PP/ISO caches FIRST so
  * switching MR1(Log ON) -> MR2(Log OFF) never overwrites MR2's freshly loaded CP settings! */
 void ap_lut_sync_after_mr_load(void)
 {
     g_saved.dro_valid = 0u;
     g_saved.cl_valid = 0u;
+    g_saved.cl_sliders_valid = 0u;
     g_saved.iso_valid = 0u;
     g_saved.pp_valid = 0u;
     ap_lut_sync_custcl_domain();
@@ -662,7 +682,7 @@ void ap_lut_sync_after_mr_load(void)
     u32 en = is_log_isp_active(0);
     if (en || g_lut_isp_state[2])
         (void)sync_log_isp(0);
-    /* Main 6.12: Always push live LUT1 op=2/1 to CP Task 160 on every MR switch even if
+    /* Always push live LUT1 op=2/1 to CP Task 160 on every MR switch even if
      * g_lut_isp_state[2] was already 0 (e.g. M PPLUT4 -> MR1 PP=OFF after prior sync). */
     send_boot_lut_core();
 }
@@ -710,7 +730,7 @@ void ap_lut_set_param(const u32 *a1, u32 *a2)
     send_lut_words(1u, send_src, n, a2);
 }
 
-/* Main 6.11: Hook 0x3527420 (BL 0x37258d4 "Initial lut_data:%d", slot1=1..16) inside Sony's
+/* Hook 0x3527420 (BL 0x37258d4 "Initial lut_data:%d", slot1=1..16) inside Sony's
  * single-slot User LUT delete handler (0x35271f0). Sony only clears RAM/Backup.bin flags and
  * never unlinks LUT files or stage1's .slot%03d.bin persistence metadata, causing deleted slots
  * to leak disk space and resurrect on reboot. Delete all 9 per-slot files under /log/lut/. */
@@ -733,6 +753,7 @@ void port_user_lut_delete_cleanup(const char *fmt, u32 slot1)
 {
     ap_log_print_37258d4(fmt, slot1);
     if (slot1 >= 1u && slot1 <= 16u) {
+        ap_pblut_invalidate_dmm_cache();
         remove_lut_slot_file("/log/lut/LUT", slot1, ".LUT");
         remove_lut_slot_file("/log/lut/LUT", slot1, ".LUT.bak");
         remove_lut_slot_file("/log/lut/LUT", slot1, ".LUT.tmp");
@@ -745,7 +766,7 @@ void port_user_lut_delete_cleanup(const char *fmt, u32 slot1)
     }
 }
 
-/* Main 6.28: Runtime handler when turning any of the 4 Still-Photo dials (Front Dial, Rear Dial L,
+/* Runtime handler when turning any of the 4 Still-Photo dials (Front Dial, Rear Dial L,
  * Rear Dial R, Control Wheel) assigned to Custom Creative Look (MID 1589 = 0x635) inside
  * Shoot_controller::execute_dial_function (0x01be7f04):
  *   - Ignores step == 0 or null ctrl.
@@ -753,7 +774,7 @@ void port_user_lut_delete_cleanup(const char *fmt, u32 slot1)
  *     dial-inhibit caution (0x026e898c, identical to stock Creative Look dial handler 0x01baec44).
  *   - Otherwise requests menu screen 0x2d6 (return screen 0x351) via Shoot_controller::request_open_screen
  *     (0x01b8ec90) and stamps queue_record[+0x12] = 2 (matching menu_request.S @ 0x08fba100) so
- *     0x08fba1e8 -> 0x02217fd4(0x635) opens the Custom Creative Look selector 0xD9, where Issue #52
+ *     0x08fba1e8 -> 0x02217fd4(0x635) opens the Custom Creative Look selector 0xD9, where the selector
  *     (0x0904fc00) maps all 4 dials directly to scroll looks with live preview. */
 void ap_dial_exec_custcl(void *ctrl, s32 step, u32 dial_type)
 {

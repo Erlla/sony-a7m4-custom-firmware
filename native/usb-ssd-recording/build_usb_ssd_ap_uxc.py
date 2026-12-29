@@ -66,6 +66,8 @@ FORBIDDEN_LSE_PREFIXES = (
 COMPILE_FLAGS = [
     '-target', 'aarch64-freestanding-none',
     '-mcpu=cortex_a53-neon-fp_armv8',
+    '-Xclang', '-target-feature', '-Xclang', '-neon',
+    '-Xclang', '-target-feature', '-Xclang', '-fp-armv8',
     '-mgeneral-regs-only',
     '-mno-outline-atomics',
     '-mstrict-align',
@@ -113,116 +115,138 @@ LINK_FLAGS = [
 
 FORBIDDEN_OBJ_RELOCS = {257, 258, 259, 311, 312, 1027}  # ABS64/32/16, GOT_PAGE/LO12, RELATIVE
 
-# 27 new shared UXC string IDs (slots 2213..2239, right after MAIN_704's 0x0204e8a4)
+# 27 shared UXC string IDs (slots 2213..2239, right after 0x0204e8a4)
 USB_UXC_STRINGS: dict[int, dict[str, str]] = {
     0x0204e8a5: {
         'sc': 'USB硬盘外录',
         'tc': 'USB硬碟外錄',
+        'ja': 'USB SSD録画',
         'en': 'USB SSD Recording',
     },
     0x0204e8a6: {
         'sc': '开启后通过USB-C口接管机身插槽以录制照片与视频，同时禁用其他USB选项。',
         'tc': '開啟後透過USB-C埠接管機身插槽以錄製相片與影片，同時停用其他USB選項。',
+        'ja': 'USB-C接続の外付けSSDに静止画・動画を記録します（他のUSB機能は無効）。',
         'en': 'Record photos/movies to an external USB-C SSD and disable other USB options.',
     },
     0x0204e8a7: {
         'sc': '开',
         'tc': '開',
+        'ja': '入',
         'en': 'On',
     },
     0x0204e8a8: {
         'sc': '开启USB硬盘外录，自动识别外置USB-C固态硬盘。',
         'tc': '開啟USB硬碟外錄，自動辨識外接USB-C固態硬碟。',
+        'ja': 'USB SSD録画を有効にし、外付けUSB-C SSDを自動認識します。',
         'en': 'Enable USB SSD recording and auto-detect external USB-C SSD.',
     },
     0x0204e8a9: {
         'sc': '关',
         'tc': '關',
+        'ja': '切',
         'en': 'Off',
     },
     0x0204e8aa: {
         'sc': '安全卸载USB硬盘并恢复原厂USB连接模式、LUN与电源供给设置。',
         'tc': '安全卸載USB硬碟並恢復原廠USB連線模式、LUN與電源供應設定。',
+        'ja': 'USB SSDを安全に取り外し、標準のUSB設定に戻します。',
         'en': 'Safely eject USB SSD and restore stock USB settings.',
     },
     0x0204e8ab: {
         'sc': 'USB硬盘外录开启时不可更改。',
         'tc': 'USB硬碟外錄開啟時無法變更。',
+        'ja': 'USB SSD録画がオンのときは\n変更できません。',
         'en': 'Unavailable while USB SSD\nRecording is On.',
     },
     0x0204e8ac: {
         'sc': 'USB硬盘名称',
         'tc': 'USB硬碟名稱',
+        'ja': 'USB SSD名',
         'en': 'USB SSD Name',
     },
     0x0204e8ad: {
         'sc': '显示当前已连接外置USB硬盘的设备名称。',
         'tc': '顯示目前所連接外接USB硬碟的裝置名稱。',
+        'ja': '接続中の外付けUSB SSDのデバイス名を表示します。',
         'en': 'Displays the connected external USB SSD name.',
     },
     0x0204e8ae: {
         'sc': '请先开启USB硬盘外录。',
         'tc': '請先開啟USB硬碟外錄。',
+        'ja': '先にUSB SSD録画をオンにしてください。',
         'en': 'Enable USB SSD Recording first.',
     },
     0x0204e8af: {
         'sc': '未连接',
         'tc': '未連線',
+        'ja': '未接続',
         'en': 'Not Connected',
     },
     0x0204e8b0: {
         'sc': '已连接',
         'tc': '已連線',
+        'ja': '接続済み',
         'en': 'Connected',
     },
     0x0204e8b1: {
         'sc': '连接中',
         'tc': '連線中',
+        'ja': '接続中',
         'en': 'Linking',
     },
     0x0204e8b2: {
         'sc': '已弹出',
         'tc': '已退出',
+        'ja': '取外し済み',
         'en': 'Ejected',
     },
     0x0204e8b3: {
         'sc': 'USB硬盘接管插槽',
         'tc': 'USB硬碟接管插槽',
+        'ja': 'USB SSD割当スロット',
         'en': 'USB SSD Target Slot',
     },
     0x0204e8b4: {
         'sc': '选择由外接USB硬盘虚拟接管的机身存储卡插槽。',
         'tc': '選擇由外接USB硬碟虛擬接管的機身記憶卡插槽。',
+        'ja': '外付けUSB SSDを割り当てるカードスロットを選択します。',
         'en': 'Select which camera card slot the external USB SSD takes over.',
     },
     0x0204e8b5: {
         'sc': '插槽1',
         'tc': '插槽1',
+        'ja': 'スロット1',
         'en': 'Slot 1',
     },
     0x0204e8b6: {
         'sc': '由USB硬盘接管插槽1，插槽2可继续使用内置SD卡。',
         'tc': '由USB硬碟接管插槽1，插槽2可繼續使用內建SD卡。',
+        'ja': 'スロット1にUSB SSDを割り当てます（スロット2は内蔵SDカードを使用可）。',
         'en': 'Assign USB SSD to Slot 1; Slot 2 stays usable for internal SD.',
     },
     0x0204e8b7: {
         'sc': '插槽2',
         'tc': '插槽2',
+        'ja': 'スロット2',
         'en': 'Slot 2',
     },
     0x0204e8b8: {
         'sc': '由USB硬盘接管插槽2，插槽1可继续使用内置存储卡。',
         'tc': '由USB硬碟接管插槽2，插槽1可繼續使用內建記憶卡。',
+        'ja': 'スロット2にUSB SSDを割り当てます（スロット1は内蔵カードを使用可）。',
         'en': 'Assign USB SSD to Slot 2; Slot 1 stays usable for internal card.',
     },
     0x0204e8b9: {
         'sc': 'USB连接速率',
         'tc': 'USB連線速率',
+        'ja': 'USB接続速度',
         'en': 'USB Link Speed',
     },
     0x0204e8ba: {
         'sc': '显示当前外置USB硬盘的USB连接速率。',
         'tc': '顯示目前外接USB硬碟的USB連線速率。',
+        'ja': '外付けUSB SSDの現在のUSB接続速度を表示します。',
         'en': 'Displays the current USB link speed of the external SSD.',
     },
     0x0204e8bb: {
@@ -300,7 +324,7 @@ USB_UXC_STRINGS: dict[int, dict[str, str]] = {
         'ja': '電子水準器は水準器表示モードでのみ表示します。',
         'en': 'Shows the digital level gauge only in level display mode.',
     },
-    # 4 localized native strings for High-Speed Burst (高速连拍, MID 0x0123, Feature B v6.48)
+    # 4 localized native strings for High-Speed Burst (高速连拍, MID 0x0123)
     0x0204e8c8: {
         'sc': '高速连拍',
         'tc': '高速連拍',
@@ -308,16 +332,16 @@ USB_UXC_STRINGS: dict[int, dict[str, str]] = {
         'en': 'High-Speed Burst',
     },
     0x0204e8c9: {
-        'sc': '开启后电子快门Hi+压缩RAW连拍提升至全画幅20张/秒、APS-C 30张/秒。',
-        'tc': '開啟後電子快門Hi+壓縮RAW連拍提升至全片幅20張/秒、APS-C 30張/秒。',
-        'ja': '電子シャッターHi+圧縮RAW連写をフルサイズ20コマ/秒、APS-C 30コマ/秒に高速化します。',
-        'en': 'Boosts E-Shutter Hi+ compressed RAW burst to 20 fps (FF) / 30 fps (APS-C).',
+        'sc': '开启后电子快门Hi+连拍（压缩RAW/无损压缩RAW S·M·L/JPEG）提升至全画幅20张/秒、APS-C 30张/秒。',
+        'tc': '開啟後電子快門Hi+連拍（壓縮RAW/無損壓縮RAW S·M·L/JPEG）提升至全片幅20張/秒、APS-C 30張/秒。',
+        'ja': '電子シャッターHi+連写（圧縮RAW/ロスレス圧縮RAW S・M・L/JPEG）をフルサイズ20コマ/秒、APS-C 30コマ/秒に高速化します。',
+        'en': 'Boosts E-Shutter Hi+ burst (cRAW / Lossless RAW S/M/L / JPEG) to 20 fps (FF) / 30 fps (APS-C).',
     },
     0x0204e8ca: {
-        'sc': '电子快门Hi+压缩RAW连拍启用高速模式（全画幅20张/秒，APS-C 30张/秒）。',
-        'tc': '電子快門Hi+壓縮RAW連拍啟用高速模式（全片幅20張/秒，APS-C 30張/秒）。',
-        'ja': '電子シャッターHi+圧縮RAW連写で高速モード（フルサイズ20コマ/秒、APS-C 30コマ/秒）を有効にします。',
-        'en': 'Enable high-speed E-Shutter Hi+ cRAW burst (20 fps FF / 30 fps APS-C).',
+        'sc': '电子快门Hi+连拍（压缩RAW/无损压缩RAW S·M·L/JPEG）启用高速模式（全画幅20张/秒，APS-C 30张/秒）。',
+        'tc': '電子快門Hi+連拍（壓縮RAW/無損壓縮RAW S·M·L/JPEG）啟用高速模式（全片幅20張/秒，APS-C 30張/秒）。',
+        'ja': '電子シャッターHi+連写（圧縮RAW/ロスレス圧縮RAW S・M・L/JPEG）で高速モード（フルサイズ20コマ/秒、APS-C 30コマ/秒）を有効にします。',
+        'en': 'Enable high-speed E-Shutter Hi+ burst (cRAW / Lossless RAW S/M/L / JPEG: 20 fps FF / 30 fps APS-C).',
     },
     0x0204e8cb: {
         'sc': '恢复原厂Hi+连拍速度（最高10张/秒）。',
@@ -325,7 +349,7 @@ USB_UXC_STRINGS: dict[int, dict[str, str]] = {
         'ja': '標準のHi+連写速度（最高10コマ/秒）に戻します。',
         'en': 'Restore stock Hi+ continuous shooting speed (up to 10 fps).',
     },
-    # 46 localized native strings for v6.58 4-Row Independent Movie RAW Menu (0x0204e8d0..0x0204e8fd):
+    # 45 localized native strings for 4-Row Independent Movie RAW Menu (0x0204e8d0..0x0204e8fe, sparse 0xF1..0xF2):
     #   [12] MID 154 (0x09a): RAW视频       (关 / 开)
     #   [13] MID  32 (0x020): RAW视频分辨率  (2.3K 16:9 / 3.5K OG 3:2 / S35 4.6K 16:9 / 5.8K 1.2x / 7K FF 16:9 / 7K 3:2 OG)
     #   [14] MID  30 (0x01e): RAW视频帧率    (24p / 25p / 30p / 50p / 60p, NTSC/PAL + per-res live gray-out)
@@ -528,8 +552,8 @@ USB_UXC_STRINGS: dict[int, dict[str, str]] = {
         'ja': 'ネイティブ12-bit非圧縮CinemaDNG記録。最大の互換性を保ちますがデータ量も最大です。',
         'en': 'Native 12-bit uncompressed CinemaDNG for maximum compatibility and highest bitrate.',
     },
-    # v6.64: HW LLC (0x0204e8f1 / 0x0204e8f2) removed; sparse UXC slots left unused (0xFFFF).
-    # v6.58: RDC6 compression, 5.8K/7K FF/7K OG resolutions, and 3 live per-option disabled cautions.
+    # Sparse UXC slots 0x0204e8f1 / 0x0204e8f2 left unused (0xFFFF).
+    # RDC6 compression, 5.8K/7K FF/7K OG resolutions, and per-option disabled cautions.
     0x0204e8f3: {
         'sc': 'RDC6压缩 (SRAW)',
         'tc': 'RDC6壓縮 (SRAW)',
@@ -856,11 +880,11 @@ def load_main_ap_chain(input_ap: Path, main_symbols_path: Path, main_module_elf_
         'main_dcal_menu_commit_bypass': msyms['port_dcal_menu_commit_bypass'],
         'main_custcl_disabled_caution': msyms['port_custcl_disabled_caution'],
         'main_cp_power_suspend': msyms['og_cp_power_suspend'],
-        # v6.48 Feature B (hsb-menu) dynamic PH[26] bindings
+        # Method 22 (hsb-menu) dynamic PH[26] bindings
         'ap_hsb_get_mode': msyms['ap_hsb_get_mode'],
         'ap_hsb_get_flags': msyms['ap_hsb_get_flags'],
         'ap_hsb_set_mode': msyms['ap_hsb_set_mode'],
-        # v6.54 Feature C (cdng-menu 4-row) dynamic PH[26] bindings & mainline chain targets
+        # Method 23 (cdng-menu 4-row) dynamic PH[26] bindings & mainline chain targets
         'ap_cdng_menu_get_mode': msyms['ap_cdng_menu_get_mode'],
         'ap_cdng_menu_set_mode': msyms['ap_cdng_menu_set_mode'],
         'ap_cdng_menu_commit': msyms['ap_cdng_menu_commit'],
@@ -917,7 +941,7 @@ def load_main_ap_chain(input_ap: Path, main_symbols_path: Path, main_module_elf_
         'main_35k_set_setting_load': msyms['port_35k_set_setting_load'],
         'main_og_set_setting_save': msyms['port_og_set_setting_save'],
         'main_og_save_expand_mr': msyms['port_og_save_expand_mr'],
-        # Feature D (Double Exposure + Ghost Overlay + OSD Synthesis Banner) PH[26] chain targets
+        # Method 26 (Double Exposure + Ghost Overlay + OSD Synthesis Banner) PH[26] chain targets
         'main_dcal_ui_draw_fb': msyms['port_dcal_ui_draw_fb'],
         'main_dcal_ui_pre_present': msyms['ap_dcal_ui_pre_present'],
         'main_dcal_ui_is_open': msyms['ap_dcal_ui_is_open'],
@@ -985,7 +1009,7 @@ def load_main_ap_chain(input_ap: Path, main_symbols_path: Path, main_module_elf_
         'og_native_menu_tick_cleanup': 'orig_og_native_menu_tick_cleanup',
         'og_native_menu_stock_commit': 'orig_og_native_menu_stock_commit',
     }
-    v686_owner_names = {
+    sq_owner_names = {
         'og_native_option_vis_predicate',
         'port_og_mr_cp_pre',
         'og_movie_adapter_before_cp_format',
@@ -996,8 +1020,12 @@ def load_main_ap_chain(input_ap: Path, main_symbols_path: Path, main_module_elf_
         'og_movie_adapter_tick',
         'adapter_submit',
     }
-    v686_owners: dict[str, tuple[int, int]] = {}
+    sq_owners: dict[str, tuple[int, int]] = {}
+    og_movie_register_titles_va = 0
     for s in m_symtab.iter_symbols():
+        if s.name == 'og_movie_register.titles' and s['st_size'] == 32:
+            assert og_movie_register_titles_va == 0, 'Duplicate og_movie_register.titles in module.elf'
+            og_movie_register_titles_va = int(s['st_value'])
         if s.name in mod_bss_specs:
             assert s['st_size'] in mod_bss_specs[s.name], (
                 f'Unexpected st_size for {s.name}: {s["st_size"]} not in {mod_bss_specs[s.name]}'
@@ -1010,15 +1038,18 @@ def load_main_ap_chain(input_ap: Path, main_symbols_path: Path, main_module_elf_
                 f'Invalid/duplicate PH[26] S&Q orig fn {s.name}: size={s["st_size"]}'
             )
             chain_targets[key] = int(s['st_value'])
-        if s.name in v686_owner_names and s['st_info']['type'] == 'STT_FUNC' and s['st_size'] > 0:
-            assert s.name not in v686_owners, f'Duplicate PH[26] owner fn {s.name}'
-            v686_owners[s.name] = (int(s['st_value']), int(s['st_size']))
+        if s.name in sq_owner_names and s['st_info']['type'] == 'STT_FUNC' and s['st_size'] > 0:
+            assert s.name not in sq_owners, f'Duplicate PH[26] owner fn {s.name}'
+            sq_owners[s.name] = (int(s['st_value']), int(s['st_size']))
     missing_bss = set(mod_bss_specs) - set(chain_targets)
     assert not missing_bss, f'Missing mainline BSS symbols in module.elf: {sorted(missing_bss)}'
     missing_sq_orig = set(sq_orig_fn_map.values()) - set(chain_targets)
     assert not missing_sq_orig, f'Missing PH[26] S&Q orig fns in module.elf: {sorted(missing_sq_orig)}'
-    missing_v686_owners = v686_owner_names - set(v686_owners)
-    assert not missing_v686_owners, f'Missing PH[26] owner fns in module.elf: {sorted(missing_v686_owners)}'
+    missing_sq_owners = sq_owner_names - set(sq_owners)
+    assert not missing_sq_owners, f'Missing PH[26] owner fns in module.elf: {sorted(missing_sq_owners)}'
+    chain_targets['main_native_option_vis_predicate'] = sq_owners['og_native_option_vis_predicate'][0]
+    assert og_movie_register_titles_va != 0, 'Missing og_movie_register.titles (32 B) in mainline module.elf'
+    chain_targets['og_movie_register_titles'] = og_movie_register_titles_va
     # Dynamically scan PH[26] for the 4 recording start/stop `mov w1, #0x1007/0x100a/0x1031/0x1006; bl port_trace_mpr_callback` sites
     ef = ELFFile(io.BytesIO(raw))
     loads_main = [(s['p_offset'], s['p_vaddr'], s['p_filesz'])
@@ -1049,10 +1080,17 @@ def load_main_ap_chain(input_ap: Path, main_symbols_path: Path, main_module_elf_
                     assert ev not in mpr_cb_sites, f'duplicate MPR callback site for {ev:#x}'
                     mpr_cb_sites[ev] = pc
     assert set(mpr_cb_sites) == {0x1007, 0x100a, 0x1031, 0x1006}, f'Incomplete MPR callback sites: {mpr_cb_sites}'
-    # Dynamically scan PH[26] for the single DCALPRE1 `BL 0x017175d0` site (inside ui_open_overlay)
-    # while leaving the separate DCALPUSH `BL 0x017175d0` site 100% untouched!
+    # Dynamically scan PH[26] for the single DCALPRE1 registration (inside ui_open_overlay)
+    # while preserving DCALPUSH 100% transparently.
+    # Supports both direct `BL 0x017175d0` (1 DCALPRE1 + 1 DCALPUSH) and LLVM `-Oz` outlined
+    # tail thunk `movk x1,#0x414c,lsl#32; movk x1,#0x4443,lsl#48; b 0x017175d0` (where
+    # me_dbl_dcal_reg_cb_hook checks magic == DCALPRE1 and forwards DCALPUSH unchanged).
     dcal_pre_sites: list[int] = []
     dcal_push_sites: list[int] = []
+    dcal_reg_outlined = False
+    dcal_outlined_thunk = 0
+    dcal_reg_hook_site = 0
+    dcal_reg_hook_link = True
     for off in range(24, len(ph26_bytes), 4):
         w = struct.unpack_from('<I', ph26_bytes, off)[0]
         if (w & 0xfc000000) == 0x94000000:
@@ -1065,9 +1103,46 @@ def load_main_ap_chain(input_ap: Path, main_symbols_path: Path, main_module_elf_
                     dcal_push_sites.append(pc)
                 else:
                     raise AssertionError(f'Unexpected BL 0x017175d0 @ {pc:#x} in PH[26]')
-    assert len(dcal_pre_sites) == 1 and len(dcal_push_sites) == 1, (
-        f'Expected 1 DCALPRE1 + 1 DCALPUSH BL in PH[26], got pre={dcal_pre_sites}, push={dcal_push_sites}'
-    )
+    if len(dcal_pre_sites) == 1 and len(dcal_push_sites) == 1:
+        dcal_reg_hook_site = dcal_pre_sites[0]
+        dcal_reg_hook_link = True
+    else:
+        assert not dcal_pre_sites and not dcal_push_sites, (
+            f'Unexpected partial direct DCAL BLs in PH[26]: pre={dcal_pre_sites}, push={dcal_push_sites}'
+        )
+        out_b_sites: list[int] = []
+        for off in range(8, len(ph26_bytes), 4):
+            w = struct.unpack_from('<I', ph26_bytes, off)[0]
+            if (w & 0xfc000000) == 0x14000000:
+                pc = ph26_va + off
+                if decode_branch_target(w, pc) == 0x017175d0:
+                    w_m2 = struct.unpack_from('<I', ph26_bytes, off - 8)[0]
+                    w_m1 = struct.unpack_from('<I', ph26_bytes, off - 4)[0]
+                    assert (w_m2, w_m1) == (0xf2c82981, 0xf2e88861), (
+                        f'Unexpected outlined B 0x017175d0 @ {pc:#x} prologue: ({w_m2:#x}, {w_m1:#x})'
+                    )
+                    out_b_sites.append(pc)
+        assert len(out_b_sites) == 1, f'Expected 1 outlined B 0x017175d0 in PH[26], got {out_b_sites}'
+        dcal_reg_outlined = True
+        dcal_reg_hook_site = out_b_sites[0]
+        dcal_reg_hook_link = False
+        dcal_outlined_thunk = dcal_reg_hook_site - 8
+        for off in range(24, len(ph26_bytes), 4):
+            w = struct.unpack_from('<I', ph26_bytes, off)[0]
+            if (w & 0xfc000000) == 0x94000000:
+                pc = ph26_va + off
+                if decode_branch_target(w, pc) == dcal_outlined_thunk:
+                    prev6 = [struct.unpack_from('<I', ph26_bytes, off - 4 * k)[0] for k in range(1, 7)]
+                    if 0xd288a621 in prev6 and 0xf2aa0a41 in prev6:
+                        dcal_pre_sites.append(pc)
+                    elif 0xd28a6901 in prev6 and 0xf2aa0aa1 in prev6:
+                        dcal_push_sites.append(pc)
+                    else:
+                        raise AssertionError(f'Unexpected caller of outlined DCAL thunk @ {pc:#x}')
+        assert len(dcal_pre_sites) == 1 and len(dcal_push_sites) == 1, (
+            f'Expected 1 DCALPRE1 + 1 DCALPUSH caller of outlined thunk {dcal_outlined_thunk:#x}, '
+            f'got pre={dcal_pre_sites}, push={dcal_push_sites}'
+        )
     prev_raw = ap_build['cdng_prev_sites']
     cdng_prev_sites: dict[str, tuple[int, int]] = {}
     for pname in ('cdng_prev_on_toggle', 'cdng_prev_poll_step', 'cdng_prev_is_pending'):
@@ -1148,12 +1223,12 @@ def load_main_ap_chain(input_ap: Path, main_symbols_path: Path, main_module_elf_
     # B/BL call sites (+ 3 raw entry Bs on og_35k_hd_active, port_og_mr_cp_pre, and
     # og_movie_adapter_before_cp_format = 16 total PH[26] -> PH[28] redirects; 4 read-only
     # carrier_ok_for callers stay strictly untouched!).
-    vis_va, vis_sz = v686_owners['og_native_option_vis_predicate']
-    mr_va, mr_sz = v686_owners['port_og_mr_cp_pre']
-    cpfmt_va, cpfmt_sz = v686_owners['og_movie_adapter_before_cp_format']
-    rec_va, rec_sz = v686_owners['maybe_auto_reconcile_idle']
-    sq_v686_call_sites: list[tuple[int, int, str, bool]] = []
-    sq_v686_counts: dict[str, int] = {
+    vis_va, vis_sz = sq_owners['og_native_option_vis_predicate']
+    mr_va, mr_sz = sq_owners['port_og_mr_cp_pre']
+    cpfmt_va, cpfmt_sz = sq_owners['og_movie_adapter_before_cp_format']
+    rec_va, rec_sz = sq_owners['maybe_auto_reconcile_idle']
+    sq_35k_hd_call_sites: list[tuple[int, int, str, bool]] = []
+    sq_35k_hd_counts: dict[str, int] = {
         'sq_option_vis_predicate_tail_hook': 0,
         'sq_custom_option_disabled_hook': 0,
         'sq_cap_fps_val_ok_hook': 0,
@@ -1171,36 +1246,36 @@ def load_main_ap_chain(input_ap: Path, main_symbols_path: Path, main_module_elf_
         tgt = decode_branch_target(w, pc)
         is_bl = (w & 0x80000000) != 0
         if tgt == 0x01c9f0c4 and not is_bl and vis_va <= pc < vis_va + vis_sz:
-            sq_v686_call_sites.append((pc, tgt, 'sq_option_vis_predicate_tail_hook', False))
-            sq_v686_counts['sq_option_vis_predicate_tail_hook'] += 1
+            sq_35k_hd_call_sites.append((pc, tgt, 'sq_option_vis_predicate_tail_hook', False))
+            sq_35k_hd_counts['sq_option_vis_predicate_tail_hook'] += 1
         elif tgt == chain_targets['orig_custom_option_disabled']:
             assert is_bl, f'Expected BL custom_option_disabled @ {pc:#x}'
-            sq_v686_call_sites.append((pc, tgt, 'sq_custom_option_disabled_hook', True))
-            sq_v686_counts['sq_custom_option_disabled_hook'] += 1
+            sq_35k_hd_call_sites.append((pc, tgt, 'sq_custom_option_disabled_hook', True))
+            sq_35k_hd_counts['sq_custom_option_disabled_hook'] += 1
         elif tgt == chain_targets['orig_sq_cap_fps_val_ok']:
             assert is_bl, f'Expected BL sq_cap_fps_val_ok @ {pc:#x}'
-            sq_v686_call_sites.append((pc, tgt, 'sq_cap_fps_val_ok_hook', True))
-            sq_v686_counts['sq_cap_fps_val_ok_hook'] += 1
+            sq_35k_hd_call_sites.append((pc, tgt, 'sq_cap_fps_val_ok_hook', True))
+            sq_35k_hd_counts['sq_cap_fps_val_ok_hook'] += 1
         elif tgt == chain_targets['orig_carrier_ok_for']:
             if mr_va <= pc < mr_va + mr_sz:
                 assert is_bl, f'Expected BL carrier_ok_for in port_og_mr_cp_pre @ {pc:#x}'
-                sq_v686_call_sites.append((pc, tgt, 'sq_carrier_ok_clamp_shd_mr_hook', True))
-                sq_v686_counts['sq_carrier_ok_clamp_shd_mr_hook'] += 1
+                sq_35k_hd_call_sites.append((pc, tgt, 'sq_carrier_ok_clamp_shd_mr_hook', True))
+                sq_35k_hd_counts['sq_carrier_ok_clamp_shd_mr_hook'] += 1
             elif cpfmt_va <= pc < cpfmt_va + cpfmt_sz:
                 assert is_bl, f'Expected BL carrier_ok_for in before_cp_format @ {pc:#x}'
-                sq_v686_call_sites.append((pc, tgt, 'sq_carrier_ok_clamp_shd_cpfmt_hook', True))
-                sq_v686_counts['sq_carrier_ok_clamp_shd_cpfmt_hook'] += 1
+                sq_35k_hd_call_sites.append((pc, tgt, 'sq_carrier_ok_clamp_shd_cpfmt_hook', True))
+                sq_35k_hd_counts['sq_carrier_ok_clamp_shd_cpfmt_hook'] += 1
             elif rec_va <= pc < rec_va + rec_sz:
                 assert is_bl, f'Expected BL carrier_ok_for in maybe_auto_reconcile_idle @ {pc:#x}'
-                sq_v686_call_sites.append((pc, tgt, 'sq_carrier_ok_clamp_shd_reconcile_hook', True))
-                sq_v686_counts['sq_carrier_ok_clamp_shd_reconcile_hook'] += 1
+                sq_35k_hd_call_sites.append((pc, tgt, 'sq_carrier_ok_clamp_shd_reconcile_hook', True))
+                sq_35k_hd_counts['sq_carrier_ok_clamp_shd_reconcile_hook'] += 1
             else:
                 untouched_carrier_ok_sites += 1
         elif tgt == chain_targets['orig_og_carrier_slots_load']:
             assert is_bl, f'Expected BL og_carrier_slots_load @ {pc:#x}'
-            sq_v686_call_sites.append((pc, tgt, 'sq_carrier_slots_load_hook', True))
-            sq_v686_counts['sq_carrier_slots_load_hook'] += 1
-    expected_v686_counts = {
+            sq_35k_hd_call_sites.append((pc, tgt, 'sq_carrier_slots_load_hook', True))
+            sq_35k_hd_counts['sq_carrier_slots_load_hook'] += 1
+    expected_35k_hd_counts = {
         'sq_option_vis_predicate_tail_hook': 1,
         'sq_custom_option_disabled_hook': 2,
         'sq_cap_fps_val_ok_hook': 6,
@@ -1209,26 +1284,26 @@ def load_main_ap_chain(input_ap: Path, main_symbols_path: Path, main_module_elf_
         'sq_carrier_ok_clamp_shd_reconcile_hook': 1,
         'sq_carrier_slots_load_hook': 1,
     }
-    assert sq_v686_counts == expected_v686_counts, (
-        f'Unexpected PH[26] 3.5K-HD call site counts: {sq_v686_counts} != {expected_v686_counts}'
+    assert sq_35k_hd_counts == expected_35k_hd_counts, (
+        f'Unexpected PH[26] 3.5K-HD call site counts: {sq_35k_hd_counts} != {expected_35k_hd_counts}'
     )
     assert untouched_carrier_ok_sites == 4, (
         f'Expected 4 untouched read-only carrier_ok_for sites, got {untouched_carrier_ok_sites}'
     )
-    assert len(sq_v686_call_sites) == 13
+    assert len(sq_35k_hd_call_sites) == 13
 
     # Dynamically discover & validate the 5 BLs inside og_build_ordinary_hint &
     # adapter_resolve targeting restore_s4k_fps_for, restore_s4k_quality_for, & restore_shd_fps_for
     # so MR0 ad_carrier_slots AND MR!=0 volatile g_sq_nm_mr_slots stay 100% unified!
-    hint_va, hint_sz = v686_owners['og_build_ordinary_hint']
-    res_va, res_sz = v686_owners['adapter_resolve']
+    hint_va, hint_sz = sq_owners['og_build_ordinary_hint']
+    res_va, res_sz = sq_owners['adapter_resolve']
     v687_rev = {
         chain_targets['orig_restore_s4k_fps_for']: 'sq_nm_restore_s4k_fps_hook',
         chain_targets['orig_restore_s4k_quality_for']: 'sq_nm_restore_s4k_quality_hook',
         chain_targets['orig_restore_shd_fps_for']: 'sq_nm_restore_shd_fps_hook',
     }
-    sq_v687_call_sites: list[tuple[int, int, str, bool]] = []
-    sq_v687_counts: dict[str, int] = {
+    sq_nm_call_sites: list[tuple[int, int, str, bool]] = []
+    sq_nm_counts: dict[str, int] = {
         'sq_nm_restore_s4k_fps_hook': 0,
         'sq_nm_restore_s4k_quality_hook': 0,
         'sq_nm_restore_shd_fps_hook': 0,
@@ -1245,25 +1320,25 @@ def load_main_ap_chain(input_ap: Path, main_symbols_path: Path, main_module_elf_
             is_bl = (w & 0x80000000) != 0
             assert is_bl, f'Expected BL @ {pc:#x} -> {tgt:#x}'
             hk = v687_rev[tgt]
-            sq_v687_call_sites.append((pc, tgt, hk, True))
-            sq_v687_counts[hk] += 1
-    expected_v687_counts = {
+            sq_nm_call_sites.append((pc, tgt, hk, True))
+            sq_nm_counts[hk] += 1
+    expected_nm_counts = {
         'sq_nm_restore_s4k_fps_hook': 2,
         'sq_nm_restore_s4k_quality_hook': 2,
         'sq_nm_restore_shd_fps_hook': 1,
     }
-    assert sq_v687_counts == expected_v687_counts, (
-        f'Unexpected PH[26] Normal Movie call site counts: {sq_v687_counts} != {expected_v687_counts}'
+    assert sq_nm_counts == expected_nm_counts, (
+        f'Unexpected PH[26] Normal Movie call site counts: {sq_nm_counts} != {expected_nm_counts}'
     )
-    assert len(sq_v687_call_sites) == 5
+    assert len(sq_nm_call_sites) == 5
 
     # Cross-Dial Normal Movie carrier-slot & clamp hooks (+0 B PH[26]):
     #   1. og_deferred_custom_raw -> BL carrier_ok_for -> sq_carrier_ok_clamp_shd_deferred_hook
     #   2. og_movie_adapter_tick  -> BL og_native_menu_tick_cleanup -> sq_idle_tick_cleanup_hook
     #   3. adapter_submit         -> live park BL og_native_menu_stock_commit -> sq_adapter_submit_park_commit_hook
-    def_va, def_sz = v686_owners['og_deferred_custom_raw']
-    tick_va, tick_sz = v686_owners['og_movie_adapter_tick']
-    sub_va, sub_sz = v686_owners['adapter_submit']
+    def_va, def_sz = sq_owners['og_deferred_custom_raw']
+    tick_va, tick_sz = sq_owners['og_movie_adapter_tick']
+    sub_va, sub_sz = sq_owners['adapter_submit']
     def_carrier_ok_sites: list[tuple[int, int]] = []
     tick_cleanup_sites: list[tuple[int, int]] = []
     sub_stock_commit_sites: list[tuple[int, int]] = []
@@ -1290,25 +1365,29 @@ def load_main_ap_chain(input_ap: Path, main_symbols_path: Path, main_module_elf_
     assert sub_va + sub_sz - 16 <= park_commit_pc < sub_va + sub_sz, (
         f'Expected adapter_submit park commit BL near tail [{sub_va:#x}..{sub_va+sub_sz:#x}), got {park_commit_pc:#x}'
     )
-    sq_v687_audit_call_sites: list[tuple[int, int, str, bool]] = [
+    sq_nm_extra_call_sites: list[tuple[int, int, str, bool]] = [
         (def_carrier_ok_sites[0][0], def_carrier_ok_sites[0][1], 'sq_carrier_ok_clamp_shd_deferred_hook', True),
         (tick_cleanup_sites[0][0], tick_cleanup_sites[0][1], 'sq_idle_tick_cleanup_hook', True),
         (park_commit_pc, park_commit_tgt, 'sq_adapter_submit_park_commit_hook', True),
     ]
 
     return raw, {
-        'source_ap': str(src_ap),
+        'source_ap': str(input_ap),
         'targets': chain_targets,
         'mpr_cb_sites': [mpr_cb_sites[ev] for ev in (0x1007, 0x100a, 0x1031, 0x1006)],
         'dcal_pre_reg_site': dcal_pre_sites[0],
         'dcal_push_site': dcal_push_sites[0],
+        'dcal_reg_outlined': dcal_reg_outlined,
+        'dcal_outlined_thunk': dcal_outlined_thunk,
+        'dcal_reg_hook_site': dcal_reg_hook_site,
+        'dcal_reg_hook_link': dcal_reg_hook_link,
         'cdng_prev_sites': cdng_prev_sites,
         'lenswb_tick_site': (lenswb_tick_bl, lenswb_tick_fn),
         'sq_seam_sites': sq_seam_sites,
         'sq_slot_call_sites': sq_slot_call_sites,
-        'sq_v686_call_sites': sq_v686_call_sites,
-        'sq_v687_call_sites': sq_v687_call_sites,
-        'sq_v687_audit_call_sites': sq_v687_audit_call_sites,
+        'sq_35k_hd_call_sites': sq_35k_hd_call_sites,
+        'sq_nm_call_sites': sq_nm_call_sites,
+        'sq_nm_extra_call_sites': sq_nm_extra_call_sites,
         'has_playback_lut': (b'SL3SG3Ctos709.cube' in ph26_bytes),
     }
 
@@ -1399,12 +1478,12 @@ def compile_stage1c_module(zig_exe: str, work_dir: Path, chain: dict) -> tuple[b
         'wfm2_native_081d_val': 0x07ff1a40,  # .set (never cleared by HAITA .act override @ 0x07ff1a38)
         'wfm2_native_direction_val': 0x080e3180,
         'wfm2_native_mapping_val': 0x07fe5208,
-        # v6.48 Feature B (hsb-menu) PH[26] & MenuDB bindings
+        # Method 22 (hsb-menu) PH[26] & MenuDB bindings
         'ap_hsb_get_mode': t['ap_hsb_get_mode'],
         'ap_hsb_get_flags': t['ap_hsb_get_flags'],
         'ap_hsb_set_mode': t['ap_hsb_set_mode'],
         'hsb_menu_0123_leaf_va': 0x0592a4f8,
-        # v6.54 Feature C (cdng-menu 4-row) PH[26], mainline & stock MenuDB bindings
+        # Method 23 (cdng-menu 4-row) PH[26], mainline & stock MenuDB bindings
         'ap_cdng_menu_get_mode': t['ap_cdng_menu_get_mode'],
         'ap_cdng_menu_set_mode': t['ap_cdng_menu_set_mode'],
         'ap_cdng_menu_commit': t['ap_cdng_menu_commit'],
@@ -1559,7 +1638,7 @@ def compile_stage1c_module(zig_exe: str, work_dir: Path, chain: dict) -> tuple[b
         'native_mr_slot_get': 0x028ea800,
         'native_mr_sub_get': 0x028ea878,
         'native_mr_save_sub_get': 0x028ea8a0,
-        # Feature D (Double Exposure + Ghost Overlay + OSD Banner + Cont. Burst Guard) bindings
+        # Method 26 (Double Exposure + Ghost Overlay + OSD Banner + Cont. Burst Guard) bindings
         'me_plt_ux_wgtsys': 0x01717280,
         'me_plt_ux_gfxeng': 0x01715570,
         'me_plt_id_gen': 0x01716450,
@@ -1704,6 +1783,8 @@ def compile_stage1c_module(zig_exe: str, work_dir: Path, chain: dict) -> tuple[b
         'sq_stock_option_vis_predicate': 0x01c9f0c4,
         'sq_stock_haita_flush': 0x0252fc78,
         'main_native_option_predicate': t['main_native_option_predicate'],
+        'main_native_option_vis_predicate': t['main_native_option_vis_predicate'],
+        'stock_cached_option_visible': 0x01c1fa78,
         'og_movie_or_still_menu_allowed': t['og_movie_or_still_menu_allowed'],
         'orig_any_active_mode_in_mask': t['orig_any_active_mode_in_mask'],
         'orig_ensure_saved_mode': t['orig_ensure_saved_mode'],
@@ -1877,6 +1958,26 @@ def compile_stage1c_module(zig_exe: str, work_dir: Path, chain: dict) -> tuple[b
         (BLBT_DIR / 'blbt_ap.c',              'blbt_ap.c',            COMPILE_FLAGS,      BLBT_DIR),
         (LTC_DIR / 'ltc_sync_ap.c',           'ltc_sync_ap.c',        COMPILE_FLAGS,      LTC_DIR),
     ]
+    forbidden_fp_mnems = (
+        'fadd', 'fsub', 'fmul', 'fdiv', 'fmadd', 'fmsub', 'fmov', 'fcmp', 'fcvt',
+        'scvtf', 'ucvtf', 'fcvtzs', 'fcvtzu', 'frint', 'fsqrt', 'fabs', 'fneg',
+        'movi', 'dup', 'ins', 'umov', 'smov', 'ld1', 'st1', 'ld2', 'st2',
+        'addv', 'saddlv', 'uaddlv', 'cmeq', 'cmgt', 'cmge',
+    )
+    fp_allowed_units = {'wfm2_ap.c', 'wfm2_ap_hooks.S', 'me_dbl_ghost.c'}
+    md_obj = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
+
+    def _is_fp_simd_insn(ins) -> bool:
+        mnem = ins.mnemonic.lower()
+        if mnem.startswith(forbidden_fp_mnems):
+            return True
+        op = ins.op_str.lower()
+        for tok in op.replace(',', ' ').replace('[', ' ').replace(']', ' ').replace('{', ' ').replace('}', ' ').split():
+            base = tok.split('.')[0]
+            if len(base) >= 2 and base[0] in 'vqdshb' and base[1:].isdigit():
+                return True
+        return False
+
     obj_paths = []
     for src_path, src_name, cflags, inc_dir in compile_units:
         obj_p = obj_dir / (src_name + '.o')
@@ -1887,6 +1988,7 @@ def compile_stage1c_module(zig_exe: str, work_dir: Path, chain: dict) -> tuple[b
             print(cres.stderr)
             raise RuntimeError(f'Zig compile failed for {src_name}')
         oef = ELFFile(io.BytesIO(obj_p.read_bytes()))
+        no_fp_unit = src_name not in fp_allowed_units
         for osec in oef.iter_sections():
             if osec['sh_type'] == 'SHT_RELA' and not osec.name.startswith(('.rela.debug', '.rela.eh_frame')):
                 if not osec.name.startswith('.rela.text'):
@@ -1896,6 +1998,14 @@ def compile_stage1c_module(zig_exe: str, work_dir: Path, chain: dict) -> tuple[b
                         raise RuntimeError(
                             f'{src_name}: forbidden absolute relocation type {rel["r_info_type"]} in {osec.name} @ {rel["r_offset"]:#x}'
                         )
+            elif (osec['sh_flags'] & 0x4) and osec['sh_size'] > 0:
+                sec_data = osec.data()
+                for ins in md_obj.disasm(sec_data, 0):
+                    mnem = ins.mnemonic.lower()
+                    if mnem.startswith(FORBIDDEN_LSE_PREFIXES):
+                        raise RuntimeError(f'{src_name} ({osec.name}): forbidden LSE insn @ {ins.address:#x}: {ins.mnemonic} {ins.op_str}')
+                    if no_fp_unit and _is_fp_simd_insn(ins):
+                        raise RuntimeError(f'{src_name} ({osec.name}): forbidden FP/SIMD insn @ {ins.address:#x}: {ins.mnemonic} {ins.op_str}')
         obj_paths.append(str(obj_p))
 
     gc_roots = [
@@ -1944,8 +2054,9 @@ def compile_stage1c_module(zig_exe: str, work_dir: Path, chain: dict) -> tuple[b
         'log_profile_embed_sel_hook',
         'log_profile_bulk4063_hook', 'log_profile_set_setting_load_hook',
         'log_profile_set_setting_save_hook', 'log_profile_save_expand_mr_hook',
-        # Feature D (Double Exposure + Ghost Overlay + Cont. Burst Guard) hooks, menu callbacks & diagnostic exports
-        'me_dbl_is_cont_burst_mode', 'me_dbl_ap_is_burst_suppressed',
+        # Double Exposure + Ghost Overlay + Cont. Burst Guard hooks, menu callbacks & diagnostic exports
+        'me_dbl_is_cont_burst_mode', 'me_dbl_is_still_format_jpeg_capable',
+        'me_dbl_quiesce_for_power_off', 'me_dbl_ap_is_burst_suppressed',
         'me_dbl_ap_draw_fb_hook', 'me_dbl_draw_fb_hook', 'me_dbl_set_screen_rotate_hook',
         'me_dbl_dispatch_event_hook', 'me_dbl_dispatch_event_sys_hook',
         'me_dbl_read_still_image_hook', 'me_dbl_mpr_pb_start_hook', 'me_dbl_mpr_pb_stop_hook',
@@ -2011,9 +2122,10 @@ def compile_stage1c_module(zig_exe: str, work_dir: Path, chain: dict) -> tuple[b
         'sq_slots_restore_same_config_hook',
         'sq_diag_get_slot_saves', 'sq_diag_get_slot_restores',
         'sq_diag_get_slot_writes', 'sq_diag_get_slot_loaded',
-        # 3.5K->HD & S&Q clamp hook exports (16 GC roots)
+        # 3.5K->HD & S&Q clamp hook exports (17 GC roots)
         'sq_og_35k_hd_active_hook', 'sq_35k_hd_sq_active',
         'sq_option_vis_predicate_tail_hook', 'sq_custom_option_disabled_hook',
+        'sq_cached_option_visible_hook',
         'sq_cap_fps_val_ok_hook',
         'sq_mr_cp_pre_entry_hook', 'sq_before_cp_format_entry_hook',
         'sq_carrier_ok_clamp_shd_mr_hook', 'sq_carrier_ok_clamp_shd_cpfmt_hook',
@@ -2177,7 +2289,11 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
     putva(0x510c648, struct.pack('<3Q', 0x45c, 0x596b110, 0))
     putva(0x510c660, struct.pack('<3Q', 0x45b, 0x596b050, 0))
     putva(0x510c678, struct.pack('<3Q', 0x45e, 0x5960400, 0))
-    # Clear dead submenu 0x592c518 slots whose RELAs moved to 0x510c650, 0x510c668 & 0x510c680
+    # Clear dead submenu 0x592c518 cnt (4 -> 0) and slots whose RELAs moved to 0x510c650, 0x510c668 & 0x510c680
+    assert getva(0x592c57c, 4) == struct.pack('<I', 4), (
+        f'Dormant MID 0x462 submenu cnt @ 0x592c57c mismatch: {getva(0x592c57c, 4).hex()}'
+    )
+    putva(0x592c57c, struct.pack('<I', 0))
     putva(0x592c590, struct.pack('<Q', 0))
     putva(0x592c5a0, struct.pack('<Q', 0))
     putva(0x592c5c0, struct.pack('<Q', 0))
@@ -2256,7 +2372,7 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
 
     # 2d. MID 0x45e Leaf @ 0x5960400 (USB连接速率, read-only): title, help, screen_id 0x2ed -> 0x4cf
     #     (non-clickable in scr7001_1003/1004), col19 enable, opt_cnt 5 -> 4 (live speed via 0x1c07fd0).
-    #     CRITICAL (v6.36): Stock 0x5960458 shared option array 0x3ff9070 with MID 0x461 (USB电源供给
+    #     CRITICAL: Stock 0x5960458 shared option array 0x3ff9070 with MID 0x461 (USB电源供给
     #     @ 0x5907770)! Leave 0x3ff9070 100% untouched stock so USB电源供给 retains "开"/"关", and
     #     repoint existing RELA 0x5960458 -> 0x405fbf0 (unused 0x45c[2..5], aliases 0xd67..0xd6a).
     assert getva(0x5960400, 4) == struct.pack('<I', 0x02008c6d)
@@ -2359,7 +2475,7 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
     )
     putva(0x0515bde8, struct.pack('<I', 0))
 
-    # 2f. Feature B (v6.48): Shooting > Drive Mode (Group 0x05 @ 0x050fce18[4]) — 高速连拍 (MID 0x0123 @ 0x0592a4f8)
+    # 2f. Method 22: Shooting > Drive Mode (Group 0x05 @ 0x050fce18[4]) — 高速连拍 (MID 0x0123 @ 0x0592a4f8)
     #     Still-only (b28=1/b29=0), exclusive option array 0x04019c70 (opt_cnt 7 -> 2: 0x3f1=raw 1 开, 0x3f2=raw 0 关).
     #     ZERO group-array edits, ZERO RELA moves, ZERO rev-map edits!
     hsb_data_patches = (
@@ -2383,14 +2499,14 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
         assert getva(va, len(old_b)) == old_b, f'HSB patch @ {va:#x}: {getva(va, len(old_b)).hex()} != {old_hex}'
         putva(va, bytes.fromhex(new_hex))
 
-    # 2g. Feature C (v6.56): Shooting > Image Quality/Rec (Group 0x00 @ 0x050fbfb8, cnt=29)
+    # 2g. Method 23: Shooting > Image Quality/Rec (Group 0x00 @ 0x050fbfb8, cnt=29)
     #     Contiguous 4-Row Independent Movie-Only RAW Menu right below `慢和快设置` (MID 75) with ZERO added RELAs!
-    #     CRITICAL (v6.56 Live Fastboot Bisect B2/B3/B4/B5 Root-Cause Fix):
+    #     CRITICAL (in_MenuDB_ctor=False slot rule):
     #       MID 28 (0x01c) & MID 29 (0x01d) are registered in Sony cold-boot MenuDB_ctor (0x01731f40 -> 0x05a149f8)
     #       and MUST remain 100% untouched stock dormant (col19=0)! Instead we activate two audited clean dormant
     #       leaves with in_MenuDB_ctor == False (just like live-proven MID 154, MID 72, MID 0x123, MID 0x45b..0x45e):
     #       [12] MID 154 (0x09a @ 0x5929cb8, opts 0x402c870 IN-PLACE): RAW视频      (关 / 开, 2 opts, 0x241/0x242)
-    #       [13] MID  32 (0x020 @ 0x59145b8, opts 0x3febe70 IN-PLACE): RAW视频分辨率 (2.3K 16:9 / 3.5K OG 3:2, 2 opts, 0x7a..0x7b; S35 4.6K removed v6.57 for TDL[2] 17,408 B SRAM ceiling)
+    #       [13] MID  32 (0x020 @ 0x59145b8, opts 0x3febe70 IN-PLACE): RAW视频分辨率 (2.3K 16:9 / 3.5K OG 3:2, 2 opts, 0x7a..0x7b; expanded to 6 resolutions via og_cdng_res_rows[6])
     #       [14] MID  30 (0x01e @ 0x590a898, opts 0x3fdccf0 IN-PLACE): RAW视频帧率   (24p/25p/30p/50p/60p, NTSC/PAL filtered, 5 opts, 0x71..0x75)
     #       [15] MID  72 (0x048 @ 0x5911228, opts 0x3fe6df0 IN-PLACE): RAW压缩比     (无压缩 (DNG) / RDC6压缩 (SRAW), 2 active opts 0x127 & 0x129; opt[1] 0x128 stock hidden col19=0)
     assert getva(0x050fbfb8, 16) == struct.pack('<IIQ', 0, 0x0200606e, 29)
@@ -2445,14 +2561,14 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
     # Row 1: MID 154 (0x09a @ 0x5929cb8) — RAW视频 (关 / 开, 2 opts in-place @ 0x402c870)
     assert getva(0x05929ce0, 4) == struct.pack('<I', 0x00010100)
     assert getva(0x05929d0c, 12) == struct.pack('<IQ', 3, 0x0402c870)
-    # Row 2: MID 32 (0x020 @ 0x59145b8) — RAW视频分辨率 (v6.58: 6 opts via og_cdng_res_rows[6], in_MenuDB_ctor=False)
+    # Row 2: MID 32 (0x020 @ 0x59145b8) — RAW视频分辨率 (6 opts via og_cdng_res_rows[6], in_MenuDB_ctor=False)
     #   CRITICAL: Stock 0x3febe70..0x3fec070 holds ONLY 4 slots; 0x3fec070 is ACTIVE MID 181 (alias 0x289, prm 0x5af)!
     assert getva(0x0591460c, 12) == struct.pack('<IQ', 4, 0x03febe70)
     assert getva(0x03fec070, 4) == struct.pack('<I', 0x289), 'MID 181 boundary guard before patch'
     assert getva(0x03fec034, 38) == bytes(38), 'MID 32 opt[3] mvis[0..18] expected zero'
     # Row 3: MID 30 (0x01e @ 0x590a898) — RAW视频帧率 (5 of 5 opts in-place @ 0x3fdccf0, in_MenuDB_ctor=False)
     assert getva(0x0590a8ec, 12) == struct.pack('<IQ', 5, 0x03fdccf0)
-    # Row 4: MID 72 (0x048 @ 0x5911228) — RAW压缩比 (v6.58: keep native 3 opts in-place @ 0x3fe6df0!)
+    # Row 4: MID 72 (0x048 @ 0x5911228) — RAW压缩比 (keep native 3 opts in-place @ 0x3fe6df0)
     assert getva(0x05911250, 4) == struct.pack('<I', 0x00010100)
     assert getva(0x0591127c, 12) == struct.pack('<IQ', 3, 0x03fe6df0)
 
@@ -2481,7 +2597,7 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
         #   - BOTH leaf+0x64 AND ALL opt[0..3]+0x38 prm: 0x051e -> 0x0550 (dormant-only PRM with 0 active leaves)
         #   - leaf+0x68 apid: 0x3fcc -> 0x4e21 (Sony built-in "no APID" sentinel)
         #   - leaf+0x2c..+0x51 & opt[0..3]+0x44..+0x69: zero legacy other-model mvis[0..18] (A7M4 col19=1 only)
-        #   - v6.58: opt_cnt = 6 via existing RELA 0x5914610 -> og_cdng_res_rows[6][32] (ZERO added RELAs!),
+        #   - opt_cnt = 6 via existing RELA 0x5914610 -> og_cdng_res_rows[6][32] (ZERO added RELAs!),
         #     AND stock 0x3febe70..0x3fec070 (opt[0..3]) patched byte-identically to og_cdng_res_rows[0..3]
         #     (NEVER touching >= 0x3fec070 = active MID 181!).
         (0x059145b8, '8fa30002', 'd9e80402'),  # leaf title -> 0x0204e8d9 (RAW视频分辨率)
@@ -2521,7 +2637,7 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
         (0x03febff8, 'a86c1c02', 'f5e80402'),                  # title -> 0x0204e8f5
         (0x03fec000, '9e6c1c02', 'f6e80402'),                  # help  -> 0x0204e8f6
         (0x03fec00c, '01000000', '00010000'),                  # mf: 0x1 -> 0x100
-        (0x03fec028, '1e050000', '50050000'),                  # opt+0x38 prm: 0x051e -> 0x0550 (v6.56 bisect rule!)
+        (0x03fec028, '1e050000', '50050000'),                  # opt+0x38 prm: 0x051e -> 0x0550
         (0x03fec05a, '0000',     '0100'),                      # col19 -> 1
         (0x03fec064, '23001200', 'f7ff1200'),                  # dis_id -> 0x0012fff7 (RDC6 + PAL 50p ONLY)
 
@@ -2530,7 +2646,7 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
         #   - BOTH leaf+0x64 AND opt[0..4]+0x38 prm: 0x051c -> 0x0551 (dormant-only PRM with 0 active leaves)
         #   - leaf+0x68 apid: 0x3fca -> 0x4e21 (Sony built-in "no APID" sentinel)
         #   - leaf+0x2c..+0x51 & opt[0..4]+0x44..+0x69: zero legacy other-model mvis[0..18]
-        #   - v6.58: opt[1..4] dis_id -> 0x0012fff4..0x0012fff1 so BOTH vtA & vtB gray out unsupported FPS live!
+        #   - opt[1..4] dis_id -> 0x0012fff4..0x0012fff1 so BOTH vtA & vtB gray out unsupported FPS live!
         (0x0590a898, '90a30002', 'e1e80402'),  # leaf title -> 0x0204e8e1 (RAW视频帧率)
         (0x0590a8a4, '506c1c02', 'e2e80402'),  # leaf help  -> 0x0204e8e2
         (0x0590a8bc, 'd4000000', 'cf040000'),  # aux_screen_id 0xd4 -> 0x4cf (+18/+1c already 0x20000001, +20 already 0x2ed)
@@ -2584,7 +2700,7 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
         (0x03fdcf5a, '0000',     '0100'),
         (0x03fdcf64, '1b001200', 'f1ff1200'),
 
-        # --- Row 4: MID 72 (0x048) RAW压缩比 (v6.64: 2-mode — opt[0] Uncomp DNG + opt[2] RDC6 SRAW; opt[1] HW LLC kept stock hidden col19=0!) ---
+        # --- Row 4: MID 72 (0x048) RAW压缩比 (2-mode — opt[0] Uncomp DNG + opt[2] RDC6 SRAW; opt[1] HW LLC kept stock hidden col19=0!) ---
         (0x05911228, '58a20002', 'ede80402'),  # leaf title -> 0x0204e8ed (RAW压缩比)
         (0x05911234, '58a20002', 'eee80402'),  # leaf help  -> 0x0204e8ee
         (0x0591127a, '0000',     '0100'),      # leaf col19 -> 1 (opt_cnt stays stock 3; opt[1] stays stock col19=0!)
@@ -2610,7 +2726,7 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
         'MID 32 stock 0x3febe70..0x3fec070 diverged from PH[26] og_cdng_res_rows[0..3]!'
     )
 
-    # v6.57 Fix 2 (MID 32 RAW视频分辨率 showing "L: 33M"):
+    # MID 32 RAW视频分辨率 value-text fix (prevent showing stock "L: 33M"):
     #   MenuDB::vt+0x560 (0x1c06970, is_still_image_size_option) tests owner_pub_id against
     #   bitmask 0x1_8618_6000 (bits 13, 14, 19, 20, 25, 26, 31, 32). Active Still JPEG/HEIF
     #   Image Size uses ONLY MIDs 13/14/19/20/25/26, while MID 32 is exclusively our Movie
@@ -2899,7 +3015,7 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
         (0x1ba92f0, 0x1b97d78, 'usb_media_other_open_screen_hook', True),
         # Waveform V2 LiveView histogram notify hook (bl ap_plt_memcpy -> bl wfm2_ap_on_notify)
         (0x35c1490, 0x17151a0, 'wfm2_ap_on_notify', True),
-        # Feature C (v6.48): APS-C custom-key interlock & Movie REC Start/Stop + MPR backstops
+        # Method 23: APS-C custom-key interlock & Movie REC Start/Stop + MPR backstops
         (0x2598514, t['main_toggle_super_35mm'], 'cdng_toggle_super_35mm_hook', True),
         (0x25ca0c0, t['main_set_super_35mm'], 'cdng_set_super_35mm_hook', True),
         (0x271a6a8, t['main_rec_start_entry'], 'cdng_rec_start_entry_hook', True),
@@ -2925,7 +3041,7 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
         (0x35a19f4, t['main_35k_set_setting_load'], 'log_profile_set_setting_load_hook', True),
         (0x35a19b4, t['main_og_set_setting_save'], 'log_profile_set_setting_save_hook', True),
         (0x26ae568, t['main_og_save_expand_mr'], 'log_profile_save_expand_mr_hook', True),
-        # Feature D (Double Exposure + Ghost Overlay + OSD Banner): chained UI, input, playback & DCALPRE1 mux hooks
+        # Method 26 (Double Exposure + Ghost Overlay + OSD Banner): chained UI, input, playback & DCALPRE1 mux hooks
         (0x01840094, t['main_dcal_ui_draw_fb'], 'me_dbl_ap_draw_fb_hook', True),
         (0x01f039cc, 0x01715240, 'me_dbl_set_screen_rotate_hook', True),
         (0x01f069b4, t['main_dcal_ui_dispatch_event'], 'me_dbl_dispatch_event_hook', True),
@@ -2936,8 +3052,8 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
         (0x03610be0, t['main_mpr_pb_start'], 'me_dbl_mpr_pb_start_hook', True),
         (0x0362480c, t['main_mpr_pb_start'], 'me_dbl_mpr_pb_start_hook', True),
         (0x03624d8c, 0x01717270, 'me_dbl_mpr_pb_stop_hook', True),
-        # Multiplex PH[26] DCALPRE1 registration -> me_dbl_dcal_reg_cb_hook (0 B added to PH[26]; DCALPUSH untouched)
-        (chain['dcal_pre_reg_site'], 0x017175d0, 'me_dbl_dcal_reg_cb_hook', True),
+        # Multiplex PH[26] DCALPRE1 registration -> me_dbl_dcal_reg_cb_hook (0 B added to PH[26]; DCALPUSH forwarded unchanged)
+        (chain['dcal_reg_hook_site'], 0x017175d0, 'me_dbl_dcal_reg_cb_hook', chain['dcal_reg_hook_link']),
         # Pre-RAW Snapshot & Restore Engine: dynamically redirect PH[26] cdng_prev_* BL seams into PH[28]
         (chain['cdng_prev_sites']['cdng_prev_on_toggle'][0], chain['cdng_prev_sites']['cdng_prev_on_toggle'][1], 'cdng_prev_on_toggle_hook', True),
         (chain['cdng_prev_sites']['cdng_prev_poll_step'][0], chain['cdng_prev_sites']['cdng_prev_poll_step'][1], 'cdng_prev_poll_step_hook', True),
@@ -2954,10 +3070,10 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
         # Dynamically redirect all 14 internal PH[26] S&Q carrier/restore/FF B/BL sites to PH[28] wrappers
         *chain['sq_slot_call_sites'],
         # Dynamically redirect 13 PH[26] 3.5K->HD 120p/100p removal B/BL sites to PH[28]
-        *chain['sq_v686_call_sites'],
+        *chain['sq_35k_hd_call_sites'],
         # Dynamically redirect 5 PH[26] Normal Movie hint/resolve BL sites + 3 carrier-slot BL sites to PH[28]
-        *chain['sq_v687_call_sites'],
-        *chain['sq_v687_audit_call_sites'],
+        *chain['sq_nm_call_sites'],
+        *chain['sq_nm_extra_call_sites'],
     ]
     # Verify exact 4-byte preimages at Direct REC ue_check_file7 BL sites before branch_hooks
     for pc, exp_hex in ((0x09307608, '49fdff97'), (0x0930b34c, 'f8edff97')):
@@ -3009,13 +3125,13 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
         putva(pc, encode_branch(pc, syms[sym_name], link))
 
     # Build-time assert all 15 MID 34 title SIDs in cdng_menu_hooks.c match
-    # live MenuDB table 0x9382de0 (stride 0x80) and PH[26] table 0x93cebf8 (uint32_t[8]).
+    # live MenuDB table 0x9382de0 (stride 0x80) and PH[26] table og_movie_register.titles (uint32_t[8]).
     tbl_9382de0: dict[int, int] = {}
     for row_i in range(14):
         al_v = struct.unpack('<I', getva(0x09382de0 + row_i * 0x80, 4))[0]
         sid_v = struct.unpack('<I', getva(0x09382de0 + row_i * 0x80 + 8, 4))[0]
         tbl_9382de0[al_v] = sid_v
-    tbl_93cebf8 = list(struct.unpack('<8I', getva(0x093cebf8, 32)))
+    tbl_93cebf8 = list(struct.unpack('<8I', getva(t['og_movie_register_titles'], 32)))
     expected_mid34_sids = {
         136: tbl_9382de0[136], 137: tbl_9382de0[137], 138: tbl_9382de0[138],
         139: tbl_9382de0[139], 140: tbl_9382de0[140],
@@ -3088,12 +3204,12 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
         # Waveform V2 (apid 0x081b) & Histogram Level Overlay (apid 0x081d) parameter validators
         0x5618398: (0x294ff0c, 'wfm2_val_081b', True),
         0x56183c8: (0x294ff0c, 'wfm2_val_081b', True),
-        # Feature B (v6.48): MID 0x0123 (高速连拍) callbacks
+        # Method 22: MID 0x0123 (高速连拍) callbacks
         0x592a570: (0x1c752b4, 'hsb_menu_0123_get', True),
         0x592a578: (0x1ca56a0, 'hsb_menu_0123_set', True),
         0x592a580: (0x1cd3558, 'hsb_menu_0123_commit', True),
         0x592a5a0: (0x1c750f4, 'hsb_menu_0123_disabled', True),
-        # Feature C (v6.56): 4-Row Independent RAW Menu callbacks (MID 154, 32, 30, 72) + interlock RELAs
+        # Method 23: 4-Row Independent RAW Menu callbacks (MID 154, 32, 30, 72) + interlock RELAs
         0x5929d30: (0x1c38fa8, 'cdng_menu_009a_get', True),
         0x5929d38: (0x1ca18e0, 'cdng_menu_009a_set', True),
         0x5929d40: (0x1cd2f98, 'cdng_menu_009a_commit', True),
@@ -3126,7 +3242,7 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
         0x58ff090: (0x1cd74d0, 'log_profile_gamut_commit', True),
         0x5111048: (0x1c62ffc, 'log_profile_select_lut_s709_disabled', True),
         0x5111050: (0x1c62fc4, 'log_profile_select_lut_709_800_disabled', True),
-        # Feature D (Double Exposure): MID 499 (0x1f3, 多重曝光) callbacks (leaf+0x88 commit is already 0)
+        # Method 26 (Double Exposure): MID 499 (0x1f3, 多重曝光) callbacks (leaf+0x88 commit is already 0)
         0x5910fa0: (0x1c6368c, 'me_dbl_menu_01f3_get', True),
         0x5910fa8: (0x1cae44c, 'me_dbl_menu_01f3_set', True),
         0x5910fd0: (0x1c63494, 'me_dbl_menu_01f3_disabled', True),
@@ -3148,6 +3264,8 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
         # & TC Run set T_pause latch hook (0x059dc3f0 -> 0x0358ca54, 0 direct callers)
         0x59dc3a0: (0x358c940, 'ltc_manual_tc_preset_hook', True),
         0x59dc3f0: (0x358ca54, 'ltc_tc_run_set_hook', True),
+        # vtB visibility cache bypass (vt2+0xb00 -> 0x01c1fa78, mirrors port_cached_option_disabled @ 0x058f9130)
+        0x58f9118: (0x1c1fa78, 'sq_cached_option_visible_hook', True),
     }
     # Static-VA .rela.dyn updates (r_offset -> (expected_old_addend, new_addend, also_patch_slot))
     rela_const_updates = {
@@ -3158,17 +3276,17 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
         0x510c018: (0x59489f8, 0x592ff70, True),
         # Prevent MID 0x0446 (直方图水平线) leaf grey-out under HDMI/Wi-Fi/USB SSD/USB-PD (disabled_fn -> mov w0,#0; ret)
         0x5948aa0: (0x1c4dcec, 0x287de34, True),
-        # v6.56: MID 32 (0x020, RAW视频分辨率) & MID 30 (0x01e, RAW视频帧率) leaf vis_fn RELAs -> 0x1c9efbc (Movie visible!)
+        # MID 32 (0x020, RAW视频分辨率) & MID 30 (0x01e, RAW视频帧率) leaf vis_fn RELAs -> 0x1c9efbc (Movie visible!)
         0x5914628: (0x1c9db2c, 0x1c9efbc, True),
         0x590a908: (0x1c9db30, 0x1c9efbc, True),
-        # v6.58: Repoint existing MID 32 opts RELA 0x5914610 (0x3febe70 -> PH[26] og_cdng_res_rows[6][32], ZERO added RELAs!)
+        # Repoint existing MID 32 opts RELA 0x5914610 (0x3febe70 -> PH[26] og_cdng_res_rows[6][32], ZERO added RELAs!)
         0x5914610: (0x3febe70, t['og_cdng_res_rows'], True),
     }
     # Exact 1-to-1 RELA moves (ZERO added/removed RELAs!):
     #   - Setup > USB [5..8] (4 entries)
     #   - Shooting > Image Quality/Rec Group 0 [3..17] (15-entry contiguous 4-row RAW menu permutation!)
     #   - Move MID 499 (0x1f3) from Group 0x15[3] -> Group 0x05[10] (6 entries)
-    #   - Feature E: Move MID 169 (0x0a9) from dormant SUB 0x0596ee80[2] -> SUB 0x05925d88[3] (3 entries)
+    #   - Method 27: Move MID 169 (0x0a9) from dormant SUB 0x0596ee80[2] -> SUB 0x05925d88[3] (3 entries)
     rela_moves = {
         0x510c640: (0x592c518, 0x510c638, 0x594e548),
         0x592c5a0: (0x596b110, 0x510c650, 0x596b110),
@@ -3181,7 +3299,7 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
         0x50ffcd0: (0x59072f0, 0x50ffcb8, 0x59072f0),
         0x50ffcf0: (0x5928a50, 0x50ffcd8, 0x5928a50),
         0x50ffd00: (0x5917608, 0x50ffce8, 0x5917608),
-        # Feature E + G: SUB 0x05925d88 (镜头补偿) [3]->[4]; dormant SUB 0x0596ee80 [2]->SUB[3], [3]->Group 0x0a[6]
+        # Method 27 + Method 30: SUB 0x05925d88 (镜头补偿) [3]->[4]; dormant SUB 0x0596ee80 [2]->SUB[3], [3]->Group 0x0a[6]
         0x5925e30: (0x594dc48, 0x5925e40, 0x594dc48),
         0x596ef18: (0x597f270, 0x5925e30, 0x597f270),
         0x596ef28: (0x5979f50, 0x50fdd20, 0x5979f50),
@@ -3246,7 +3364,7 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
     final_bytes = bytes(out)
     output_ap.write_bytes(final_bytes)
     return {
-        'output': str(out_path),
+        'output': str(output_ap),
         'input': chain['source_ap'],
         'input_sha256': sha256_bytes(raw),
         'output_sha256': sha256_bytes(final_bytes),
@@ -3263,6 +3381,9 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
         'mpr_cb_hook_pcs': [hex(pc) for pc in chain['mpr_cb_sites']],
         'dcal_pre_reg_site': hex(chain['dcal_pre_reg_site']),
         'dcal_push_site': hex(chain['dcal_push_site']),
+        'dcal_reg_outlined': chain['dcal_reg_outlined'],
+        'dcal_outlined_thunk': hex(chain['dcal_outlined_thunk']) if chain['dcal_reg_outlined'] else None,
+        'dcal_reg_hook_site': hex(chain['dcal_reg_hook_site']),
         'cdng_prev_sites': {k: {'bl': hex(v[0]), 'fn': hex(v[1])} for k, v in sorted(chain['cdng_prev_sites'].items())},
         'lenswb_tick_bl': hex(chain['lenswb_tick_site'][0]),
         'sq_seam_sites': {k: {'bl': hex(v[0]), 'fn': hex(v[1])} for k, v in sorted(chain['sq_seam_sites'].items())},
@@ -3270,22 +3391,22 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
             {'pc': hex(pc), 'orig_va': hex(tgt), 'hook': sym, 'op': 'BL' if is_bl else 'B'}
             for pc, tgt, sym, is_bl in chain['sq_slot_call_sites']
         ],
-        'sq_v686_call_sites': [
+        'sq_35k_hd_call_sites': [
             {'pc': hex(t['og_35k_hd_active']), 'orig_va': hex(t['og_35k_hd_active']), 'hook': 'sq_og_35k_hd_active_hook', 'op': 'B'},
             {'pc': hex(t['orig_port_og_mr_cp_pre']), 'orig_va': hex(t['orig_port_og_mr_cp_pre']), 'hook': 'sq_mr_cp_pre_entry_hook', 'op': 'B'},
             {'pc': hex(t['orig_og_movie_adapter_before_cp_format']), 'orig_va': hex(t['orig_og_movie_adapter_before_cp_format']), 'hook': 'sq_before_cp_format_entry_hook', 'op': 'B'},
             *[
                 {'pc': hex(pc), 'orig_va': hex(tgt), 'hook': sym, 'op': 'BL' if is_bl else 'B'}
-                for pc, tgt, sym, is_bl in chain['sq_v686_call_sites']
+                for pc, tgt, sym, is_bl in chain['sq_35k_hd_call_sites']
             ],
         ],
-        'sq_v687_call_sites': [
+        'sq_nm_call_sites': [
             {'pc': hex(pc), 'orig_va': hex(tgt), 'hook': sym, 'op': 'BL' if is_bl else 'B'}
-            for pc, tgt, sym, is_bl in chain['sq_v687_call_sites']
+            for pc, tgt, sym, is_bl in chain['sq_nm_call_sites']
         ],
-        'sq_v687_audit_call_sites': [
+        'sq_nm_extra_call_sites': [
             {'pc': hex(pc), 'orig_va': hex(tgt), 'hook': sym, 'op': 'BL' if is_bl else 'B'}
-            for pc, tgt, sym, is_bl in chain['sq_v687_audit_call_sites']
+            for pc, tgt, sym, is_bl in chain['sq_nm_extra_call_sites']
         ],
         'cdng_mid34_commit_entry_hook': {
             'pc': hex(t['og_native_menu_commit']),

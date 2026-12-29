@@ -20,6 +20,7 @@
 #define OG_MR_MAGIC      0x31524d4fu /* 'OMR1' little-endian */
 #define OG_MR_SCHEMA_V1  1u
 #define OG_MR_SCHEMA     2u
+#define OG_MR_SCHEMA_V3  3u
 #define OG_MR_SLOTS_V1   4u
 #define OG_CARRIER_MAGIC 0x3153434fu /* 'OCS1' little-endian */
 #define OG_CARRIER_SCHEMA 1u
@@ -44,6 +45,13 @@ typedef struct {
     og_mr_entry slot[OG_MR_SLOTS];
     uint32_t check;
 } og_mr_file;
+
+typedef struct {
+    uint32_t magic;
+    uint32_t schema;
+    og_mr_entry slot[OG_MR_TOTAL_SLOTS];
+    uint32_t check;
+} og_mr_file_v3;
 
 typedef struct {
     uint32_t magic;
@@ -130,17 +138,22 @@ static void og_carrier_sanitize(og_carrier_slots *slots)
         og_carrier_sanitize_slot(&slots->shd[i], 0);
 }
 
+static void og_mr_sanitize_n(og_mr_entry *slots, unsigned count)
+{
+    for (unsigned i = 0u; i < count; i++) {
+        if (slots[i].og_mode >= OG_MODE_COUNT || slots[i].ff_mode > OG_MR_FF_HS4K ||
+            (slots[i].og_mode != (uint8_t)OG_OFF && slots[i].ff_mode != OG_MR_FF_NONE)) {
+            slots[i].og_mode = (uint8_t)OG_OFF;
+            slots[i].ff_mode = OG_MR_FF_NONE;
+            slots[i].valid = 0u;
+        }
+        slots[i].rsv = 0u;
+    }
+}
+
 static void og_mr_sanitize(og_mr_table *t)
 {
-    for (unsigned i = 0u; i < OG_MR_SLOTS; i++) {
-        if (t->slot[i].og_mode >= OG_MODE_COUNT || t->slot[i].ff_mode > OG_MR_FF_HS4K ||
-            (t->slot[i].og_mode != (uint8_t)OG_OFF && t->slot[i].ff_mode != OG_MR_FF_NONE)) {
-            t->slot[i].og_mode = (uint8_t)OG_OFF;
-            t->slot[i].ff_mode = OG_MR_FF_NONE;
-            t->slot[i].valid = 0u;
-        }
-        t->slot[i].rsv = 0u;
-    }
+    og_mr_sanitize_n(t->slot, OG_MR_SLOTS);
 }
 
 static int read_exact_file(const char *path, void *buf, size_t len)
@@ -176,38 +189,101 @@ og_status og_record_save(og_mode mode)
     return s;
 }
 
-void og_mr_table_load(og_mr_table *out)
+void og_mr_table_load_all(og_mr_table *movie_out, og_mr_sq_table *sq_out)
 {
-    if (!out) return;
-    for (unsigned i = 0u; i < OG_MR_SLOTS; i++) {
-        out->slot[i].og_mode = (uint8_t)OG_OFF;
-        out->slot[i].ff_mode = OG_MR_FF_NONE;
-        out->slot[i].valid = 0u;
-        out->slot[i].rsv = 0u;
+    if (movie_out) {
+        for (unsigned i = 0u; i < OG_MR_SLOTS; i++) {
+            movie_out->slot[i].og_mode = (uint8_t)OG_OFF;
+            movie_out->slot[i].ff_mode = OG_MR_FF_NONE;
+            movie_out->slot[i].valid = 0u;
+            movie_out->slot[i].rsv = 0u;
+        }
     }
+    if (sq_out) {
+        for (unsigned i = 0u; i < OG_MR_SQ_SLOTS; i++) {
+            sq_out->slot[i].og_mode = (uint8_t)OG_OFF;
+            sq_out->slot[i].ff_mode = OG_MR_FF_NONE;
+            sq_out->slot[i].valid = 0u;
+            sq_out->slot[i].rsv = 0u;
+        }
+    }
+    /* v3 (72 B, 15 slots: Movie [0..7] + S&Q Body MR1..3 [8..10] + S&Q Card M1..M4 [11..14]) */
+    og_mr_file_v3 f3;
+    if (read_exact_file(mr_slots_path, &f3, sizeof f3) &&
+        f3.magic == OG_MR_MAGIC && f3.schema == OG_MR_SCHEMA_V3 &&
+        f3.check == og_mr_checksum_n(f3.slot, OG_MR_TOTAL_SLOTS)) {
+        if (movie_out) {
+            for (unsigned i = 0u; i < OG_MR_SLOTS; i++)
+                movie_out->slot[i] = f3.slot[i];
+            og_mr_sanitize(movie_out);
+        }
+        if (sq_out) {
+            for (unsigned i = 0u; i < OG_MR_SQ_SLOTS; i++)
+                sq_out->slot[i] = f3.slot[OG_MR_SLOTS + i];
+            og_mr_sanitize_n(sq_out->slot, OG_MR_SQ_SLOTS);
+        }
+        return;
+    }
+    /* Backward-compatible v2 (44 B, 8-slot Movie Body 1-3 + Card M1-M4). */
     og_mr_file f;
     if (read_exact_file(mr_slots_path, &f, sizeof f) &&
         f.magic == OG_MR_MAGIC && f.schema == OG_MR_SCHEMA &&
         f.check == og_mr_checksum_n(f.slot, OG_MR_SLOTS)) {
-        for (unsigned i = 0u; i < OG_MR_SLOTS; i++)
-            out->slot[i] = f.slot[i];
-        og_mr_sanitize(out);
+        if (movie_out) {
+            for (unsigned i = 0u; i < OG_MR_SLOTS; i++)
+                movie_out->slot[i] = f.slot[i];
+            og_mr_sanitize(movie_out);
+        }
         return;
     }
-    /* Backward-compatible v1 (4-slot Body 1-3) migration -> v2 (8-slot Body 1-3 + Card M1-M4). */
+    /* Backward-compatible v1 (28 B, 4-slot Body 1-3) migration -> v2/v3. */
     og_mr_file_v1 f1;
     if (read_exact_file(mr_slots_path, &f1, sizeof f1) &&
         f1.magic == OG_MR_MAGIC && f1.schema == OG_MR_SCHEMA_V1 &&
         f1.check == og_mr_checksum_n(f1.slot, OG_MR_SLOTS_V1)) {
-        for (unsigned i = 0u; i < OG_MR_SLOTS_V1; i++)
-            out->slot[i] = f1.slot[i];
-        og_mr_sanitize(out);
+        if (movie_out) {
+            for (unsigned i = 0u; i < OG_MR_SLOTS_V1; i++)
+                movie_out->slot[i] = f1.slot[i];
+            og_mr_sanitize(movie_out);
+        }
         return;
     }
     /* First-boot migration from legacy single-slot /setting/open_gate.dat into slot[0] (Normal Movie M).
      * Leave valid=0 so an existing 7.17 4K60 FF uc4k60.intent is preserved until first explicit save/sync. */
-    out->slot[0].og_mode = (uint8_t)og_record_load();
-    og_mr_sanitize(out);
+    if (movie_out) {
+        movie_out->slot[0].og_mode = (uint8_t)og_record_load();
+        og_mr_sanitize(movie_out);
+    }
+}
+
+void og_mr_table_load(og_mr_table *out)
+{
+    if (!out) return;
+    og_mr_table_load_all(out, 0);
+}
+
+og_status og_mr_table_save_all(const og_mr_table *movie_tbl, const og_mr_sq_table *sq_tbl)
+{
+    if (!movie_tbl) return OG_NOT_SAVED;
+    og_mr_file_v3 f3;
+    f3.magic = OG_MR_MAGIC;
+    f3.schema = OG_MR_SCHEMA_V3;
+    for (unsigned i = 0u; i < OG_MR_SLOTS; i++)
+        f3.slot[i] = movie_tbl->slot[i];
+    for (unsigned i = 0u; i < OG_MR_SQ_SLOTS; i++) {
+        if (sq_tbl) {
+            f3.slot[OG_MR_SLOTS + i] = sq_tbl->slot[i];
+        } else {
+            f3.slot[OG_MR_SLOTS + i] = (og_mr_entry){ (uint8_t)OG_OFF, OG_MR_FF_NONE, 0u, 0u };
+        }
+    }
+    og_mr_sanitize_n(f3.slot, OG_MR_TOTAL_SLOTS);
+    f3.check = og_mr_checksum_n(f3.slot, OG_MR_TOTAL_SLOTS);
+
+    while (__atomic_exchange_n(&og_mr_io_lock, 1u, __ATOMIC_ACQUIRE)) {}
+    og_status res = atomic_write_setting_file(mr_slots_tmp_path, mr_slots_path, &f3, sizeof f3);
+    __atomic_store_n(&og_mr_io_lock, 0u, __ATOMIC_RELEASE);
+    return res;
 }
 
 og_status og_mr_table_save(const og_mr_table *table)
@@ -397,7 +473,7 @@ int og_fw_cp_get_proxy(void)
     return frame >= 1 && frame <= 3 ? frame - 1 : -1;
 }
 
-/* Main 6.18: Send one synchronous CP-level HD park CMD 0x4000 (size=5, sysfr=0 NTSC / 1 PAL)
+/* Send one synchronous CP-level HD park CMD 0x4000 (size=5, sysfr=0 NTSC / 1 PAL)
  * via previous_cp_movie_format (0x035ed6e0) without touching AP Backup.bin or MR slots.
  * Matches the menu switch's proven 90-93 ms HD park (events seq 223/264) byte-for-byte so
  * subsequent same-carrier 4K CMD 0x4000 (e.g. PAL MR3 4K OG 25p <-> AUTO XAVC S 4K 25p)

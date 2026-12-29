@@ -80,6 +80,7 @@ X:/SONY_RAW/
 ```
 
 > **使用与介质建议**：
+> - **双卡槽录制目标选择（插槽 1 / 插槽 2 / USB SSD）**：[`cdng_ap_bridge.c`](../../native/cinemadng-raw-video/cdng_ap_bridge.c) 自动读取机身原厂「摄像媒体设置」（`native_movie_rec_media_get`，`0x28f54c0`），透明支持录制至 **插槽 1（CFexpress Type A / SD）**、**插槽 2（SD）** 或被接管的 **USB-C SSD**，并在 exFAT Route B 遇空间不足（`ENOSPC`）时安全排空收尾；
 > - **开启互锁与关闭自动还原**：开启 `RAW视频` 时，[`cdng_menu_hooks.c`](../../native/cinemadng-raw-video/cdng_menu_hooks.c) 与 [`cdng_ap_bridge.c`](../../native/cinemadng-raw-video/cdng_ap_bridge.c) 自动将开启前全部常规视频与 S&Q 格式/帧率/代理/APS-C 配置原子快照至 `/setting/cdng_prev.bin`（`'CDPR'` 校验），同时实时置灰锁定 `文件格式 (MID 34)`、动态影像设置、S&Q、代理与 APS-C 菜单项；关闭 `RAW视频` 后自动无损恢复原厂或自定义视频格式（不再重置回默认 XAVC S 4K），并严格保持原厂 MenuDB `0x03eb07a0` 表字节一致。
 > - **2.3K 24/25/30p DNG** 或 **2.3K–3.5K RDC6 SRAW**：CFexpress Type A 或外置 10 Gbps USB-C SSD（[方法 19](../19-usb-ssd-recording/README.md)）均有充足裕度；
 > - **3.5K OG 50p DNG** 或 **4.6K / 5.8K / 7K RDC6 SRAW**：强烈推荐使用 **CFexpress Type A** 或 **exFAT 格式化 10 Gbps USB-C SSD**（搭配 UASP 32 流 `uas.ko`、Route B 零拷贝 AIO 与 `UPIN 0x80200` 异步 DNG 写环）。

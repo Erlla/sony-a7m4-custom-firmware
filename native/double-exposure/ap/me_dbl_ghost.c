@@ -1,7 +1,7 @@
 /*
- * me_dbl_ghost.c — Freestanding AArch64 Full-Screen Ghost Overlay for Sony A7M4 (v6.74/v6.75)
+ * me_dbl_ghost.c — Freestanding AArch64 Full-Screen Ghost Overlay for Sony ILCE-7M4 (6.02)
  *
- * Implements Option A (verified in board #7 / #10 / #12):
+ * Implements Option A:
  *   - Independent UXEngine layer `"ZGH"` re-ordered BEFORE `"AAA"` via `libObj.so`
  *     `Window::insertLayerBefore` (`0x0010eedc`, resolved via `dlsym` with 64-bit
  *     prologue verification), so hardware GPE composites 100% of Sony's LiveView HUD,
@@ -54,7 +54,7 @@
 
 #define ME_RTLD_DEFAULT      ((void *)0)
 
-/* Verified libObj.so offsets (A7M4 6.02 / v6.74) */
+/* Verified libObj.so offsets (A7M4 6.02) */
 #define ME_LIBOBJ_REG_DRAW_COMP_OFF   0x000f470cu
 #define ME_LIBOBJ_WIN_INSERT_BEF_OFF  0x0010eedcu
 #define ME_LIBOBJ_INSERT_PROLOGUE_W0  0xa9bd7bfdu /* stp x29, x30, [sp, #-0x30]! */
@@ -136,6 +136,7 @@ extern const volatile uint32_t  me_stock_layer_aaa_id;
 extern int32_t   main_dcal_ui_draw_fb(void *gfxeng);
 extern uint32_t  main_dcal_ui_is_open(void);
 extern int       me_dbl_is_cont_burst_mode(void);
+extern int       me_dbl_is_still_format_jpeg_capable(void);
 #pragma GCC visibility pop
 
 typedef void *(*me_ws_get_layer_fn)(void *ws, const uint32_t *id);
@@ -334,7 +335,7 @@ static int32_t me_is_liveview_evf_sid(uint32_t sid) {
 }
 
 /*
- * Matches Sony `ScreenManager` layout (`0x01ed69f8`, verified live on v6.76):
+ * Matches Sony `ScreenManager` layout (`0x01ed69f8`):
  *   slots[0] (+0x398) holds base screens (LiveView 0x000.., Menu 0x2d4.., PB 0x0f5..);
  *   slots[1..3] hold overlay dialogs/cautions/Fn popups (0x34f, 0x328, dlt*, etc.).
  *   Inactive slots may retain a stale `ids[i]` while `slots[i] == 0` (NULL ptr), so
@@ -761,10 +762,11 @@ int32_t me_dbl_draw_fb_hook(void *gfxeng) {
 
     /* Sony model 0x188 (0x028ecdf8 -> 0x07FDB4B8): 0=INIT, 1=BOOT, 2=REC_STILL, 3=REC_MOVIE, 4=PLAY_STILL, 5=PLAY_MOVIE, 6=THUMB */
     int32_t burst_blocked = me_dbl_is_cont_burst_mode();
+    int32_t fmt_ok        = me_dbl_is_still_format_jpeg_capable();
     g_ghost.last_burst_blocked = burst_blocked ? 1u : 0u;
     int32_t mode_lv = (cur_mode == 2u && sys_mode == 2u &&
                        dcal_open == 0u && pb == 0u && susp == 0u &&
-                       burst_blocked == 0) ? 1 : 0;
+                       burst_blocked == 0 && fmt_ok != 0) ? 1 : 0;
 
     if (screen_lv && mode_lv) {
         g_ghost.live_frame_seq++;
@@ -794,7 +796,7 @@ int32_t me_dbl_draw_fb_hook(void *gfxeng) {
                         rw = 640.0f;
                         sw = 640.0f;
                         sh = 480.0f;
-                        /* Rear LCD 3:2 = 640x480; EVF 4:3 OLED 3:2 liveview = 640x428 (#12/#50) */
+                        /* Rear LCD 3:2 = 640x480; EVF 4:3 OLED 3:2 liveview = 640x428 */
                         rh = (evf_flag != 0u) ? 428.0f : 480.0f;
                     } else {
                         rw = 480.0f;
