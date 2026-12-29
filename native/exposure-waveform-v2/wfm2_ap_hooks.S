@@ -122,9 +122,10 @@ wfm2_native_update_trampoline:
 
 /* 5. Commit bypass chained ahead of the previous head at 0x050bbec4:
  *    Skips Sony's PRM commit when x20 is one of the Waveform layout leaves, so the reused
- *    dormant apids (0x0817 / 0x0815) are never written:
+ *    dormant apids (0x0817 / 0x0815 / 0x081a) are never written:
  *      - MID 0x043f @ 0x05928450 (Waveform Position)
  *      - MID 0x043d @ 0x05913fb8 (Waveform Size)
+ *      - MID 0x0442 @ 0x05932710 (Waveform Smoothing)
  *    Otherwise chains to wfm2_prev_menu_commit_bypass. */
 .section .text.wfm2_menu_commit_bypass, "ax", %progbits
 .balign 4
@@ -137,6 +138,10 @@ wfm2_menu_commit_bypass:
     b.eq    1f
     adrp    x16, wfm2_menu_size_leaf_va
     add     x16, x16, :lo12:wfm2_menu_size_leaf_va
+    cmp     x20, x16
+    b.eq    1f
+    adrp    x16, wfm2_menu_smooth_leaf_va
+    add     x16, x16, :lo12:wfm2_menu_smooth_leaf_va
     cmp     x20, x16
     b.eq    1f
     b       wfm2_prev_menu_commit_bypass
