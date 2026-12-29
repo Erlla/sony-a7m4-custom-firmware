@@ -973,6 +973,12 @@ WFM2_LAYOUT_GROUP_SLOTS = (
     (0x0510be20, 0x0443, 0x059147f8, 0x0442, 0x05932710),
 )
 
+# Owner entries of 0x03eb07a0 (std::map<id, owner>; a MenuDB row's owner is its page) that the
+# layout rows move to Waveform Display's page 0x13f: {MID: stock page}. MID 0x0442 is already
+# on 0x13f. These two words are the only allowed changes to that map (see the guard in patch_appfw).
+WFM2_LAYOUT_PAGE = 0x13f
+WFM2_LAYOUT_PAGE_MOVES = {0x043f: 0x13e, 0x043d: 0x13b}
+
 
 def patch_wfm2_layout_menu(getva, putva) -> dict[int, tuple[int, int, bool]]:
     """Expose MID 0x043f (Waveform Position, 4 presets), MID 0x043d (Waveform Size, 3 presets) and
@@ -1011,12 +1017,13 @@ def patch_wfm2_layout_menu(getva, putva) -> dict[int, tuple[int, int, bool]]:
             # The stock rules (e.g. De-Squeeze, Shoot. Timing) grey these options out; never disable them.
             putva(opt_va + 0x74, u32(0x00121086))
 
-    # MID -> page table (field at 0x03eb07a4 + MID * 8): all three rows sit on Waveform Display's
-    # page 0x13f (MID 0x0442 already does).
-    for mid, exp_page in ((0x043f, 0x13e), (0x043d, 0x13b), (0x0442, 0x13f)):
-        va = 0x03eb07a4 + mid * 8
-        assert getva(va - 4, 4) == u32(mid) and getva(va, 4) == u32(exp_page), f'page of MID {mid:#x}'
-        putva(va, u32(0x13f))
+    # Owner map 0x03eb07a0 (entry (id, owner) at 0x03eb07a0 + id * 8): all three rows sit on
+    # Waveform Display's page.
+    for mid, exp_page in (*WFM2_LAYOUT_PAGE_MOVES.items(), (0x0442, WFM2_LAYOUT_PAGE)):
+        va = 0x03eb07a0 + mid * 8
+        assert getva(va, 8) == struct.pack('<II', mid, exp_page), f'owner of MID {mid:#x}'
+        if exp_page != WFM2_LAYOUT_PAGE:
+            putva(va + 4, u32(WFM2_LAYOUT_PAGE))
 
     assert getva(0x0510bd10, 8) == struct.pack('<Q', 13), 'Group 0x3a count'
     slot_relas: dict[int, tuple[int, int, bool]] = {}
@@ -3540,9 +3547,13 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
         struct.pack_into('<Q', out, rela_off + idx * 24 + 16, new_add)
 
     # Hard build-time guard: ENTIRE 0x03eb07a0..0x03ebb658 (0xaeb8 B, 5,591
-    # (option_id, owner_mid) pairs) MUST remain byte-for-byte identical to mainline input appFw.so!
+    # (option_id, owner_mid) pairs) MUST remain byte-for-byte identical to mainline input appFw.so,
+    # except the Method 20 layout rows' declared page moves (WFM2_LAYOUT_PAGE_MOVES)!
     opt_owner_off = va_to_off(loads, 0x03eb07a0, 0xaeb8)
-    assert bytes(out[opt_owner_off:opt_owner_off + 0xaeb8]) == raw[opt_owner_off:opt_owner_off + 0xaeb8], (
+    expected_owner_map = bytearray(raw[opt_owner_off:opt_owner_off + 0xaeb8])
+    for mid in WFM2_LAYOUT_PAGE_MOVES:
+        struct.pack_into('<I', expected_owner_map, mid * 8 + 4, WFM2_LAYOUT_PAGE)
+    assert bytes(out[opt_owner_off:opt_owner_off + 0xaeb8]) == bytes(expected_owner_map), (
         'FATAL: 0x03eb07a0..0x03ebb658 (std::map<option_id, owner_mid>) was mutated vs mainline input!'
     )
     assert getva(0x03eb0cf0, 8) == struct.pack('<II', 0x00aa, 0x0027), (
