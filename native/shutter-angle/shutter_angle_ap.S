@@ -1,9 +1,12 @@
 /* Method 31: Shutter angle on the dial (MENU -> Exposure/Color -> Exposure -> Shutter Mode).
  *
  * The A7 IV firmware carries the FX3's shutter-angle code: the Shutter Mode item (MID 441, Speed / Angle), the angle
- * labels, the angle drive and the dial path. Two things keep it off on this body:
- *   - the item and its two rows have the A7 IV's per-product flag cleared (the builder sets it,
- *     patch_shutter_angle_menu);
+ * labels, the angle drive and the dial path. Three things keep it off on this body:
+ *   - the item and its two rows have the A7 IV's per-product flag cleared, and the rows carry disable rules (the
+ *     builder sets the flags and Erlla's "never disabled" rule, patch_shutter_angle_menu);
+ *   - the item's disabled callback (0x01c6c024) returns the shutter-mode property's "unavailable" flag, which the A7 IV
+ *     keeps set: shutter_angle_menu_disabled replaces it (leaf +0xa8 RELA) and enables the item in movie, keeping
+ *     Sony's answer elsewhere;
  *   - every reader of the angle-availability byte (HAITA entry 0x281, read through the getter 0x0293d634, 14 callers
  *     including the dial dispatcher 0x01baf3e4 and the angle drive 0x026e8b08 itself) sees it set, so the dial answers
  *     "unavailable" (0x026e898c) instead of stepping the angle.
@@ -20,6 +23,7 @@
  *   shutter_angle_mode_word         u32 read by the shutter-mode getter 0x028f6e38 (0 = Speed, 1 = Angle)
  *   shutter_angle_system_mode_word  u32 read by the system-mode getter 0x028ecdf8 (3 = movie)
  *   shutter_angle_inhibit_byte      HAITA entry 0x281, the byte the replaced getter returns
+ *   shutter_angle_stock_disabled    Sony's Shutter Mode disabled callback
  */
     .section .text.shutter_angle_gate, "ax", %progbits
     .balign 4
@@ -45,3 +49,18 @@ shutter_angle_available:
     .byte   0                                           /* 0 = available */
     .balign 4
     .size shutter_angle_gate, . - shutter_angle_gate
+
+/* int shutter_angle_menu_disabled(void): the Shutter Mode item's disabled callback (called through leaf +0xa8). */
+    .section .text.shutter_angle_menu_disabled, "ax", %progbits
+    .balign 4
+    .global shutter_angle_menu_disabled
+    .type shutter_angle_menu_disabled, %function
+shutter_angle_menu_disabled:
+    adrp    x0, shutter_angle_system_mode_word
+    ldr     w0, [x0, :lo12:shutter_angle_system_mode_word]
+    cmp     w0, #3                                      /* movie */
+    b.eq    1f
+    b       shutter_angle_stock_disabled
+1:  mov     w0, #0
+    ret
+    .size shutter_angle_menu_disabled, . - shutter_angle_menu_disabled

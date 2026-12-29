@@ -1411,25 +1411,34 @@ def load_main_ap_chain(input_ap: Path, main_symbols_path: Path, main_module_elf_
 
 # Method 31: Shutter angle on the dial (native/shutter-angle/shutter_angle_ap.S).
 # Sony's FX3 Shutter Mode item (MID 441: Exposure group 0x10 slot 0, leaf 0x0590ab98) and its rows 1543 Speed (raw 0)
-# and 1544 Angle (raw 1) at 0x03fdd7f0 carry the A7 IV per-product flag (leaf +0x52, row +0x6a) cleared; Sony's own
-# get / set / commit (0x01c6c0cc / 0x01cabae8 / 0x01cd40d8) switch the mode live and save it. The angle-availability
-# getter 0x0293d634 (HAITA entry 0x281) is replaced by shutter_angle_gate, which lets the dial reach the angle drive in
-# Angle mode on movie.
+# and 1544 Angle (raw 1) at 0x03fdd7f0 carry the A7 IV per-product flag (leaf +0x52, row +0x6a) cleared and Sony's
+# disable rules (row +0x74); Sony's own get / set / commit (0x01c6c0cc / 0x01cabae8 / 0x01cd40d8) switch the mode live
+# and save it. The item's disabled callback (leaf +0xa8, 0x01c6c024) returns the shutter-mode property's "unavailable"
+# flag, so it points at shutter_angle_menu_disabled instead. The angle-availability getter 0x0293d634 (HAITA entry
+# 0x281) is replaced by shutter_angle_gate, which lets the dial reach the angle drive in Angle mode on movie.
 SHUTTER_ANGLE_LEAF = 0x0590ab98
 SHUTTER_ANGLE_ROWS = 0x03fdd7f0
 SHUTTER_ANGLE_GETTER = 0x0293d634
 SHUTTER_ANGLE_GETTER_BODY = '80b402900080349100d4539100040a91c0035fd6'  # adrp/add/add/add x0 -> 0x084c2fa1; ret
 SHUTTER_ANGLE_GATE_HOOK = (SHUTTER_ANGLE_GETTER, SHUTTER_ANGLE_GETTER_BODY[:8], 'shutter_angle_gate', False)
+SHUTTER_ANGLE_STOCK_DISABLED = 0x01c6c024
+# r_offset -> (expected_old_addend, symbol, also_patch_slot), merged into patch_appfw's rela_updates.
+SHUTTER_ANGLE_RELA: dict[int, tuple[int, str, bool]] = {
+    SHUTTER_ANGLE_LEAF + 0xa8: (SHUTTER_ANGLE_STOCK_DISABLED, 'shutter_angle_menu_disabled', True),
+}
+SHUTTER_ANGLE_ROW_RULES = (0x00120557, 0x00120558)  # Sony's disable rules on the Speed / Angle rows
 SHUTTER_ANGLE_BINDINGS: dict[str, int] = {
     'shutter_angle_mode_word': 0x07fee1d0,         # read by the shutter-mode getter 0x028f6e38
     'shutter_angle_system_mode_word': 0x07fdb4b8,  # read by the system-mode getter 0x028ecdf8
     'shutter_angle_inhibit_byte': 0x084c2fa1,      # HAITA table 0x084c2d20 + 0x281
+    'shutter_angle_stock_disabled': SHUTTER_ANGLE_STOCK_DISABLED,
 }
-SHUTTER_ANGLE_GC_ROOTS = ['shutter_angle_gate']
+SHUTTER_ANGLE_GC_ROOTS = ['shutter_angle_gate', 'shutter_angle_menu_disabled']
 
 
 def patch_shutter_angle_menu(getva, putva) -> None:
-    """Show MID 441 Shutter Mode (Speed / Angle) on the A7 IV and pin the getter the gate replaces."""
+    """Show MID 441 Shutter Mode (Speed / Angle) on the A7 IV, clear its rows' disable rules and pin the getter the
+    gate replaces. The disabled callback moves through SHUTTER_ANGLE_RELA."""
     assert getva(SHUTTER_ANGLE_GETTER, 20) == bytes.fromhex(SHUTTER_ANGLE_GETTER_BODY), 'angle-availability getter'
     assert getva(0x050fedc8, 4) == struct.pack('<I', 0x10), 'Exposure group id'
     assert getva(0x050fedd8, 16) == struct.pack('<QQ', 441, SHUTTER_ANGLE_LEAF), 'Exposure group slot 0'
@@ -1438,12 +1447,15 @@ def patch_shutter_angle_menu(getva, putva) -> None:
     assert getva(leaf + 0x52, 2) == b'\x00\x00', 'Shutter Mode already shown'
     assert getva(leaf + 0x54, 12) == struct.pack('<IQ', 2, SHUTTER_ANGLE_ROWS), 'Shutter Mode rows'
     assert getva(leaf + 0x78, 24) == struct.pack('<QQQ', 0x01c6c0cc, 0x01cabae8, 0x01cd40d8), 'get / set / commit'
+    assert getva(leaf + 0xa8, 8) == struct.pack('<Q', SHUTTER_ANGLE_STOCK_DISABLED), 'disabled callback'
     putva(leaf + 0x52, b'\x01\x00')
     for k, alias in enumerate((1543, 1544)):
         row = SHUTTER_ANGLE_ROWS + k * 0x80
         assert getva(row, 4) == struct.pack('<I', alias) and getva(row + 0x34, 4) == struct.pack('<I', k), f'row {alias}'
         assert getva(row + 0x6a, 2) == b'\x00\x00', f'row {alias} already shown'
+        assert getva(row + 0x74, 4) == struct.pack('<I', SHUTTER_ANGLE_ROW_RULES[k]), f'row {alias} disable rule'
         putva(row + 0x6a, b'\x01\x00')
+        putva(row + 0x74, struct.pack('<I', 0x00121086))  # never disabled
 
 
 def encode_branch(pc: int, target: int, link: bool) -> bytes:
@@ -3339,6 +3351,8 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
         0x59dc3f0: (0x358ca54, 'ltc_tc_run_set_hook', True),
         # vtB visibility cache bypass (vt2+0xb00 -> 0x01c1fa78, mirrors port_cached_option_disabled @ 0x058f9130)
         0x58f9118: (0x1c1fa78, 'sq_cached_option_visible_hook', True),
+        # Method 31: Shutter Mode (MID 441) disabled callback
+        **SHUTTER_ANGLE_RELA,
     }
     # Static-VA .rela.dyn updates (r_offset -> (expected_old_addend, new_addend, also_patch_slot))
     rela_const_updates = {
