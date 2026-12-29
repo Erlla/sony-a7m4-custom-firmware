@@ -1435,6 +1435,11 @@ SHUTTER_ANGLE_VALUE_ROWS = 0x03fe19f0
 SHUTTER_ANGLE_VALUE_ROW_COUNT = 29
 SHUTTER_ANGLE_FIRST_ANGLE_ROW = 10   # 360 deg
 SHUTTER_ANGLE_VALUE_STOCK_DISABLED = 0x01c6a8f4  # reads the angle-value property's +0x14 "unavailable" flag
+# The dial: Sony's angle step 0x026e8a08(ctx, step) posts the step to a state machine that never applies it on the
+# A7 IV. shutter_angle_step replaces its first instruction and sets the stepped angle through the direct setter.
+SHUTTER_ANGLE_STEP = 0x026e8a08
+SHUTTER_ANGLE_STEP_HOOK = (SHUTTER_ANGLE_STEP, 'fd7bbca9', 'shutter_angle_step', False)  # stp x29, x30, [sp, #-0x40]!
+SHUTTER_ANGLE_HOOKS = (SHUTTER_ANGLE_GATE_HOOK, SHUTTER_ANGLE_VALUE_CHECK_HOOK, SHUTTER_ANGLE_STEP_HOOK)
 # r_offset -> (expected_old_addend, symbol, also_patch_slot), merged into patch_appfw's rela_updates.
 SHUTTER_ANGLE_RELA: dict[int, tuple[int, str, bool]] = {
     SHUTTER_ANGLE_LEAF + 0xa8: (SHUTTER_ANGLE_STOCK_DISABLED, 'shutter_angle_menu_disabled', True),
@@ -1450,9 +1455,12 @@ SHUTTER_ANGLE_BINDINGS: dict[str, int] = {
     'shutter_angle_stock_value_disabled': SHUTTER_ANGLE_STOCK_VALUE_DISABLED,
     'shutter_angle_value_check_cont': SHUTTER_ANGLE_VALUE_CHECK + 4,
     'shutter_angle_stock_value_menu_disabled': SHUTTER_ANGLE_VALUE_STOCK_DISABLED,
+    'shutter_angle_value_word': 0x07fee258,        # angle row index, read by the item's getter 0x01c6af84
+    'shutter_angle_set_value': 0x026e8c68,         # Sony's direct angle setter, called by the item's commit
+    'shutter_angle_step_cont': SHUTTER_ANGLE_STEP + 4,
 }
 SHUTTER_ANGLE_GC_ROOTS = ['shutter_angle_gate', 'shutter_angle_menu_disabled', 'shutter_angle_value_menu_disabled',
-                          'shutter_angle_value_disabled', 'shutter_angle_value_check']
+                          'shutter_angle_value_disabled', 'shutter_angle_value_check', 'shutter_angle_step']
 
 
 def patch_shutter_angle_menu(getva, putva) -> None:
@@ -3239,8 +3247,7 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
         (t['orig_port_og_mr_cp_pre'], 'ffc302d1', 'sq_mr_cp_pre_entry_hook', False), # port_og_mr_cp_pre entry -> PH[28]
         (t['orig_og_movie_adapter_before_cp_format'], 'ff4302d1', 'sq_before_cp_format_entry_hook', False), # before_cp_format entry -> PH[28]
         (t['og_native_menu_commit'], 'ff4303d1', 'cdng_og_native_menu_commit_entry_hook', False), # og_native_menu_commit entry -> PH[28]
-        SHUTTER_ANGLE_GATE_HOOK,  # angle-availability getter (HAITA 0x281) -> shutter_angle_gate
-        SHUTTER_ANGLE_VALUE_CHECK_HOOK,  # direct angle setter's +0x16 read -> shutter_angle_value_check
+        *SHUTTER_ANGLE_HOOKS,  # angle-availability getter, direct setter's +0x16 read, dial step
     ]
     for pc, exp_hex, sym_name, link in raw_branch_hooks:
         actual = getva(pc, 4)

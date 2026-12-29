@@ -27,6 +27,9 @@
  *   shutter_angle_stock_value_disabled  Sony's angle-value availability getter (reads property +0x16)
  *   shutter_angle_value_check_cont  0x026e8bd4, after the direct setter's +0x16 read
  *   shutter_angle_stock_value_menu_disabled  Sony's Shutter Angle disabled callback
+ *   shutter_angle_value_word        u32 angle row index (0..28) of the Shutter Angle item
+ *   shutter_angle_set_value         Sony's direct angle setter void(void **ctx, u32 index)
+ *   shutter_angle_step_cont         0x026e8a0c, after the angle step's first instruction
  *
  * The angle value itself is gated by the same property's +0x16 flag ("angle value unavailable"), which the A7 IV also
  * keeps set: the availability-getter table entry (0x0510fec8) and the direct setter's read (0x026e8bd0, used by
@@ -36,6 +39,12 @@
  * The Shutter Angle item (MID 443) lists the angles; its disabled callback (0x01c6a8f4) returns the angle-value
  * property's "unavailable" flag, so shutter_angle_value_menu_disabled replaces it and enables the item in movie with
  * the mode on Angle.
+ *
+ * The dial reaches Sony's angle step 0x026e8a08(ctx, step), which posts the step to a state machine that never applies
+ * it on this body: the angle stays put. shutter_angle_step replaces its first instruction. In movie on Angle, it adds
+ * the step to the angle row index, clamps it to the angle rows (10 = 360 deg .. 28), and sets it through Sony's direct
+ * setter 0x026e8c68, as the Shutter Angle item's commit does. Step 0 (the setter's own redraw) and every other mode run
+ * Sony's step.
  */
     .section .text.shutter_angle_gate, "ax", %progbits
     .balign 4
@@ -126,3 +135,42 @@ shutter_angle_value_check:
 1:  mov     w0, #0
     b       shutter_angle_value_check_cont
     .size shutter_angle_value_check, . - shutter_angle_value_check
+
+/* void shutter_angle_step(void *ctx, int step): replaces `stp x29, x30, [sp, #-0x40]!` at 0x026e8a08. Sony's step
+ * calls out to other units, so its callers keep nothing in scratch registers across it. */
+    .section .text.shutter_angle_step, "ax", %progbits
+    .balign 4
+    .global shutter_angle_step
+    .type shutter_angle_step, %function
+shutter_angle_step:
+    cbz     w1, 2f                                      /* the setter's redraw */
+    adrp    x16, shutter_angle_mode_word
+    ldr     w16, [x16, :lo12:shutter_angle_mode_word]
+    cmp     w16, #1                                     /* Angle */
+    adrp    x16, shutter_angle_system_mode_word
+    ldr     w16, [x16, :lo12:shutter_angle_system_mode_word]
+    ccmp    w16, #3, #0, eq                             /* movie; Z clear when not Angle */
+    b.ne    2f
+    adrp    x16, shutter_angle_value_word
+    ldr     w17, [x16, :lo12:shutter_angle_value_word]
+    add     w16, w17, w1
+    mov     w9, #10                                     /* 360 deg, the first angle row */
+    cmp     w16, w9
+    csel    w16, w9, w16, lt
+    mov     w9, #28                                     /* the last row */
+    cmp     w16, w9
+    csel    w16, w9, w16, gt
+    cmp     w16, w17
+    b.eq    1f                                          /* already at the end */
+    stp     x29, x30, [sp, #-16]!
+    mov     x29, sp
+    stp     x0, xzr, [sp, #-16]!                        /* ctx: the setter reads *ctx */
+    mov     x0, sp
+    mov     w1, w16
+    bl      shutter_angle_set_value
+    add     sp, sp, #16
+    ldp     x29, x30, [sp], #16
+1:  ret
+2:  stp     x29, x30, [sp, #-0x40]!
+    b       shutter_angle_step_cont
+    .size shutter_angle_step, . - shutter_angle_step
