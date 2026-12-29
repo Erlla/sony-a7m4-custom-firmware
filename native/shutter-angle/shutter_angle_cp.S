@@ -8,11 +8,14 @@
  *
  * Two changes (build: SHUTTER_ANGLE_CP_PATCHES):
  *   - 0x00305100 `movw ip, #0xe5d0` -> b.w shutter_angle_cp_drive: a set_shut_drive with flag 0xA5 stores the u16 in
- *     msg[10..11] (0 = off) in the override word; any other flag runs Sony's handler unchanged.
+ *     msg[10..11] (0 = off) in the override word; any other flag clears the word and runs Sony's handler. The AP sends
+ *     only 0xA5 in movie on Angle, and Sony sends its own step on every mode change, so the override never outlives
+ *     the angle (leaving movie for stills used to keep it, locking the shutter).
  *   - 0x002e6752 `b.w 0x2e59b0` -> b.w 0x2e5982: the bank path runs the override block too. With the word at 0 that
  *     block only re-reads [r4+0x7c] and applies Sony's own <= 0x1F00 clamp, which bank codes already meet.
  *
- * The handler is a leaf that uses r0..r3 and ip and returns 1; r0 is the 12-byte message. The bytes are read singly:
+ * The handler is a leaf that uses r0..r3 and ip and returns 1; r0 is the 12-byte message (Sony's handler reads only
+ * r0, so the fallback may clobber r1..r3). The bytes are read singly:
  * nothing promises the message's alignment.
  *
  * Bindings (absolute CP VAs): shutter_angle_cp_override 0x0148b9be (RAM), shutter_angle_cp_drive_cont 0x00305104. */
@@ -24,17 +27,19 @@
     .type shutter_angle_cp_drive, %function
     .thumb_func
 shutter_angle_cp_drive:
+    movw    r2, #:lower16:shutter_angle_cp_override
+    movt    r2, #:upper16:shutter_angle_cp_override
     ldrb    r1, [r0, #9]
     cmp     r1, #0xa5
     bne     1f
     ldrb    r1, [r0, #10]
-    ldrb    r2, [r0, #11]
-    orr     r1, r1, r2, lsl #8
-    movw    r2, #:lower16:shutter_angle_cp_override
-    movt    r2, #:upper16:shutter_angle_cp_override
+    ldrb    r3, [r0, #11]
+    orr     r1, r1, r3, lsl #8
     strh    r1, [r2]
     movs    r0, #1
     bx      lr
-1:  movw    ip, #0xe5d0                                 /* the replaced instruction */
+1:  movs    r1, #0                                      /* Sony's own step: the override ends */
+    strh    r1, [r2]
+    movw    ip, #0xe5d0                                 /* the replaced instruction */
     b.w     shutter_angle_cp_drive_cont
     .size shutter_angle_cp_drive, . - shutter_angle_cp_drive
