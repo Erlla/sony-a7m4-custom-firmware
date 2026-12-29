@@ -968,6 +968,7 @@ static void wfm2_emit_span(void *sprite, uint16_t *rect_idx, uint16_t limit,
 }
 
 /* Writes a column's samples (one per OPD row) as ascending brightness bins; returns the count. */
+__attribute__((noinline))
 static uint32_t wfm2_sorted_samples(const uint8_t cnt[WFM2_BINS], uint8_t out[WFM2_MAX_ROWS]) {
     uint32_t n = 0u;
     for (uint32_t b = 0u; b < WFM2_BINS; ++b) {
@@ -982,6 +983,7 @@ static uint32_t wfm2_sorted_samples(const uint8_t cnt[WFM2_BINS], uint8_t out[WF
  * itself. Off-centre slices move each sample toward the neighbouring column's sample of the same
  * rank, in proportion to the slice's distance from the column centre (under half a column), so
  * the trace slides between columns instead of stepping. */
+__attribute__((noinline))
 static const uint8_t *wfm2_slice_counts(const struct wfm2_wire_frame *wf, uint32_t c, uint32_t j,
                                         uint32_t slices, const uint8_t col_cnt[WFM2_BINS],
                                         uint8_t out[WFM2_BINS]) {
@@ -1000,6 +1002,7 @@ static const uint8_t *wfm2_slice_counts(const struct wfm2_wire_frame *wf, uint32
         return col_cnt;
     }
     uint32_t den = 2u * slices;
+#pragma clang loop vectorize(disable)
     for (uint32_t b = 0u; b < WFM2_BINS; ++b) {
         out[b] = 0u;
     }
@@ -1038,22 +1041,20 @@ static uint16_t wfm2_draw_wave(void *sprite, uint16_t rect_idx, uint16_t limit,
             uint8_t blend_cnt[WFM2_BINS];
             const uint8_t *raw_cnt = wfm2_slice_counts(wf, c, j, slices, col_cnt, blend_cnt);
 
-            uint8_t row_cnt[WFM2_BINS];
-            if (row_count == WFM2_BINS) {
-                for (uint32_t b = 0u; b < WFM2_BINS; ++b) {
-                    row_cnt[b] = raw_cnt[b];
-                }
-            } else {
+            const uint8_t *row_cnt = raw_cnt;
+            uint8_t remap_cnt[WFM2_BINS];
+            if (row_count != WFM2_BINS) {
                 for (uint32_t r = 0u; r < row_count; ++r) {
-                    row_cnt[r] = 0u;
+                    remap_cnt[r] = 0u;
                 }
                 for (uint32_t b = 0u; b < WFM2_BINS; ++b) {
                     if (raw_cnt[b] != 0u) {
                         uint32_t dst_r = (b * (row_count - 1u) + ((WFM2_BINS - 1u) >> 1u))
                             / (WFM2_BINS - 1u);
-                        row_cnt[dst_r] = (uint8_t)(row_cnt[dst_r] + raw_cnt[b]);
+                        remap_cnt[dst_r] = (uint8_t)(remap_cnt[dst_r] + raw_cnt[b]);
                     }
                 }
+                row_cnt = remap_cnt;
             }
 
             uint8_t cidxs[WFM2_BINS];
