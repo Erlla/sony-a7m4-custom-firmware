@@ -12,7 +12,7 @@ and extends all 34 shared string_*.uxc banks with localized strings for:
   - Method 27: Third-Party Lens WB Calibration / LENSWB (0x0204E911..0x0204E917)
   - Method 28: Mechanical/EFCS Bulb Timer 2-900s (stock MenuDB strings + shared 0x0204E910 caution)
   - Method 30: 3.5mm Mic-In LTC Timecode Jam-Sync & S&Q Free-Run TC Catch-Up (0x0204E918..0x0204E923)
-  - Method 20: Waveform Position / Waveform Size presets (0x0204E924..0x0204E930)
+  - Method 20: Waveform Position / Size presets & Waveform Smoothing (0x0204E924..0x0204E933)
 
 All baseline firmware inputs (appFw.so, ap_build.json, module.elf, string_*.uxc)
 are supplied via CLI; no Sony firmware binaries are bundled in this repository.
@@ -871,7 +871,8 @@ USB_UXC_STRINGS: dict[int, dict[str, str]] = {
         'ja': '外部LTC同期済み。同期維持のためTime Code RunをFree Runに設定してください。',
         'en': 'LTC synced. Set Time Code Run to Free Run to hold sync.',
     },
-    # Method 20: Waveform Position (MID 0x043f) & Waveform Size (MID 0x043d) (13 strings: 0x0204e924..0x0204e930)
+    # Method 20: Waveform Position (MID 0x043f), Waveform Size (MID 0x043d) & Waveform Smoothing (MID 0x0442)
+    # (16 strings: 0x0204e924..0x0204e933)
     0x0204e924: {'sc': '波形图位置', 'tc': '波形圖位置', 'ja': '波形モニター位置', 'en': 'Waveform Position'},
     0x0204e925: {
         'sc': '设置波形图在屏幕上显示的角落。',
@@ -905,14 +906,29 @@ USB_UXC_STRINGS: dict[int, dict[str, str]] = {
         'ja': '小：標準サイズ。中：1.5倍。大：2倍。',
         'en': 'Small: standard size. Medium: 1.5x. Large: 2x.',
     },
+    0x0204e931: {'sc': '波形图平滑', 'tc': '波形圖平滑', 'ja': '波形モニタースムージング', 'en': 'Waveform Smoothing'},
+    0x0204e932: {
+        'sc': '混合相邻的波形列，使中、大尺寸下的波形更平滑。',
+        'tc': '混合相鄰的波形列，使中、大尺寸下的波形更平滑。',
+        'ja': '隣接する波形の列をなじませ、中・大サイズで波形を滑らかに表示します。',
+        'en': 'Blends neighbouring waveform columns so the trace looks smoother at Medium and Large.',
+    },
+    0x0204e933: {
+        'sc': '开：在中、大尺寸下平滑显示。关：按测量列原样显示。',
+        'tc': '開：在中、大尺寸下平滑顯示。關：按測量列原樣顯示。',
+        'ja': '入：中・大サイズで滑らかに表示します。切：測定した列をそのまま表示します。',
+        'en': 'On: smoother trace at Medium and Large. Off: draws the measured columns as they are.',
+    },
 }
 
 
-# Method 20 layout presets: dormant Display Option leaves reused as Waveform Position / Size.
-# Their get/set/commit/disabled RELAs point at wfm2_menu_*; wfm2_menu_commit_bypass skips
-# Sony's PRM commit for both leaves, so the dormant apids 0x0817 / 0x0815 are never written.
-WFM2_MENU_POS_LEAF = 0x05928450   # MID 0x043f (stock Shoot. Timing Display, apid 0x0817)
-WFM2_MENU_SIZE_LEAF = 0x05913fb8  # MID 0x043d (stock De-Squeeze Display, apid 0x0815)
+# Method 20 layout presets: dormant Display Option leaves reused as Waveform Position / Size /
+# Smoothing. Their get/set/commit/disabled RELAs point at wfm2_menu_*; wfm2_menu_commit_bypass
+# skips Sony's PRM commit for these leaves, so the dormant apids 0x0817 / 0x0815 / 0x081a are
+# never written.
+WFM2_MENU_POS_LEAF = 0x05928450     # MID 0x043f (stock Shoot. Timing Display, apid 0x0817)
+WFM2_MENU_SIZE_LEAF = 0x05913fb8    # MID 0x043d (stock De-Squeeze Display, apid 0x0815)
+WFM2_MENU_SMOOTH_LEAF = 0x05932710  # MID 0x0442 (stock On/Off leaf, apid 0x081a)
 
 # r_offset -> (expected_old_addend, symbol, also_patch_slot), merged into patch_appfw's rela_updates.
 WFM2_LAYOUT_RELA: dict[int, tuple[int, str, bool]] = {
@@ -924,11 +940,16 @@ WFM2_LAYOUT_RELA: dict[int, tuple[int, str, bool]] = {
     WFM2_MENU_SIZE_LEAF + 0x80: (0x1cc12f8, 'wfm2_menu_size_set', True),
     WFM2_MENU_SIZE_LEAF + 0x88: (0x1cd5f18, 'wfm2_menu_size_commit', True),
     WFM2_MENU_SIZE_LEAF + 0xa8: (0x1c4e734, 'wfm2_menu_size_disabled', True),
+    WFM2_MENU_SMOOTH_LEAF + 0x78: (0x1c4e1bc, 'wfm2_menu_smooth_get', True),
+    WFM2_MENU_SMOOTH_LEAF + 0x80: (0x1cc17bc, 'wfm2_menu_smooth_set', True),
+    WFM2_MENU_SMOOTH_LEAF + 0x88: (0x1cd6058, 'wfm2_menu_smooth_commit', True),
+    WFM2_MENU_SMOOTH_LEAF + 0xa8: (0x1c4e114, 'wfm2_menu_smooth_disabled', True),
 }
 
 WFM2_LAYOUT_BINDINGS: dict[str, int] = {
     'wfm2_menu_pos_leaf_va': WFM2_MENU_POS_LEAF,
     'wfm2_menu_size_leaf_va': WFM2_MENU_SIZE_LEAF,
+    'wfm2_menu_smooth_leaf_va': WFM2_MENU_SMOOTH_LEAF,
     'wfm2_menu_commit_skip_ret': 0x01c15604,
 }
 
@@ -936,34 +957,39 @@ WFM2_LAYOUT_GC_ROOTS = [
     'wfm2_menu_commit_bypass',
     'wfm2_menu_pos_get', 'wfm2_menu_pos_set', 'wfm2_menu_pos_commit', 'wfm2_menu_pos_disabled',
     'wfm2_menu_size_get', 'wfm2_menu_size_set', 'wfm2_menu_size_commit', 'wfm2_menu_size_disabled',
+    'wfm2_menu_smooth_get', 'wfm2_menu_smooth_set', 'wfm2_menu_smooth_commit', 'wfm2_menu_smooth_disabled',
 ]
 
-# Group 0x3a slots 5..11: move MID 0x043f / 0x043d right below Waveform Display (MID 0x0443).
-# Slot 12 (MID 0x0446 Level on Histogram) is unchanged. (slot VA, old MID, old leaf, new MID, new leaf)
+# Group 0x3a slots 5..11: move MID 0x043f / 0x043d / 0x0442 right below Waveform Display
+# (MID 0x0443). Slot 12 (MID 0x0446 Level on Histogram) is unchanged.
+# (slot VA, old MID, old leaf, new MID, new leaf)
 WFM2_LAYOUT_GROUP_SLOTS = (
     (0x0510bd90, 0x043d, 0x05913fb8, 0x043e, 0x05917548),
     (0x0510bda8, 0x043e, 0x05917548, 0x0440, 0x05914bb8),
     (0x0510bdc0, 0x043f, 0x05928450, 0x0441, 0x05908bc0),
-    (0x0510bdd8, 0x0440, 0x05914bb8, 0x0442, 0x05932710),
-    (0x0510bdf0, 0x0441, 0x05908bc0, 0x0443, 0x059147f8),
-    (0x0510be08, 0x0442, 0x05932710, 0x043f, 0x05928450),
-    (0x0510be20, 0x0443, 0x059147f8, 0x043d, 0x05913fb8),
+    (0x0510bdd8, 0x0440, 0x05914bb8, 0x0443, 0x059147f8),
+    (0x0510bdf0, 0x0441, 0x05908bc0, 0x043f, 0x05928450),
+    (0x0510be08, 0x0442, 0x05932710, 0x043d, 0x05913fb8),
+    (0x0510be20, 0x0443, 0x059147f8, 0x0442, 0x05932710),
 )
 
 
 def patch_wfm2_layout_menu(getva, putva) -> dict[int, tuple[int, int, bool]]:
-    """Expose MID 0x043f (Waveform Position, 4 presets) and MID 0x043d (Waveform Size, 3 presets)
-    in Setup > Display Option. Returns the in-place group-slot RELA addend changes in
+    """Expose MID 0x043f (Waveform Position, 4 presets), MID 0x043d (Waveform Size, 3 presets) and
+    MID 0x0442 (Waveform Smoothing, stock On / Off) in Setup > Display Option. Returns the in-place group-slot RELA addend changes in
     rela_const_updates form {r_offset: (old_addend, new_addend, True)}; the caller applies those
     and WFM2_LAYOUT_RELA."""
     def u32(v: int) -> bytes:
         return struct.pack('<I', v)
 
+    # opt_t0 None keeps the stock option titles (Smoothing's On / Off).
     for leaf, exp_t, exp_h, new_t, new_h, exp_cnt, opts, opt_va0, alias0, dis0, opt_t0, opt_h in (
         (WFM2_MENU_POS_LEAF, 0x021c63db, 0x021c63cc, 0x0204e924, 0x0204e925, 7, 4,
          0x04017f70, 0x0cce, 0x00120ac4, 0x0204e926, 0x0204e92a),
         (WFM2_MENU_SIZE_LEAF, 0x021c6e17, 0x021c6e16, 0x0204e92b, 0x0204e92c, 3, 3,
          0x03fea070, 0x0cc9, 0x00120abf, 0x0204e92d, 0x0204e930),
+        (WFM2_MENU_SMOOTH_LEAF, 0x021c6534, 0x021c6531, 0x0204e931, 0x0204e932, 2, 2,
+         0x04025170, 0x0cdc, 0x00120ad2, None, 0x0204e933),
     ):
         assert getva(leaf, 4) == u32(exp_t), f'leaf {leaf:#x} title'
         assert getva(leaf + 0x0c, 4) == u32(exp_h), f'leaf {leaf:#x} help'
@@ -978,14 +1004,16 @@ def patch_wfm2_layout_menu(getva, putva) -> dict[int, tuple[int, int, bool]]:
             assert getva(opt_va, 4) == u32(alias0 + k), f'option {opt_va:#x} alias'
             assert getva(opt_va + 0x34, 4) == u32(k), f'option {opt_va:#x} raw'
             assert getva(opt_va + 0x74, 4) == u32(dis0 + k), f'option {opt_va:#x} disable rule'
-            putva(opt_va + 0x08, u32(opt_t0 + k))
+            if opt_t0 is not None:
+                putva(opt_va + 0x08, u32(opt_t0 + k))
             putva(opt_va + 0x10, u32(opt_h))
             putva(opt_va + 0x6a, b'\x01\x00')
-            # The stock De-Squeeze / Shoot. Timing rules grey these options out; never disable them.
+            # The stock rules (e.g. De-Squeeze, Shoot. Timing) grey these options out; never disable them.
             putva(opt_va + 0x74, u32(0x00121086))
 
-    # MID -> page table (field at 0x03eb07a4 + MID * 8): both rows join Waveform Display's page 0x13f.
-    for mid, exp_page in ((0x043f, 0x13e), (0x043d, 0x13b)):
+    # MID -> page table (field at 0x03eb07a4 + MID * 8): all three rows sit on Waveform Display's
+    # page 0x13f (MID 0x0442 already does).
+    for mid, exp_page in ((0x043f, 0x13e), (0x043d, 0x13b), (0x0442, 0x13f)):
         va = 0x03eb07a4 + mid * 8
         assert getva(va - 4, 4) == u32(mid) and getva(va, 4) == u32(exp_page), f'page of MID {mid:#x}'
         putva(va, u32(0x13f))
@@ -2629,7 +2657,7 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
     )
     putva(0x0515bde8, struct.pack('<I', 0))
 
-    # 2e-bis. Method 20 layout presets: Waveform Position (MID 0x043f) & Waveform Size (MID 0x043d)
+    # 2e-bis. Method 20 layout presets: Waveform Position / Size / Smoothing (MID 0x043f / 0x043d / 0x0442)
     wfm2_layout_slot_relas = patch_wfm2_layout_menu(getva, putva)
 
     # 2f. Method 22: Shooting > Drive Mode (Group 0x05 @ 0x050fce18[4]) — 高速连拍 (MID 0x0123 @ 0x0592a4f8)
@@ -3156,7 +3184,7 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
         # Leaf disabled/non-clickable caution & inhibit caution thunk (cdng -> usb -> main)
         (0x1922420, t['main_inhibit_caution_get_data'], 'cdng_inhibit_caution_get_data_hook', False),
         (0x1c0ec78, t['main_custcl_disabled_caution'], 'cdng_leaf_disabled_caution_hook', False),
-        # Commit bypass for MID 0x043f/0x043d -> MID 0x09a -> MID 0x45d/0x45c/0x45b/0x45e/0x123 -> MID 0x42c
+        # Commit bypass for MID 0x043f/0x043d/0x0442 -> MID 0x09a -> MID 0x45d/0x45c/0x45b/0x45e/0x123 -> MID 0x42c
         (0x50bbec4, t['main_dcal_menu_commit_bypass'], 'wfm2_menu_commit_bypass', False),
         # Real Movie recording start/stop hooks (0x1007/0x100a/0x1031/0x1006; 0x1030 standby untouched!)
         *[(pc, t['main_trace_mpr_callback'], 'usb_trace_mpr_callback_hook', True) for pc in chain['mpr_cb_sites']],
@@ -3423,7 +3451,7 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
         0x59dc3f0: (0x358ca54, 'ltc_tc_run_set_hook', True),
         # vtB visibility cache bypass (vt2+0xb00 -> 0x01c1fa78, mirrors port_cached_option_disabled @ 0x058f9130)
         0x58f9118: (0x1c1fa78, 'sq_cached_option_visible_hook', True),
-        # Method 20 layout presets: MID 0x043f / 0x043d callbacks
+        # Method 20 layout presets: MID 0x043f / 0x043d / 0x0442 callbacks
         **WFM2_LAYOUT_RELA,
     }
     # Static-VA .rela.dyn updates (r_offset -> (expected_old_addend, new_addend, also_patch_slot))
@@ -3696,7 +3724,7 @@ def append_uxc_strings(data: bytes, additions: dict[int, str]) -> bytes:
 
 
 def extend_usb_uxc_bank(data: bytes, filename: str) -> bytes:
-    """Append all 134 localized Stage 1C strings (0x0204E8A5..0x0204E930, sparse 0x0204E8CC..CF & 0x0204E8F1..F2)."""
+    """Append all 137 localized Stage 1C strings (0x0204E8A5..0x0204E933, sparse 0x0204E8CC..CF & 0x0204E8F1..F2)."""
     if 'simplifiedchinese' in filename:
         lang = 'sc'
     elif 'traditionalchinese' in filename:
