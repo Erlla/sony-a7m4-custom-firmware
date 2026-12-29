@@ -24,6 +24,13 @@
  *   shutter_angle_system_mode_word  u32 read by the system-mode getter 0x028ecdf8 (3 = movie)
  *   shutter_angle_inhibit_byte      HAITA entry 0x281, the byte the replaced getter returns
  *   shutter_angle_stock_disabled    Sony's Shutter Mode disabled callback
+ *   shutter_angle_stock_value_disabled  Sony's angle-value availability getter (reads property +0x16)
+ *   shutter_angle_value_check_cont  0x026e8bd4, after the direct setter's +0x16 read
+ *
+ * The angle value itself is gated by the same property's +0x16 flag ("angle value unavailable"), which the A7 IV also
+ * keeps set: the availability-getter table entry (0x0510fec8) and the direct setter's read (0x026e8bd0, used by
+ * Sony's Shutter Angle value commit) both answer "available" in movie through shutter_angle_value_disabled /
+ * shutter_angle_value_check.
  */
     .section .text.shutter_angle_gate, "ax", %progbits
     .balign 4
@@ -64,3 +71,35 @@ shutter_angle_menu_disabled:
 1:  mov     w0, #0
     ret
     .size shutter_angle_menu_disabled, . - shutter_angle_menu_disabled
+
+/* int shutter_angle_value_disabled(void): angle-value availability getter (table entry 0x0510fec8). */
+    .section .text.shutter_angle_value_disabled, "ax", %progbits
+    .balign 4
+    .global shutter_angle_value_disabled
+    .type shutter_angle_value_disabled, %function
+shutter_angle_value_disabled:
+    adrp    x0, shutter_angle_system_mode_word
+    ldr     w0, [x0, :lo12:shutter_angle_system_mode_word]
+    cmp     w0, #3                                      /* movie */
+    b.eq    1f
+    b       shutter_angle_stock_value_disabled
+1:  mov     w0, #0
+    ret
+    .size shutter_angle_value_disabled, . - shutter_angle_value_disabled
+
+/* Replaces `ldrb w0, [x0, #0x16]` at 0x026e8bd0 (x0: the shutter property record). The function uses neither x16 nor
+ * the flags across this point (cbz follows). */
+    .section .text.shutter_angle_value_check, "ax", %progbits
+    .balign 4
+    .global shutter_angle_value_check
+    .type shutter_angle_value_check, %function
+shutter_angle_value_check:
+    adrp    x16, shutter_angle_system_mode_word
+    ldr     w16, [x16, :lo12:shutter_angle_system_mode_word]
+    cmp     w16, #3                                     /* movie */
+    b.eq    1f
+    ldrb    w0, [x0, #0x16]
+    b       shutter_angle_value_check_cont
+1:  mov     w0, #0
+    b       shutter_angle_value_check_cont
+    .size shutter_angle_value_check, . - shutter_angle_value_check

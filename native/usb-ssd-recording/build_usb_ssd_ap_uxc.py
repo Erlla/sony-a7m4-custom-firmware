@@ -1422,9 +1422,14 @@ SHUTTER_ANGLE_GETTER = 0x0293d634
 SHUTTER_ANGLE_GETTER_BODY = '80b402900080349100d4539100040a91c0035fd6'  # adrp/add/add/add x0 -> 0x084c2fa1; ret
 SHUTTER_ANGLE_GATE_HOOK = (SHUTTER_ANGLE_GETTER, SHUTTER_ANGLE_GETTER_BODY[:8], 'shutter_angle_gate', False)
 SHUTTER_ANGLE_STOCK_DISABLED = 0x01c6c024
+SHUTTER_ANGLE_STOCK_VALUE_DISABLED = 0x01c6c05c  # reads the shutter property's +0x16 "angle value unavailable" flag
+SHUTTER_ANGLE_VALUE_TABLE_SLOT = 0x0510fec8      # its entry in the availability-getter table
+SHUTTER_ANGLE_VALUE_CHECK = 0x026e8bd0           # `ldrb w0, [x0, #0x16]` in the direct angle setter
+SHUTTER_ANGLE_VALUE_CHECK_HOOK = (SHUTTER_ANGLE_VALUE_CHECK, '00584039', 'shutter_angle_value_check', False)
 # r_offset -> (expected_old_addend, symbol, also_patch_slot), merged into patch_appfw's rela_updates.
 SHUTTER_ANGLE_RELA: dict[int, tuple[int, str, bool]] = {
     SHUTTER_ANGLE_LEAF + 0xa8: (SHUTTER_ANGLE_STOCK_DISABLED, 'shutter_angle_menu_disabled', True),
+    SHUTTER_ANGLE_VALUE_TABLE_SLOT: (SHUTTER_ANGLE_STOCK_VALUE_DISABLED, 'shutter_angle_value_disabled', True),
 }
 SHUTTER_ANGLE_ROW_RULES = (0x00120557, 0x00120558)  # Sony's disable rules on the Speed / Angle rows
 SHUTTER_ANGLE_BINDINGS: dict[str, int] = {
@@ -1432,8 +1437,11 @@ SHUTTER_ANGLE_BINDINGS: dict[str, int] = {
     'shutter_angle_system_mode_word': 0x07fdb4b8,  # read by the system-mode getter 0x028ecdf8
     'shutter_angle_inhibit_byte': 0x084c2fa1,      # HAITA table 0x084c2d20 + 0x281
     'shutter_angle_stock_disabled': SHUTTER_ANGLE_STOCK_DISABLED,
+    'shutter_angle_stock_value_disabled': SHUTTER_ANGLE_STOCK_VALUE_DISABLED,
+    'shutter_angle_value_check_cont': SHUTTER_ANGLE_VALUE_CHECK + 4,
 }
-SHUTTER_ANGLE_GC_ROOTS = ['shutter_angle_gate', 'shutter_angle_menu_disabled']
+SHUTTER_ANGLE_GC_ROOTS = ['shutter_angle_gate', 'shutter_angle_menu_disabled', 'shutter_angle_value_disabled',
+                          'shutter_angle_value_check']
 
 
 def patch_shutter_angle_menu(getva, putva) -> None:
@@ -3203,6 +3211,7 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
         (t['orig_og_movie_adapter_before_cp_format'], 'ff4302d1', 'sq_before_cp_format_entry_hook', False), # before_cp_format entry -> PH[28]
         (t['og_native_menu_commit'], 'ff4303d1', 'cdng_og_native_menu_commit_entry_hook', False), # og_native_menu_commit entry -> PH[28]
         SHUTTER_ANGLE_GATE_HOOK,  # angle-availability getter (HAITA 0x281) -> shutter_angle_gate
+        SHUTTER_ANGLE_VALUE_CHECK_HOOK,  # direct angle setter's +0x16 read -> shutter_angle_value_check
     ]
     for pc, exp_hex, sym_name, link in raw_branch_hooks:
         actual = getva(pc, 4)
