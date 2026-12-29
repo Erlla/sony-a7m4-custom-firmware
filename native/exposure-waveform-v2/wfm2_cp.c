@@ -1,19 +1,19 @@
 /*
  * CP OPD 1200+ zone metering waveform collector (V2) for Sony ILCE-7M4 (6.02).
  * Ported and adapted from Hearts-Ace/sony-a7r5-custom-firmware (waveform V2):
- *   - Reads SyncOpdController::current_completed (ctrl + 0x180) on publish (0x002b402a),
- *     validates 64-bit SA -> 32-bit CP VA via stock 0x00b9b1b0 layout, applies BK4 black
- *     floor (5) and readout-mode scale_b2c (0x01a0c4c2, nominal 113) + C1 extended-highlight
- *     knee LUT (18% gray -> 41..42% IRE, diffuse white -> 83% IRE, clip -> 100% IRE).
- *   - Supports all 10 A7M4 aspect ratios (native 3:2/4:3/16:9/1:1 + 6 custom ratios at
- *     0x0011d000: 17:6, 65:24, 5:4, 7:6, 7:3, 47:20) plus OpenGate 3:2 Movie awareness
- *     (0x00117100 mode 1..4 when R356 FF 0x00116ae0 == 0).
- *   - Packs 748 B "WFM3" Stars-and-Bars frame into LiveView histogram notify tail (+0x10a)
- *     at 0x001a8ce6, with seqlock + double buffer in boot-zeroed RW 0x001178c0..0x00117eb4.
- *   - Receives 12 B AP->CP orientation sync packet (tag 0xe8, "WFMO") at 0x00425efa.
- *   - v6.71: receives 12 B AP->CP waveform-enable gate (tag 0xe8, "WFMO" ver 2). While
- *     波形图显示 == OFF the 48x30 OPD waveform computation is skipped entirely and the notify
- *     tail is zeroed; the stock 128-bin Y histogram copy, VSYNC arm and VDF clamp are untouched.
+ * - Reads SyncOpdController::current_completed (ctrl + 0x180) on publish (0x002b402a),
+ * validates 64-bit SA -> 32-bit CP VA via stock 0x00b9b1b0 layout, applies BK4 black
+ * floor (5) and readout-mode scale_b2c (0x01a0c4c2, nominal 113) + C1 extended-highlight
+ * knee LUT (18% gray -> 41..42% IRE, diffuse white -> 83% IRE, clip -> 100% IRE).
+ * - Supports all 10 A7M4 aspect ratios (native 3:2/4:3/16:9/1:1 + 6 custom ratios at
+ * 0x0011d000: 17:6, 65:24, 5:4, 7:6, 7:3, 47:20) plus OpenGate 3:2 Movie awareness
+ * (0x00117100 mode 1..4 when R356 FF 0x00116ae0 == 0).
+ * - Packs 748 B "WFM3" Stars-and-Bars frame into LiveView histogram notify tail (+0x10a)
+ * at 0x001a8ce6, with seqlock + double buffer in boot-zeroed RW 0x001178c0..0x00117eb4.
+ * - Receives 12 B AP->CP orientation sync packet (tag 0xe8, "WFMO") at 0x00425efa.
+ * - : receives 12 B AP->CP waveform-enable gate (tag 0xe8, "WFMO" ver 2). While
+ * 波形图显示 == OFF the 48x30 OPD waveform computation is skipped entirely and the notify
+ * tail is zeroed; the stock 128-bin Y histogram copy, VSYNC arm and VDF clamp are untouched.
  */
 #include <stdint.h>
 #include "wfm2_protocol.h"
@@ -24,7 +24,7 @@
 #define OPD_SCALE_NOMINAL           113u
 #define OPD_BLACK_FLOOR             5u          /* BK4 0x02a6000c [0x0148a4ce+0x4a] black floor */
 #define OPD_CLIP_RAW                4090u       /* 12-bit hardware saturation threshold */
-#define OPD_MAX_P                   460800u     /* +4.47 EV full-well ceiling (4x 115200); >= maps to 100% IRE */
+#define OPD_MAX_P                   460800u     /* 4.47 EV full-well ceiling (4x 115200); >= maps to 100% IRE */
 
 #define VFX_HIST_INTERLACE_VA       0x01c6166cu /* 0 == progressive LCD/EVF */
 #define VFX_HIST_CONT_VA            0x01c61670u /* 1 == continuous LiveView histogram active */
@@ -50,7 +50,7 @@ struct wfm2_cp_state {
     uint32_t stale_ticks;                /* Consumer-side consecutive unchanged ticks */
     uint8_t  reserved0;                  /* Keeps screen_orient at +25 (ABI) */
     uint8_t  screen_orient;              /* AP-synced UI screen orientation (WFM2_ORIENT_*) */
-    uint8_t  wfm_gate;                   /* +26: WFM2_CP_GATE_* (0 unknown=compute, 1 OFF, 2 ON) */
+    uint8_t  wfm_gate;                   /* 26: WFM2_CP_GATE_* (0 unknown=compute, 1 OFF, 2 ON) */
     uint8_t  pad[1];
     struct wfm2_wire_frame slots[2] __attribute__((aligned(4)));
 };
@@ -407,76 +407,59 @@ void wfm2_cp_on_opd_publish(const uint8_t *ctrl) {
         uint32_t c_clip = 0u;
         uint32_t c_crush = 0u;
 
+        /* Unified landscape/portrait inner loop:
+ * Landscape: screen L->R = sensor x0..x1-1, aggregate vertically along sensor y (step = x_size).
+ * Portrait : screen L->R = sensor y (CW90: y1-1..y0, CCW90: y0..y1-1), aggregate along sensor x. */
+        uint32_t sc = (is_portrait != 0u && orient == WFM2_ORIENT_PORTRAIT_CW90)
+            ? (WFM2_COLS - 1u - c) : c;
+        uint32_t col_dim = is_portrait ? eff_h : eff_w;
+        uint32_t pos_q5 = (col_dim > 1u)
+            ? (uint32_t)(((uint64_t)(sc * (col_dim - 1u) * 32u + 23u) * 0x0572620bu) >> 32)
+            : 0u;
+        uint32_t idx0 = pos_q5 >> 5;
+        uint32_t w1 = pos_q5 & 31u;
+        uint32_t w0 = 32u - w1;
+        uint32_t off_b = (w1 != 0u && idx0 + 1u < col_dim) ? 1u : 0u;
+        const uint16_t *base_a, *base_b;
+        uint32_t step;
         if (is_portrait == 0u) {
-            /* Landscape: screen L->R = sensor x0 -> x1-1, aggregate vertically along sensor y. */
-            uint32_t pos_q5 = (eff_w > 1u)
-                ? (uint32_t)(((uint64_t)(c * (eff_w - 1u) * 32u + 23u) * 0x0572620bu) >> 32)
-                : 0u;
-            uint32_t idx0 = pos_q5 >> 5;
-            uint32_t w1 = pos_q5 & 31u;
-            uint32_t w0 = 32u - w1;
-            uint32_t sx_a = x0 + idx0;
-            uint32_t sx_b = (w1 != 0u && idx0 + 1u < eff_w) ? (sx_a + 1u) : sx_a;
-            const uint16_t *cell_a = smap + y0 * x_size + sx_a;
-            const uint16_t *cell_b = smap + y0 * x_size + sx_b;
-            for (uint32_t r = 0u; r < active_rows; ++r) {
-                uint32_t ra = *cell_a;
-                uint32_t rb = *cell_b;
-                cell_a += x_size;
-                cell_b += x_size;
-                uint32_t raw = (w0 * ra + w1 * rb + 16u) >> 5;
-                uint32_t raw_dom = (w0 >= w1) ? ra : rb;
-                uint32_t ire = smap_to_ire(raw, scale);
-                if (ire > peak_ire) {
-                    peak_ire = (uint8_t)ire;
-                }
-                if (ire < floor_ire) {
-                    floor_ire = (uint8_t)ire;
-                }
-                if (ire >= 100u || raw_dom >= OPD_CLIP_RAW) {
-                    c_clip = 1u;
-                }
-                if (ire <= 2u) {
-                    c_crush = 1u;
-                }
-                cnt[ire_to_bin89(ire)]++;
-            }
+            base_a = smap + y0 * x_size + (x0 + idx0);
+            base_b = base_a + off_b;
+            step = x_size;
         } else {
-            /* Portrait: screen L->R = sensor y (CW90: y1-1->y0, CCW90: y0->y1-1), aggregate along sensor x. */
-            uint32_t sc = (orient == WFM2_ORIENT_PORTRAIT_CW90) ? (WFM2_COLS - 1u - c) : c;
-            uint32_t pos_q5 = (eff_h > 1u)
-                ? (uint32_t)(((uint64_t)(sc * (eff_h - 1u) * 32u + 23u) * 0x0572620bu) >> 32)
-                : 0u;
-            uint32_t idx0 = pos_q5 >> 5;
-            uint32_t w1 = pos_q5 & 31u;
-            uint32_t w0 = 32u - w1;
-            uint32_t sy_a = y0 + idx0;
-            uint32_t sy_b = (w1 != 0u && idx0 + 1u < eff_h) ? (sy_a + 1u) : sy_a;
-            const uint16_t *row_a = smap + sy_a * x_size + x0;
-            const uint16_t *row_b = smap + sy_b * x_size + x0;
-            for (uint32_t r = 0u; r < active_rows; ++r) {
-                uint32_t rx = (eff_w <= WFM2_MAX_ROWS)
-                    ? r
-                    : (uint32_t)(((uint64_t)(r * (eff_w - 1u) + 14u) * 0x08d3dcb1u) >> 32);
-                uint32_t ra = row_a[rx];
-                uint32_t rb = row_b[rx];
-                uint32_t raw = (w0 * ra + w1 * rb + 16u) >> 5;
-                uint32_t raw_dom = (w0 >= w1) ? ra : rb;
-                uint32_t ire = smap_to_ire(raw, scale);
-                if (ire > peak_ire) {
-                    peak_ire = (uint8_t)ire;
-                }
-                if (ire < floor_ire) {
-                    floor_ire = (uint8_t)ire;
-                }
-                if (ire >= 100u || raw_dom >= OPD_CLIP_RAW) {
-                    c_clip = 1u;
-                }
-                if (ire <= 2u) {
-                    c_crush = 1u;
-                }
-                cnt[ire_to_bin89(ire)]++;
+            base_a = smap + (y0 + idx0) * x_size + x0;
+            base_b = base_a + off_b * x_size;
+            step = 1u;
+        }
+        uint32_t scale_rx = (is_portrait != 0u && eff_w > WFM2_MAX_ROWS) ? 1u : 0u;
+        for (uint32_t r = 0u; r < active_rows; ++r) {
+            uint32_t ra, rb;
+            if (scale_rx == 0u) {
+                ra = *base_a;
+                rb = *base_b;
+                base_a += step;
+                base_b += step;
+            } else {
+                uint32_t rx = (uint32_t)(((uint64_t)(r * (eff_w - 1u) + 14u) * 0x08d3dcb1u) >> 32);
+                ra = base_a[rx];
+                rb = base_b[rx];
             }
+            uint32_t raw = (w0 * ra + w1 * rb + 16u) >> 5;
+            uint32_t raw_dom = (w0 >= w1) ? ra : rb;
+            uint32_t ire = smap_to_ire(raw, scale);
+            if (ire > peak_ire) {
+                peak_ire = (uint8_t)ire;
+            }
+            if (ire < floor_ire) {
+                floor_ire = (uint8_t)ire;
+            }
+            if (ire >= 100u || raw_dom >= OPD_CLIP_RAW) {
+                c_clip = 1u;
+            }
+            if (ire <= 2u) {
+                c_crush = 1u;
+            }
+            cnt[ire_to_bin89(ire)]++;
         }
 
         if (c_clip != 0u) {

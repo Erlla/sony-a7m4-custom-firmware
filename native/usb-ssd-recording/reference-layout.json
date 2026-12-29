@@ -33,6 +33,8 @@
     "cpu": "cortex_a53",
     "static_binary": true,
     "zero_lse_atomics": true,
+    "zero_rcpc_insns": true,
+    "zero_printf_core": true,
     "release_no_log_flag": "--no-log",
     "log_cap_bytes": 131072,
     "hardware_controls": {
@@ -64,6 +66,7 @@
       "rx_va": "0x00080000",
       "rx_code_va": "0x00080200",
       "rw_va": "0x00090000",
+      "rw_bss_only_filesz_zero": true,
       "zero_memcpy_plt": true,
       "max_io_bytes": "0x01000000",
       "upin_abi": {
@@ -97,6 +100,7 @@
       "stock_sha256": "dff074da419c39c9766cd586d714348d6cc9c27eb41d62538e37262670eca456",
       "rx_va": "0x00030000",
       "rw_va": "0x00040000",
+      "rw_bss_only_filesz_zero": true,
       "zero_extra_threads": true,
       "online_gated_takeover": true,
       "settle_gap_ms": 300,
@@ -112,6 +116,8 @@
   },
   "stage1c_ap_menu": {
     "sources": [
+      "native/usb-ssd-recording/stage1c_util.h",
+      "native/usb-ssd-recording/stage1c_util.c",
       "native/usb-ssd-recording/usb_ssd_ap.c",
       "native/usb-ssd-recording/usb_ssd_hooks.S",
       "native/exposure-waveform-v2/wfm2_ap.c",

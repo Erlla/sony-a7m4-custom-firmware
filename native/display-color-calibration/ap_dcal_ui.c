@@ -2,32 +2,32 @@
  * Main 6.15: In-Camera Visual LCD Color Calibration Workbench (ZVE10-Plugin B1 Transparent Style).
  *
  * Features:
- *   - Native Setup Menu entry (Setup -> Finder/Monitor, MID 0x42c):
- *       * "Start Calibration" / "开始调色" -> closes Main Menu & launches transparent B1 workbench
- *         over the current Playback photo or Live View (ZERO physical buttons occupied).
- *       * "Reset to Stock" / "恢复出厂色彩" -> deletes /setting/dcal.bin & resets LCD to stock.
- *   - Transparent B1 Workbench Geometry (640x480 virtual OSD, >70% photo unobstructed; >90% during Drag-to-Peek):
- *       * Top Bar (y=0..56, black alpha=68, 5 slots):
- *           < 校色  |  ■ 开/关  |  预设 ▼  |  ■ 配置文件  |  按住对比原色
- *       * Drop-down Preset Drawer (y=56..108, black alpha=119):
- *           6 presets (自定义 / D65标准 / 苹果风 / 冷白 / 高对比 / 低饱和), tap photo to dismiss.
- *       * Horizontal Physical-Wheel Ruler Bar (y=390..430, black alpha=119, always visible):
- *           Left [Param +Val] (tap to zero) | Center rolling tick ruler (9px/step, drag=wheel + Drag-to-Peek,
- *           tap L/R=-1/+1) | Right [重置] button.
- *       * Bottom 8-Parameter Dock (y=430..480, black alpha=119, 8 x 80px cells):
- *           色温 / 色调 / 饱和 / 对比 / 伽马 / 红 / 绿 / 蓝 (all -50..+50, non-zero amber dot).
- *   - Dual Input (Touch + All 4 Hardware Dials + D-Pad / OK / Delete / MENU / PLAY).
- *   - Lock-free atomic rendering via libObj.so PRE_TRAMP (0x0f3d8c) + handshake-safe PUSH_TRAMP (0x242790)
- *     with 1-shot skip_next_pre_present and zero-ghosting transparent band clearing.
- *   - Pure integer fixed-point math (-mgeneral-regs-only, ZERO heap, ZERO AArch64 pointer relocations).
- *   - Auto-saves atomically to /setting/dcal.bin (712 B 'DCL2' + CRC32 + backward-compatible UI metadata).
+ * - Native Setup Menu entry (Setup -> Finder/Monitor, MID 0x42c):
+ * * "Start Calibration" / "开始调色" -> closes Main Menu & launches transparent B1 workbench
+ * over the current Playback photo or Live View (ZERO physical buttons occupied).
+ * * "Reset to Stock" / "恢复出厂色彩" -> deletes /setting/dcal.bin & resets LCD to stock.
+ * - Transparent B1 Workbench Geometry (640x480 virtual OSD, >70% photo unobstructed; >90% during Drag-to-Peek):
+ * * Top Bar (y=0..56, black alpha=68, 5 slots):
+ * < 校色 | ■ 开/关 | 预设 ▼ | ■ 配置文件 | 按住对比原色
+ * * Drop-down Preset Drawer (y=56..108, black alpha=119):
+ * 6 presets (自定义 / D65标准 / 苹果风 / 冷白 / 高对比 / 低饱和), tap photo to dismiss.
+ * * Horizontal Physical-Wheel Ruler Bar (y=390..430, black alpha=119, always visible):
+ * Left [Param +Val] (tap to zero) | Center rolling tick ruler (9px/step, drag=wheel + Drag-to-Peek,
+ * tap L/R=-1/+1) | Right [重置] button.
+ * * Bottom 8-Parameter Dock (y=430..480, black alpha=119, 8 x 80px cells):
+ * 色温 / 色调 / 饱和 / 对比 / 伽马 / 红 / 绿 / 蓝 (all -50..+50, non-zero amber dot).
+ * - Dual Input (Touch + All 4 Hardware Dials + D-Pad / OK / Delete / MENU / PLAY).
+ * - Lock-free atomic rendering via libObj.so PRE_TRAMP (0x0f3d8c) + handshake-safe PUSH_TRAMP (0x242790)
+ * with 1-shot skip_next_pre_present and zero-ghosting transparent band clearing.
+ * - Pure integer fixed-point math (-mgeneral-regs-only, ZERO heap, ZERO AArch64 pointer relocations).
+ * - Auto-saves atomically to /setting/dcal.bin (712 B 'DCL2' + CRC32 + backward-compatible UI metadata).
  */
 #include "dcal_common.h"
 #include "dcal_cjk_font.h"
 #include <stddef.h>
 #include <stdint.h>
 
-/* Sony appFw.so PLT & stock bindings (resolved in build_unified_ap.py linker script) */
+/* Sony appFw.so PLT & stock bindings (resolved in the mainline AP linker script linker script) */
 extern const volatile uint32_t *native_mode(void);
 extern const volatile uint32_t *native_language_get(void);
 extern void    *dcal_ui_gfxeng_plt(void);
@@ -192,7 +192,7 @@ typedef struct {
     uint32_t need_menu_close_retry;   /* Retry flag dispatched ONLY outside draw_fb */
     uint32_t in_synthetic_dispatch;   /* Re-entrancy guard for synthetic 376-byte key dispatch */
     uint32_t menu_reset_just_clicked; /* Prevents follow-up commit(0xca3) from opening after Reset */
-    uint32_t open_mode;               /* *native_mode() at workbench open */
+    uint32_t open_mode;               /* *native_mode at workbench open */
     uint32_t swallow_key_off;         /* Swallow matching MENU_OFF / PLAY_OFF after closing */
     uint32_t focus_zone;              /* FOCUS_DOCK / FOCUS_TOP / FOCUS_DRAWER */
     int32_t  param_sel;               /* Active calibration parameter 0..7 */
@@ -370,7 +370,7 @@ static int32_t div_round_i64(int64_t num, int64_t den) {
 
 /* Exact pure-integer inverse decomposition of an arbitrary LCD calibration profile (gain + 3x3 MTX2 +
  * 49x3 DIRECT or SCALE gamma LUT) into the 8 UI workbench sliders [-50..+50], inverting our own
- * forward math in ui_build_file_from_state() with ZERO floating-point instructions (-mgeneral-regs-only).
+ * forward math in ui_build_file_from_state with ZERO floating-point instructions (-mgeneral-regs-only).
  * Used ONLY to populate displayed base_val[0..7]; unmodified profiles still push 100% bit-exact base_lcd. */
 static void ui_decompose_lcd_to_vals(const dcal_profile_t *p, int32_t out_val[UI_PARAMS]) {
     for (int i = 0; i < UI_PARAMS; i++)
@@ -379,9 +379,9 @@ static void ui_decompose_lcd_to_vals(const dcal_profile_t *p, int32_t out_val[UI
         return;
 
     /* 1. Gain Q8 (256=1.0x) -> orthogonal (TEMP, TINT) chromaticity + per-channel (R, G, B) residual:
-     *    dr =  2*temp +   tint + 2*rg
-     *    dg =         - 2*tint + 2*gg
-     *    db = -2*temp +   tint + 2*bg */
+ * dr = 2*temp + tint + 2*rg
+ * dg = - 2*tint + 2*gg
+ * db = -2*temp + tint + 2*bg */
     if (p->flags & DCAL_F_GAIN) {
         int32_t g[3];
         for (int c = 0; c < 3; c++) {
@@ -404,8 +404,8 @@ static void ui_decompose_lcd_to_vals(const dcal_profile_t *p, int32_t out_val[UI
     }
 
     /* 2. 3x3 MTX2 Q9 (512=1.0x) -> Saturation via row-sum-normalized chromatic trace:
-     *    For M = k*(s*I + (1-s)*1*w^T), trace(M) = k*(1 + 2*s) and rsum = sum(M) = 3*k,
-     *    so (s_q9 - 512) / 10 = (trace - rsum) * 384 / (5 * rsum) (exact (trace - 1536)/20 when rsum=1536). */
+ * For M = k*(s*I + (1-s)*1*w^T), trace(M) = k*(1 + 2*s) and rsum = sum(M) = 3*k,
+ * so (s_q9 - 512) / 10 = (trace - rsum) * 384 / (5 * rsum) (exact (trace - 1536)/20 when rsum=1536). */
     if (p->flags & DCAL_F_MTX2) {
         int64_t rsum = 0;
         for (int i = 0; i < 9; i++)
@@ -418,8 +418,8 @@ static void ui_decompose_lcd_to_vals(const dcal_profile_t *p, int32_t out_val[UI
     }
 
     /* 3. 49x3 Gamma LUT (DIRECT 11-bit or Q10 SCALE) -> orthogonal least-squares projection onto:
-     *    gam_delta(i) = (3/100) * gam * w(i)          [even on i=1..39, sum(w^2) = 3,413,332]
-     *    con_delta(i) = (1/800) * con * (i-20) * w(i) [odd  on i=1..39, sum(u^2) = 195,046,020] */
+ * gam_delta(i) = (3/100) * gam * w(i) [even on i=1..39, sum(w^2) = 3,413,332]
+ * con_delta(i) = (1/800) * con * (i-20) * w(i) [odd on i=1..39, sum(u^2) = 195,046,020] */
     if (p->flags & (DCAL_F_GAMMA_DIRECT | DCAL_F_GAMMA_SCALE)) {
         int is_dir = (p->flags & DCAL_F_GAMMA_DIRECT) ? 1 : 0;
         int64_t ref_w3 = (int64_t)(p->gamma[0][40] & 0x7FFu) +
@@ -548,9 +548,9 @@ static void ui_build_file_from_state(dcal_file_t *f) {
     if (g_ui.profile_off)      ui_flags |= DCAL_UI_FLAG_PROFILE_OFF;
 
     /* Backward-compatible packing inside dcal_file_t.reserved[0..2] (12 bytes):
-     *   reserved[0]: [31:16]=DCAL_UI_MAGIC, [15:8]=disp_temp, [7:0]=disp_tint
-     *   reserved[1]: [31:24]=disp_rg, [23:16]=disp_gg, [15:8]=disp_bg, [7:0]=disp_gam
-     *   reserved[2]: [31:24]=disp_sat, [23:16]=(preset_idx<<1)|(bypass&1), [15:8]=disp_con, [7:0]=ui_flags */
+ * reserved[0]: [31:16]=DCAL_UI_MAGIC, [15:8]=disp_temp, [7:0]=disp_tint
+ * reserved[1]: [31:24]=disp_rg, [23:16]=disp_gg, [15:8]=disp_bg, [7:0]=disp_gam
+ * reserved[2]: [31:24]=disp_sat, [23:16]=(preset_idx<<1)|(bypass&1), [15:8]=disp_con, [7:0]=ui_flags */
     f->magic = DCAL_FILE_MAGIC;
     f->version = DCAL_FILE_VERSION;
     f->size = DCAL_FILE_SIZE;
@@ -616,7 +616,7 @@ static void ui_build_file_from_state(dcal_file_t *f) {
     }
 
     /* 3. Combined Gamma (parabolic lift) + Contrast (cubic S-curve) 49-pt Q10 scale curve,
-     *    composed multiplicatively on top of imported base_lcd DIRECT or SCALE gamma LUT */
+ * composed multiplicatively on top of imported base_lcd DIRECT or SCALE gamma LUT */
     uint32_t base_gam_dir = (g_ui.use_base_profile && (g_ui.base_lcd.flags & DCAL_F_GAMMA_DIRECT)) ? 1u : 0u;
     uint32_t base_gam_scl = (g_ui.use_base_profile && !base_gam_dir &&
                              (g_ui.base_lcd.flags & DCAL_F_GAMMA_SCALE)) ? 1u : 0u;
@@ -716,7 +716,7 @@ static void ui_load_state_from_bridge(void) {
         return;
     }
 
-    /* Case 2: Valid SD profile matches active calibration cleanly (and not v6.48 user-modified) -> GREEN! */
+    /* Case 2: Valid SD profile matches active calibration cleanly (and not user-modified) -> GREEN! */
     if (g_ui.has_sd_profile && !is_v2_mod && ui_files_match_lcd(&g_ui.work_file, &g_ui.sd_profile)) {
         uint32_t cur_bypass = (g_ui.work_file.lcd.flags & DCAL_F_BYPASS) ? 1u : 0u;
         ui_apply_sd_profile_to_state();
@@ -739,12 +739,12 @@ static void ui_load_state_from_bridge(void) {
     if (has_ui_magic && (ui_flags & DCAL_UI_FLAG_BASE_PROFILE)) {
         ui_unpack_sliders(&g_ui.work_file);
         if (is_abs_disp) {
-            /* v6.48+: work_file.lcd already embeds all deltas and reserved holds displayed val[0..7];
-             * pin base_val = val so initial delta = 0 (ZERO double-apply even if SD removed/swapped!). */
+            /* work_file.lcd already embeds all deltas and reserved holds displayed val[0..7];
+ * pin base_val = val so initial delta = 0 (ZERO double-apply even if SD removed/swapped!). */
             for (int i = 0; i < UI_PARAMS; i++)
                 g_ui.base_val[i] = g_ui.val[i];
         } else {
-            /* Legacy v6.47 file: decompose work_file.lcd so displayed values match actual HW state */
+            /* Legacy file: decompose work_file.lcd so displayed values match actual HW state */
             ui_decompose_lcd_to_vals(&g_ui.base_lcd, g_ui.base_val);
             for (int i = 0; i < UI_PARAMS; i++)
                 g_ui.val[i] = g_ui.base_val[i];
@@ -767,8 +767,8 @@ static void ui_request_redraw(void) {
     if (!g_ui.open)
         return;
     /* Main 6.15: Fast < 2 ms handshake-safe double-buffer Swap + Display Engine LCD push via libObj.so
-     * DCALPUSH (0x0f2e18 idle check -> ap_dcal_ui_pre_present -> 0x0f3bac -> 0x0f3d10).
-     * Falls back cleanly to draw_state=0 full OSD repaint if display_proxy/Fbrm is busy. */
+ * DCALPUSH (0x0f2e18 idle check -> ap_dcal_ui_pre_present -> 0x0f3bac -> 0x0f3d10).
+ * Falls back cleanly to draw_state=0 full OSD repaint if display_proxy/Fbrm is busy. */
     if (g_ui.pre_present_registered) {
         if (dcal_ui_reg_draw_comp_plt(0, DCAL_FAST_PUSH_MAGIC) == 0)
             return;
@@ -812,7 +812,7 @@ static void ui_trigger_reset(void) {
 
 static void ui_disable_profile(void) {
     /* Turn OFF active SD profile (GREEN -> RED): revert sliders to neutral 0, push uncalibrated neutral HW,
-     * persist PROFILE_OFF cleanly across reopen, and keep master ■ 开/关 (g_ui.bypass) independent! */
+ * persist PROFILE_OFF cleanly across reopen, and keep master ■ 开/关 (g_ui.bypass) independent! */
     g_ui.drawer_open = 0u;
     g_ui.pending_profile_apply = 0u;
     g_ui.use_base_profile = 0u;
@@ -993,19 +993,19 @@ typedef struct {
     uint32_t fmt; /* 1 = RGBA4444 (LE), 2 = [A,B,G,R] LE (= (R<<24)|(G<<16)|(B<<8)|A) */
 } fb_ctx_t;
 
-static inline uint32_t pack_rgba8888_grm2(uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
-    return ((uint32_t)r << 24) | ((uint32_t)g << 16) | ((uint32_t)b << 8) | (uint32_t)a;
-}
+#define UI_RGBA(r, g, b, a) \
+    (((uint32_t)(uint8_t)(r) << 24) | ((uint32_t)(uint8_t)(g) << 16) | \
+     ((uint32_t)(uint8_t)(b) << 8) | (uint32_t)(uint8_t)(a))
 
-static inline uint16_t pack_rgba4444_grm1(uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
-    return (uint16_t)((((uint32_t)r & 0xF0u) << 8) |
-                      (((uint32_t)g & 0xF0u) << 4) |
-                      ((uint32_t)b & 0xF0u) |
-                      ((uint32_t)a >> 4));
+static inline uint16_t pack_rgba4444_grm1(uint32_t rgba) {
+    return (uint16_t)(((rgba >> 16) & 0xF000u) |
+                      ((rgba >> 12) & 0x0F00u) |
+                      ((rgba >> 8)  & 0x00F0u) |
+                      ((rgba >> 4)  & 0x000Fu));
 }
 
 static void fb_fill_rect(const fb_ctx_t *fb, int32_t x0, int32_t y0, int32_t x1, int32_t y1,
-                         uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
+                         uint32_t rgba) {
     int32_t sx0 = (fb->w == UI_VW) ? x0 : (x0 * fb->w) / UI_VW;
     int32_t sx1 = (fb->w == UI_VW) ? x1 : (x1 * fb->w) / UI_VW;
     int32_t sy0 = (fb->h == UI_VH) ? y0 : (y0 * fb->h) / UI_VH;
@@ -1017,14 +1017,14 @@ static void fb_fill_rect(const fb_ctx_t *fb, int32_t x0, int32_t y0, int32_t x1,
     if (sx0 >= sx1 || sy0 >= sy1) return;
 
     if (fb->fmt == 2u) {
-        uint32_t px = pack_rgba8888_grm2(r, g, b, a);
+        uint32_t px = rgba;
         for (int32_t y = sy0; y < sy1; y++) {
             uint32_t *row = (uint32_t *)(fb->bits + (size_t)y * (size_t)fb->stride);
             for (int32_t x = sx0; x < sx1; x++)
                 row[x] = px;
         }
     } else if (fb->fmt == 1u) {
-        uint16_t px = pack_rgba4444_grm1(r, g, b, a);
+        uint16_t px = pack_rgba4444_grm1(rgba);
         for (int32_t y = sy0; y < sy1; y++) {
             uint16_t *row = (uint16_t *)(fb->bits + (size_t)y * (size_t)fb->stride);
             for (int32_t x = sx0; x < sx1; x++)
@@ -1034,29 +1034,29 @@ static void fb_fill_rect(const fb_ctx_t *fb, int32_t x0, int32_t y0, int32_t x1,
 }
 
 static void fb_stroke_rect(const fb_ctx_t *fb, int32_t x0, int32_t y0, int32_t x1, int32_t y1,
-                           int32_t thick, uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
-    fb_fill_rect(fb, x0, y0, x1, y0 + thick, r, g, b, a);
-    fb_fill_rect(fb, x0, y1 - thick, x1, y1, r, g, b, a);
-    fb_fill_rect(fb, x0, y0, x0 + thick, y1, r, g, b, a);
-    fb_fill_rect(fb, x1 - thick, y0, x1, y1, r, g, b, a);
+                           int32_t thick, uint32_t rgba) {
+    fb_fill_rect(fb, x0, y0, x1, y0 + thick, rgba);
+    fb_fill_rect(fb, x0, y1 - thick, x1, y1, rgba);
+    fb_fill_rect(fb, x0, y0, x0 + thick, y1, rgba);
+    fb_fill_rect(fb, x1 - thick, y0, x1, y1, rgba);
 }
 
 static void fb_draw_focus_ring(const fb_ctx_t *fb, int32_t x0, int32_t y0, int32_t x1, int32_t y1) {
     /* ZVE10 B1 signature: 1px pure black outer outline + 3px crisp amber focus border */
-    fb_stroke_rect(fb, x0, y0, x1, y1, 1, 0, 0, 0, 255);
-    fb_stroke_rect(fb, x0 + 1, y0 + 1, x1 - 1, y1 - 1, 2, 255, 165, 0, 255);
+    fb_stroke_rect(fb, x0, y0, x1, y1, 1, UI_RGBA(0, 0, 0, 255));
+    fb_stroke_rect(fb, x0 + 1, y0 + 1, x1 - 1, y1 - 1, 2, UI_RGBA(255, 165, 0, 255));
 }
 
 static void fb_draw_tri_v(const fb_ctx_t *fb, int32_t cx, int32_t cy, int up,
-                          uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
+                          uint32_t rgba) {
     for (int row = 0; row < 5; row++) {
         int half = up ? row : (4 - row);
-        fb_fill_rect(fb, cx - half, cy + row, cx + half + 1, cy + row + 1, r, g, b, a);
+        fb_fill_rect(fb, cx - half, cy + row, cx + half + 1, cy + row + 1, rgba);
     }
 }
 
 static void fb_draw_char(const fb_ctx_t *fb, int32_t x, int32_t y, char ch, int32_t scale,
-                         uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
+                         uint32_t rgba) {
     uint8_t cols[5];
     font_glyph(ch, cols);
     for (int c = 0; c < 5; c++) {
@@ -1065,7 +1065,7 @@ static void fb_draw_char(const fb_ctx_t *fb, int32_t x, int32_t y, char ch, int3
         for (int row = 0; row < 7; row++) {
             if (bits & (1u << row)) {
                 fb_fill_rect(fb, x + c * scale, y + row * scale,
-                             x + (c + 1) * scale, y + (row + 1) * scale, r, g, b, a);
+                             x + (c + 1) * scale, y + (row + 1) * scale, rgba);
             }
         }
     }
@@ -1093,15 +1093,15 @@ static const uint16_t *cjk_find_glyph(uint16_t cp) {
 }
 
 static void fb_draw_cjk_cp(const fb_ctx_t *fb, int32_t x, int32_t y, uint16_t cp,
-                           uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
+                           uint32_t rgba) {
     const uint16_t *rows = cjk_find_glyph(cp);
     if (!rows) return;
-    for (int row = 0; row < 16; row++) {
+    for (int row = 0; row < 14; row++) {
         uint16_t bits = rows[row];
         if (!bits) continue;
         for (int col = 0; col < 16; col++) {
             if (bits & (uint16_t)(1u << (15 - col))) {
-                fb_fill_rect(fb, x + col, y + row, x + col + 1, y + row + 1, r, g, b, a);
+                fb_fill_rect(fb, x + col, y + 1 + row, x + col + 1, y + 2 + row, rgba);
             }
         }
     }
@@ -1125,7 +1125,7 @@ static int32_t fb_measure_utf8(const char *s) {
 }
 
 static void fb_draw_utf8(const fb_ctx_t *fb, int32_t x, int32_t y, const char *s,
-                         uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
+                         uint32_t rgba) {
     int32_t cx = x;
     const uint8_t *p = (const uint8_t *)s;
     while (*p) {
@@ -1133,7 +1133,7 @@ static void fb_draw_utf8(const fb_ctx_t *fb, int32_t x, int32_t y, const char *s
             if (*p == ' ') {
                 cx += 8;
             } else {
-                fb_draw_char(fb, cx, y + 1, (char)*p, 2, r, g, b, a);
+                fb_draw_char(fb, cx, y + 1, (char)*p, 2, rgba);
                 cx += 12;
             }
             p += 1;
@@ -1141,7 +1141,7 @@ static void fb_draw_utf8(const fb_ctx_t *fb, int32_t x, int32_t y, const char *s
             uint16_t cp = (uint16_t)((((uint32_t)(p[0] & 0x0Fu)) << 12) |
                                      (((uint32_t)(p[1] & 0x3Fu)) << 6) |
                                      ((uint32_t)(p[2] & 0x3Fu)));
-            fb_draw_cjk_cp(fb, cx, y, cp, r, g, b, a);
+            fb_draw_cjk_cp(fb, cx, y, cp, rgba);
             cx += 17;
             p += 3;
         } else {
@@ -1187,22 +1187,22 @@ static void ui_draw_overlay_on_fb(const fb_ctx_t *fb) {
     uint32_t cal_on = (g_ui.bypass == 0u) ? 1u : 0u;
 
     /* ====================================================================
-     * 1. Top Bar (y=0..56, black alpha=68) — hidden during Drag-to-Peek
-     *    5 Slots: < 校色 | ■ 开/关 | 预设 ▼ | ■ 配置文件 | 按住对比原色
-     * ==================================================================== */
+ * 1. Top Bar (y=0..56, black alpha=68) — hidden during Drag-to-Peek
+ * 5 Slots: < 校色 | ■ 开/关 | 预设 ▼ | ■ 配置文件 | 按住对比原色
+ * ==================================================================== */
     if (!g_ui.peeking) {
-        fb_fill_rect(fb, 0, TOP_Y0, UI_VW, TOP_Y1, 0, 0, 0, 68);
-        fb_fill_rect(fb, 0, TOP_Y1 - 1, UI_VW, TOP_Y1, 112, 112, 112, 128);
+        fb_fill_rect(fb, 0, TOP_Y0, UI_VW, TOP_Y1, UI_RGBA(0, 0, 0, 68));
+        fb_fill_rect(fb, 0, TOP_Y1 - 1, UI_VW, TOP_Y1, UI_RGBA(112, 112, 112, 128));
         /* Vertical dividers between the 5 top-bar slots */
-        fb_fill_rect(fb, TOP_X_BACK_END,    14, TOP_X_BACK_END + 1,    42, 112, 112, 112, 136);
-        fb_fill_rect(fb, TOP_X_TOGGLE_END,  14, TOP_X_TOGGLE_END + 1,  42, 112, 112, 112, 136);
-        fb_fill_rect(fb, TOP_X_PRESET_END,  14, TOP_X_PRESET_END + 1,  42, 112, 112, 112, 136);
-        fb_fill_rect(fb, TOP_X_PROFILE_END, 14, TOP_X_PROFILE_END + 1, 42, 112, 112, 112, 136);
+        fb_fill_rect(fb, TOP_X_BACK_END,    14, TOP_X_BACK_END + 1,    42, UI_RGBA(112, 112, 112, 136));
+        fb_fill_rect(fb, TOP_X_TOGGLE_END,  14, TOP_X_TOGGLE_END + 1,  42, UI_RGBA(112, 112, 112, 136));
+        fb_fill_rect(fb, TOP_X_PRESET_END,  14, TOP_X_PRESET_END + 1,  42, UI_RGBA(112, 112, 112, 136));
+        fb_fill_rect(fb, TOP_X_PROFILE_END, 14, TOP_X_PROFILE_END + 1, 42, UI_RGBA(112, 112, 112, 136));
 
         /* Slot 0: < 校色 / < CAL */
         const char *back_txt = (lang == LANG_EN) ? "< CAL" : "< \xe6\xa0\xa1\xe8\x89\xb2";
         int32_t bw = fb_measure_utf8(back_txt);
-        fb_draw_utf8(fb, (TOP_X_BACK_END - bw) / 2, 20, back_txt, 255, 255, 255, 255);
+        fb_draw_utf8(fb, (TOP_X_BACK_END - bw) / 2, 20, back_txt, UI_RGBA(255, 255, 255, 255));
         if (g_ui.focus_zone == FOCUS_TOP && g_ui.top_sel == TOP_BACK)
             fb_draw_focus_ring(fb, 2, 2, TOP_X_BACK_END - 2, TOP_Y1 - 2);
 
@@ -1214,11 +1214,11 @@ static void ui_draw_overlay_on_fb(const fb_ctx_t *fb) {
         int32_t tw = fb_measure_utf8(tog_txt);
         int32_t tx = TOP_X_BACK_END + ((TOP_X_TOGGLE_END - TOP_X_BACK_END) - (tw + 14)) / 2;
         if (cal_on) {
-            fb_fill_rect(fb, tx, 24, tx + 8, 32, 64, 218, 124, 255);
-            fb_draw_utf8(fb, tx + 14, 20, tog_txt, 92, 236, 148, 255);
+            fb_fill_rect(fb, tx, 24, tx + 8, 32, UI_RGBA(64, 218, 124, 255));
+            fb_draw_utf8(fb, tx + 14, 20, tog_txt, UI_RGBA(92, 236, 148, 255));
         } else {
-            fb_fill_rect(fb, tx, 24, tx + 8, 32, 128, 134, 144, 255);
-            fb_draw_utf8(fb, tx + 14, 20, tog_txt, 176, 182, 194, 255);
+            fb_fill_rect(fb, tx, 24, tx + 8, 32, UI_RGBA(128, 134, 144, 255));
+            fb_draw_utf8(fb, tx + 14, 20, tog_txt, UI_RGBA(176, 182, 194, 255));
         }
         if (g_ui.focus_zone == FOCUS_TOP && g_ui.top_sel == TOP_TOGGLE)
             fb_draw_focus_ring(fb, TOP_X_BACK_END + 2, 2, TOP_X_TOGGLE_END - 2, TOP_Y1 - 2);
@@ -1233,14 +1233,13 @@ static void ui_draw_overlay_on_fb(const fb_ctx_t *fb) {
             pre_txt = ui_preset_name(lang, g_ui.preset_idx);
         }
         if (g_ui.drawer_open)
-            fb_fill_rect(fb, TOP_X_TOGGLE_END + 1, TOP_Y0, TOP_X_PRESET_END, TOP_Y1 - 1, 96, 62, 0, 149);
+            fb_fill_rect(fb, TOP_X_TOGGLE_END + 1, TOP_Y0, TOP_X_PRESET_END, TOP_Y1 - 1, UI_RGBA(96, 62, 0, 149));
         int32_t pw = fb_measure_utf8(pre_txt);
         int32_t px = TOP_X_TOGGLE_END + ((TOP_X_PRESET_END - TOP_X_TOGGLE_END) - (pw + 16)) / 2;
-        uint8_t pr = (g_ui.preset_idx != UI_PRESET_CUSTOM || g_ui.drawer_open) ? 255 : 236;
-        uint8_t pg = (g_ui.preset_idx != UI_PRESET_CUSTOM || g_ui.drawer_open) ? 186 : 240;
-        uint8_t pb = (g_ui.preset_idx != UI_PRESET_CUSTOM || g_ui.drawer_open) ? 64  : 248;
-        fb_draw_utf8(fb, px, 20, pre_txt, pr, pg, pb, 255);
-        fb_draw_tri_v(fb, px + pw + 10, 25, g_ui.drawer_open ? 1 : 0, pr, pg, pb, 255);
+        uint32_t pcol = (g_ui.preset_idx != UI_PRESET_CUSTOM || g_ui.drawer_open)
+                            ? UI_RGBA(255, 186, 64, 255) : UI_RGBA(236, 240, 248, 255);
+        fb_draw_utf8(fb, px, 20, pre_txt, pcol);
+        fb_draw_tri_v(fb, px + pw + 10, 25, g_ui.drawer_open ? 1 : 0, pcol);
         if (g_ui.focus_zone == FOCUS_TOP && g_ui.top_sel == TOP_PRESET)
             fb_draw_focus_ring(fb, TOP_X_TOGGLE_END + 2, 2, TOP_X_PRESET_END - 2, TOP_Y1 - 2);
 
@@ -1251,14 +1250,13 @@ static void ui_draw_overlay_on_fb(const fb_ctx_t *fb) {
         int32_t prw = fb_measure_utf8(prof_txt);
         int32_t prx = TOP_X_PRESET_END + ((TOP_X_PROFILE_END - TOP_X_PRESET_END) - (prw + 14)) / 2;
         if (prof_green) {
-            fb_fill_rect(fb, prx, 24, prx + 8, 32, 64, 218, 124, 255);
-            fb_draw_utf8(fb, prx + 14, 20, prof_txt, 92, 236, 148, 255);
+            fb_fill_rect(fb, prx, 24, prx + 8, 32, UI_RGBA(64, 218, 124, 255));
+            fb_draw_utf8(fb, prx + 14, 20, prof_txt, UI_RGBA(92, 236, 148, 255));
         } else {
-            fb_fill_rect(fb, prx, 24, prx + 8, 32, 236, 64, 64, 255);
-            uint8_t tr = g_ui.has_sd_profile ? 236u : 188u;
-            uint8_t tg = g_ui.has_sd_profile ? 240u : 194u;
-            uint8_t tb = g_ui.has_sd_profile ? 248u : 204u;
-            fb_draw_utf8(fb, prx + 14, 20, prof_txt, tr, tg, tb, 255);
+            fb_fill_rect(fb, prx, 24, prx + 8, 32, UI_RGBA(236, 64, 64, 255));
+            uint32_t tcol = g_ui.has_sd_profile ? UI_RGBA(236, 240, 248, 255)
+                                                : UI_RGBA(188, 194, 204, 255);
+            fb_draw_utf8(fb, prx + 14, 20, prof_txt, tcol);
         }
         if (g_ui.focus_zone == FOCUS_TOP && g_ui.top_sel == TOP_PROFILE)
             fb_draw_focus_ring(fb, TOP_X_PRESET_END + 2, 2, TOP_X_PROFILE_END - 2, TOP_Y1 - 2);
@@ -1266,7 +1264,7 @@ static void ui_draw_overlay_on_fb(const fb_ctx_t *fb) {
         /* Slot 4: 按住对比原色 / 对比原色中 */
         const char *cmp_txt;
         if (g_ui.hold_bypass) {
-            fb_fill_rect(fb, TOP_X_PROFILE_END + 1, TOP_Y0, UI_VW, TOP_Y1 - 1, 152, 98, 0, 186);
+            fb_fill_rect(fb, TOP_X_PROFILE_END + 1, TOP_Y0, UI_VW, TOP_Y1 - 1, UI_RGBA(152, 98, 0, 186));
             cmp_txt = (lang == LANG_SC) ? "\xe5\xaf\xb9\xe6\xaf\x94\xe5\x8e\x9f\xe8\x89\xb2\xe4\xb8\xad"
                     : (lang == LANG_TC) ? "\xe5\xb0\x8d\xe6\xaf\x94\xe5\x8e\x9f\xe8\x89\xb2\xe4\xb8\xad"
                                         : "RAW PREVIEW";
@@ -1278,30 +1276,30 @@ static void ui_draw_overlay_on_fb(const fb_ctx_t *fb) {
         int32_t cw = fb_measure_utf8(cmp_txt);
         int32_t cx = TOP_X_PROFILE_END + ((UI_VW - TOP_X_PROFILE_END) - cw) / 2;
         fb_draw_utf8(fb, cx, 20, cmp_txt,
-                     255, g_ui.hold_bypass ? 244 : 232, g_ui.hold_bypass ? 210 : 240, 255);
+                     g_ui.hold_bypass ? UI_RGBA(255, 244, 210, 255) : UI_RGBA(255, 232, 240, 255));
         if (g_ui.focus_zone == FOCUS_TOP && g_ui.top_sel == TOP_COMPARE)
             fb_draw_focus_ring(fb, TOP_X_PROFILE_END + 2, 2, UI_VW - 2, TOP_Y1 - 2);
 
         /* ================================================================
-         * 2. Drop-down Preset Drawer (y=56..108, black alpha=119)
-         * ================================================================ */
+ * 2. Drop-down Preset Drawer (y=56..108, black alpha=119)
+ * ================================================================ */
         if (g_ui.drawer_open) {
-            fb_fill_rect(fb, 0, DRAWER_Y0, UI_VW, DRAWER_Y1, 0, 0, 0, 119);
-            fb_fill_rect(fb, 0, DRAWER_Y1 - 1, UI_VW, DRAWER_Y1, 112, 112, 112, 155);
+            fb_fill_rect(fb, 0, DRAWER_Y0, UI_VW, DRAWER_Y1, UI_RGBA(0, 0, 0, 119));
+            fb_fill_rect(fb, 0, DRAWER_Y1 - 1, UI_VW, DRAWER_Y1, UI_RGBA(112, 112, 112, 155));
             for (uint32_t i = 0u; i < UI_PRESETS; i++) {
                 int32_t x0 = (int32_t)((i * (uint32_t)UI_VW) / UI_PRESETS);
                 int32_t x1 = (int32_t)(((i + 1u) * (uint32_t)UI_VW) / UI_PRESETS);
                 if (i > 0u)
-                    fb_fill_rect(fb, x0, DRAWER_Y0 + 10, x0 + 1, DRAWER_Y1 - 10, 112, 112, 112, 145);
+                    fb_fill_rect(fb, x0, DRAWER_Y0 + 10, x0 + 1, DRAWER_Y1 - 10, UI_RGBA(112, 112, 112, 145));
                 int is_act = (i == g_ui.preset_idx);
                 if (is_act) {
-                    fb_fill_rect(fb, x0 + 1, DRAWER_Y0, x1, DRAWER_Y1 - 2, 96, 62, 0, 149);
-                    fb_fill_rect(fb, x0 + 1, DRAWER_Y1 - 3, x1, DRAWER_Y1 - 1, 255, 165, 0, 255);
+                    fb_fill_rect(fb, x0 + 1, DRAWER_Y0, x1, DRAWER_Y1 - 2, UI_RGBA(96, 62, 0, 149));
+                    fb_fill_rect(fb, x0 + 1, DRAWER_Y1 - 3, x1, DRAWER_Y1 - 1, UI_RGBA(255, 165, 0, 255));
                 }
                 const char *pl = ui_preset_name(lang, i);
                 int32_t plw = fb_measure_utf8(pl);
                 fb_draw_utf8(fb, x0 + ((x1 - x0) - plw) / 2, DRAWER_Y0 + 18, pl,
-                             is_act ? 255 : 224, is_act ? 196 : 228, is_act ? 88 : 236, 255);
+                             is_act ? UI_RGBA(255, 196, 88, 255) : UI_RGBA(224, 228, 236, 255));
                 if (g_ui.focus_zone == FOCUS_DRAWER && g_ui.drawer_sel == i)
                     fb_draw_focus_ring(fb, x0 + 2, DRAWER_Y0 + 2, x1 - 2, DRAWER_Y1 - 2);
             }
@@ -1309,24 +1307,22 @@ static void ui_draw_overlay_on_fb(const fb_ctx_t *fb) {
     }
 
     /* ====================================================================
-     * 3. Horizontal Physical-Wheel Ruler Bar (y=390..430, ALWAYS visible)
-     * ==================================================================== */
-    fb_fill_rect(fb, 0, RULER_Y0, UI_VW, RULER_Y1, 0, 0, 0, 119);
-    fb_fill_rect(fb, 0, RULER_Y0, UI_VW, RULER_Y0 + 1, 112, 112, 112, 155);
-    fb_fill_rect(fb, 0, RULER_Y1 - 1, UI_VW, RULER_Y1, 112, 112, 112, 155);
-    fb_fill_rect(fb, RULER_VAL_X1, RULER_Y0 + 6, RULER_VAL_X1 + 1, RULER_Y1 - 6, 112, 112, 112, 155);
-    fb_fill_rect(fb, RULER_RST_X0 - 2, RULER_Y0 + 6, RULER_RST_X0 - 1, RULER_Y1 - 6, 112, 112, 112, 155);
+ * 3. Horizontal Physical-Wheel Ruler Bar (y=390..430, ALWAYS visible)
+ * ==================================================================== */
+    fb_fill_rect(fb, 0, RULER_Y0, UI_VW, RULER_Y1, UI_RGBA(0, 0, 0, 119));
+    fb_fill_rect(fb, 0, RULER_Y0, UI_VW, RULER_Y0 + 1, UI_RGBA(112, 112, 112, 155));
+    fb_fill_rect(fb, 0, RULER_Y1 - 1, UI_VW, RULER_Y1, UI_RGBA(112, 112, 112, 155));
+    fb_fill_rect(fb, RULER_VAL_X1, RULER_Y0 + 6, RULER_VAL_X1 + 1, RULER_Y1 - 6, UI_RGBA(112, 112, 112, 155));
+    fb_fill_rect(fb, RULER_RST_X0 - 2, RULER_Y0 + 6, RULER_RST_X0 - 1, RULER_Y1 - 6, UI_RGBA(112, 112, 112, 155));
 
     /* Left: Active parameter name + signed amber value (tap = zero active param) */
     const char *aname = ui_param_name(lang, psel);
-    fb_draw_utf8(fb, 14, RULER_Y0 + 12, aname, 240, 244, 250, 255);
+    fb_draw_utf8(fb, 14, RULER_Y0 + 12, aname, UI_RGBA(240, 244, 250, 255));
     char vbuf[8];
     fmt_signed(g_ui.val[psel], vbuf);
     int32_t vw = fb_measure_utf8(vbuf);
-    uint8_t vr = (g_ui.val[psel] != 0) ? 255 : 196;
-    uint8_t vg = (g_ui.val[psel] != 0) ? 176 : 202;
-    uint8_t vb = (g_ui.val[psel] != 0) ? 32  : 214;
-    fb_draw_utf8(fb, RULER_VAL_X1 - 12 - vw, RULER_Y0 + 12, vbuf, vr, vg, vb, 255);
+    uint32_t vcol = (g_ui.val[psel] != 0) ? UI_RGBA(255, 176, 32, 255) : UI_RGBA(196, 202, 214, 255);
+    fb_draw_utf8(fb, RULER_VAL_X1 - 12 - vw, RULER_Y0 + 12, vbuf, vcol);
 
     /* Center: Rolling physical-wheel tick ruler (9px/step, amber 0-tick + dot, fixed white center pointer) */
     int32_t cur_v = g_ui.val[psel];
@@ -1337,16 +1333,16 @@ static void ui_draw_overlay_on_fb(const fb_ctx_t *fb) {
         if (tx < RULER_X0 + 8 || tx > RULER_X1 - 8) continue;
 
         if (tv == 0) {
-            fb_fill_rect(fb, tx - 1, RULER_Y0 + 9, tx + 1, RULER_Y0 + 31, 255, 165, 0, 255);
-            fb_fill_rect(fb, tx - 2, RULER_Y1 - 6, tx + 2, RULER_Y1 - 2, 255, 165, 0, 255);
+            fb_fill_rect(fb, tx - 1, RULER_Y0 + 9, tx + 1, RULER_Y0 + 31, UI_RGBA(255, 165, 0, 255));
+            fb_fill_rect(fb, tx - 2, RULER_Y1 - 6, tx + 2, RULER_Y1 - 2, UI_RGBA(255, 165, 0, 255));
         } else if ((tv % 5) == 0) {
-            fb_fill_rect(fb, tx - 1, RULER_Y0 + 12, tx + 1, RULER_Y0 + 28, 228, 228, 228, 228);
+            fb_fill_rect(fb, tx - 1, RULER_Y0 + 12, tx + 1, RULER_Y0 + 28, UI_RGBA(228, 228, 228, 228));
         } else {
-            fb_fill_rect(fb, tx, RULER_Y0 + 15, tx + 1, RULER_Y0 + 25, 133, 133, 133, 182);
+            fb_fill_rect(fb, tx, RULER_Y0 + 15, tx + 1, RULER_Y0 + 25, UI_RGBA(133, 133, 133, 182));
         }
     }
     /* Fixed crisp white center pointer */
-    fb_fill_rect(fb, RULER_CX - 1, RULER_Y0 + 4, RULER_CX + 2, RULER_Y1 - 4, 255, 255, 255, 255);
+    fb_fill_rect(fb, RULER_CX - 1, RULER_Y0 + 4, RULER_CX + 2, RULER_Y1 - 4, UI_RGBA(255, 255, 255, 255));
 
     /* Right: [重置] button */
     const char *rst_txt = (lang == LANG_SC) ? "\xe9\x87\x8d\xe7\xbd\xae"
@@ -1354,34 +1350,34 @@ static void ui_draw_overlay_on_fb(const fb_ctx_t *fb) {
                                             : "RESET";
     int32_t rw = fb_measure_utf8(rst_txt);
     int32_t rx = RULER_RST_X0 + ((UI_VW - RULER_RST_X0) - rw) / 2;
-    fb_draw_utf8(fb, rx, RULER_Y0 + 12, rst_txt, 224, 228, 236, 255);
+    fb_draw_utf8(fb, rx, RULER_Y0 + 12, rst_txt, UI_RGBA(224, 228, 236, 255));
     if (g_ui.focus_zone == FOCUS_DOCK && g_ui.dock_on_reset)
         fb_draw_focus_ring(fb, RULER_RST_X0 + 2, RULER_Y0 + 2, UI_VW - 2, RULER_Y1 - 2);
 
     /* ====================================================================
-     * 4. Bottom 8-Parameter Dock (y=430..480, black alpha=119) — hidden during Drag-to-Peek
-     * ==================================================================== */
+ * 4. Bottom 8-Parameter Dock (y=430..480, black alpha=119) — hidden during Drag-to-Peek
+ * ==================================================================== */
     if (!g_ui.peeking) {
-        fb_fill_rect(fb, 0, DOCK_Y0, UI_VW, DOCK_Y1, 0, 0, 0, 119);
+        fb_fill_rect(fb, 0, DOCK_Y0, UI_VW, DOCK_Y1, UI_RGBA(0, 0, 0, 119));
         for (int i = 0; i < UI_PARAMS; i++) {
             int32_t x0 = i * DOCK_CELL_W;
             int32_t x1 = x0 + DOCK_CELL_W;
             if (i > 0)
-                fb_fill_rect(fb, x0, DOCK_Y0 + 10, x0 + 1, DOCK_Y1 - 10, 112, 112, 112, 136);
+                fb_fill_rect(fb, x0, DOCK_Y0 + 10, x0 + 1, DOCK_Y1 - 10, UI_RGBA(112, 112, 112, 136));
 
             int is_active = (i == psel);
             if (is_active) {
-                fb_fill_rect(fb, x0 + 1, DOCK_Y0, x1, DOCK_Y1 - 2, 96, 62, 0, 149);
-                fb_fill_rect(fb, x0 + 1, DOCK_Y1 - 3, x1, DOCK_Y1, 255, 165, 0, 255);
+                fb_fill_rect(fb, x0 + 1, DOCK_Y0, x1, DOCK_Y1 - 2, UI_RGBA(96, 62, 0, 149));
+                fb_fill_rect(fb, x0 + 1, DOCK_Y1 - 3, x1, DOCK_Y1, UI_RGBA(255, 165, 0, 255));
             }
             /* Non-zero amber indicator dot in top-right corner */
             if (g_ui.val[i] != 0)
-                fb_fill_rect(fb, x1 - 10, DOCK_Y0 + 6, x1 - 6, DOCK_Y0 + 10, 255, 165, 0, 255);
+                fb_fill_rect(fb, x1 - 10, DOCK_Y0 + 6, x1 - 6, DOCK_Y0 + 10, UI_RGBA(255, 165, 0, 255));
 
             const char *pl = ui_param_name(lang, i);
             int32_t lw = fb_measure_utf8(pl);
             fb_draw_utf8(fb, x0 + (DOCK_CELL_W - lw) / 2, DOCK_Y0 + 17, pl,
-                         is_active ? 255 : 212, is_active ? 248 : 218, is_active ? 232 : 228, 255);
+                         is_active ? UI_RGBA(255, 248, 232, 255) : UI_RGBA(212, 218, 228, 255));
 
             if (g_ui.focus_zone == FOCUS_DOCK && !g_ui.dock_on_reset && is_active)
                 fb_draw_focus_ring(fb, x0 + 2, DOCK_Y0 + 2, x1 - 2, DOCK_Y1 - 2);
@@ -1415,17 +1411,17 @@ static void fb_zero_rows(uint8_t *bits, int32_t stride, int32_t y0, int32_t y1) 
 }
 
 /* Main 6.15: Atomic B1 workbench compositor invoked by BOTH:
- *   1) libObj.so PRE_TRAMP @ 0x0f3d8c on MPGRM_GPE0 (copy_src_bmp == NULL):
- *      - If triggered by our own DCALPUSH -> 0x0f3d10 handshake (skip_next_pre_present==1), consume
- *        the 1-shot flag and return 0 immediately (preserving mid_sync_valid & avoiding double-paint!).
- *      - Otherwise (genuine Sony MPGRM_GPE0 frame): invalidate mid_sync_valid, clear top/bottom B1
- *        bands to transparent (0,0,0,0), paint active B1 bars, flush top & bottom bands.
- *   2) libObj.so PUSH_TRAMP @ 0x242790 on Main UI thread (copy_src_bmp == on_bmp, dst_bmp == off_bmp):
- *      - Copy middle photo/HUD band [DRAWER_Y1..RULER_Y0) from on_bmp -> off_bmp ONCE via non-blocking
- *        GRM_bitmapReadLockBits(timeout=0), then 0 bytes copied on subsequent edits!
- *      - Clear top [0..DRAWER_Y1) & bottom [RULER_Y0..h) to transparent (zero ghosting on Drawer close
- *        and Drag-to-Peek!), paint active B1 bars, flush dirty bands, set skip_next_pre_present=1,
- *        and return 0 so PUSH_TRAMP presents cleanly via 0x0f3bac + 0x0f3d10! */
+ * 1) libObj.so PRE_TRAMP @ 0x0f3d8c on MPGRM_GPE0 (copy_src_bmp == NULL):
+ * - If triggered by our own DCALPUSH -> 0x0f3d10 handshake (skip_next_pre_present==1), consume
+ * the 1-shot flag and return 0 immediately (preserving mid_sync_valid & avoiding double-paint!).
+ * - Otherwise (genuine Sony MPGRM_GPE0 frame): invalidate mid_sync_valid, clear top/bottom B1
+ * bands to transparent (0,0,0,0), paint active B1 bars, flush top & bottom bands.
+ * 2) libObj.so PUSH_TRAMP @ 0x242790 on Main UI thread (copy_src_bmp == on_bmp, dst_bmp == off_bmp):
+ * - Copy middle photo/HUD band [DRAWER_Y1..RULER_Y0) from on_bmp -> off_bmp ONCE via non-blocking
+ * GRM_bitmapReadLockBits(timeout=0), then 0 bytes copied on subsequent edits!
+ * - Clear top [0..DRAWER_Y1) & bottom [RULER_Y0..h) to transparent (zero ghosting on Drawer close
+ * and Drag-to-Peek!), paint active B1 bars, flush dirty bands, set skip_next_pre_present=1,
+ * and return 0 so PUSH_TRAMP presents cleanly via 0x0f3bac + 0x0f3d10! */
 int32_t ap_dcal_ui_pre_present(void *dst_bmp, void *copy_src_bmp) {
     if (!g_ui.open || !dst_bmp)
         return -1;
@@ -1535,7 +1531,7 @@ static void ui_trigger_osd_repaint(void) {
 
 /* Worker-thread safe UI wakeup called from ap_dcal_bridge.c after async SD probe/import completes.
  * ZERO Sony PLT calls; simply clears dirty flags & draw_state=0 so Sony's static-Playback UI loop
- * runs port_dcal_ui_draw_fb() -> ui_sync_sd_profile(0) -> ap_dcal_ui_pre_present() automatically. */
+ * runs port_dcal_ui_draw_fb -> ui_sync_sd_profile(0) -> ap_dcal_ui_pre_present automatically. */
 void ap_dcal_ui_on_sd_probe_done(void) {
     if (!__atomic_load_n(&g_ui.open, __ATOMIC_ACQUIRE))
         return;
@@ -1715,7 +1711,7 @@ void port_dcal_menu_commit(uint32_t alias) {
 }
 
 /* ============================================================================
- * Hook 1: GraphicsEngine::drawFramebuffer() @ 0x01840094
+ * Hook 1: GraphicsEngine::drawFramebuffer @ 0x01840094
  * ============================================================================ */
 
 int32_t port_dcal_ui_draw_fb(void *gfxeng) {
@@ -1761,7 +1757,7 @@ int32_t port_dcal_ui_draw_fb(void *gfxeng) {
 
 /* ============================================================================
  * Hook 2: Canonical Hardware Button & Dial Dispatcher @ 0x01f069b4
- *   Whitelist-only consumption! System/model/timer/shutter events pass untouched.
+ * Whitelist-only consumption! System/model/timer/shutter events pass untouched.
  * ============================================================================ */
 
 static void ui_nav_horiz(int32_t dir) {

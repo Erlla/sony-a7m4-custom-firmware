@@ -62,16 +62,16 @@ static size_t cdng_strlen_b(const char *s) {
 #define CDNG_EXIF_LIMIT   1024u /* 0x0400: shared 4B-aligned data pool [1024..4096) */
 
 /* Verified Sony ILCE-7M4 / IMX710 pre-white-balanced DNG 1.4 color matrices (scaled by 10000):
- *   BIONZ XR L1 already applies digital AWB gain before writing ENC_TYPE=16 to DDR (verified on
- *   live v6.51 DNGs: white-wall net R/G~0.98, B/G~1.02 -> neutral=[1,1,1]).
- *   With raw IMX710 n_D65 = CM2_raw * XYZ_D65 = [0.408527, 1.073044, 0.773176] and
- *   n_StdA = CM1_raw * XYZ_StdA = [0.527706, 0.802675, 0.314840]:
- *     - ColorMatrix1 (StdA, illum 17): diag(1/n_D65) * CM1_raw  (preserves physical Kelvin/Tint axis)
- *     - ColorMatrix2 (D65,  illum 21): diag(1/n_D65) * CM2_raw  (CM2 * XYZ_D65 = [1,1,1] exact!)
- *     - ForwardMatrix1 (StdA -> D50):  Bradford(StdA->D50) * inv(CM1_raw) * diag(n_StdA)
- *     - ForwardMatrix2 (D65  -> D50):  Bradford(D65 ->D50) * inv(CM2_raw) * diag(n_D65)
- *   Guarantees: FM1/FM2 * [1,1,1]^T = XYZ_D50, Bradford(D50->D65) * FM2 == inv(CM2),
- *   LibRaw rgb_cam identical to raw A7M4 IMX710 (diff < 1e-15), and cam_wb == daylight_wb == [1,1,1].
+ * BIONZ XR L1 already applies digital AWB gain before writing ENC_TYPE=16 to DDR (verified on
+ * live DNGs: white-wall net R/G~0.98, B/G~1.02 -> neutral=[1,1,1]).
+ * With raw IMX710 n_D65 = CM2_raw * XYZ_D65 = [0.408527, 1.073044, 0.773176] and
+ * n_StdA = CM1_raw * XYZ_StdA = [0.527706, 0.802675, 0.314840]:
+ * - ColorMatrix1 (StdA, illum 17): diag(1/n_D65) * CM1_raw (preserves physical Kelvin/Tint axis)
+ * - ColorMatrix2 (D65, illum 21): diag(1/n_D65) * CM2_raw (CM2 * XYZ_D65 = [1,1,1] exact!)
+ * - ForwardMatrix1 (StdA -> D50): Bradford(StdA->D50) * inv(CM1_raw) * diag(n_StdA)
+ * - ForwardMatrix2 (D65 -> D50): Bradford(D65 ->D50) * inv(CM2_raw) * diag(n_D65)
+ * Guarantees: FM1/FM2 * [1,1,1]^T = XYZ_D50, Bradford(D50->D65) * FM2 == inv(CM2),
+ * LibRaw rgb_cam identical to raw A7M4 IMX710 (diff < 1e-15), and cam_wb == daylight_wb == [1,1,1].
  */
 static const int32_t k_cm1_num[9] = {
     21502, -11727,  2881,
@@ -96,6 +96,51 @@ static const int32_t k_fm2_num[9] = {
 
 static inline uint8_t to_bcd(uint32_t v) {
     return (uint8_t)(((v / 10u) << 4) | (v % 10u));
+}
+
+uint32_t cdng_pack_smpte_bcd_u32(uint32_t start_frames, uint32_t frame_index,
+                                 uint32_t fps_num, uint32_t fps_den, uint8_t drop_frame) {
+    uint32_t tb = (fps_den > 0u) ? ((fps_num + (fps_den >> 1)) / fps_den) : 24u;
+    if (tb == 0u) tb = 24u;
+    uint32_t in_tb = (tb >= 100u) ? (tb >> 1) : tb;
+    if (in_tb == 0u) in_tb = 24u;
+    uint64_t total_f = (uint64_t)start_frames + (uint64_t)frame_index;
+    if (tb >= 100u) total_f >>= 1;
+    int is_df = (drop_frame != 0u && fps_den == 1001u && (in_tb == 30u || in_tb == 60u)) ? 1 : 0;
+    uint32_t hh = 0u, mm = 0u, ss = 0u, ff = 0u;
+    uint32_t fld_bit = 0u;
+    uint32_t df_bit  = is_df ? 0x40u : 0x00u;
+    if (is_df) {
+        uint32_t is_60      = (in_tb == 60u) ? 1u : 0u;
+        uint32_t day_frames = is_60 ? (24u * 215784u) : (24u * 107892u);
+        uint32_t f_day      = (uint32_t)(total_f % (uint64_t)day_frames);
+        uint32_t f30        = is_60 ? (f_day >> 1) : f_day;
+        if (is_60 && (f_day & 1u) != 0u) fld_bit = 0x80u;
+        uint32_t d10 = f30 / 17982u;
+        uint32_t m10 = f30 % 17982u;
+        uint32_t adj = f30 + 18u * d10;
+        if (m10 >= 2u) {
+            adj += 2u * ((m10 - 2u) / 1798u);
+        }
+        ff  = adj % 30u; adj /= 30u;
+        ss  = adj % 60u; adj /= 60u;
+        mm  = adj % 60u;
+        hh  = (adj / 60u) % 24u;
+    } else {
+        uint32_t day_frames = 86400u * in_tb;
+        uint32_t fi         = (uint32_t)(total_f % (uint64_t)day_frames);
+        uint32_t f_in_sec   = fi % in_tb; fi /= in_tb;
+        ss                  = fi % 60u;   fi /= 60u;
+        mm                  = fi % 60u;   fi /= 60u;
+        hh                  = fi % 24u;
+        ff                  = (in_tb > 30u) ? (f_in_sec >> 1) : f_in_sec;
+        fld_bit             = (in_tb > 30u && (f_in_sec & 1u) != 0u) ? 0x80u : 0x00u;
+    }
+    uint32_t b0 = (uint32_t)to_bcd(ff) | df_bit;
+    uint32_t b1 = (uint32_t)to_bcd(ss);
+    uint32_t b2 = (uint32_t)to_bcd(mm);
+    uint32_t b3 = (uint32_t)to_bcd(hh) | fld_bit;
+    return (b3 << 24) | (b2 << 16) | (b1 << 8) | b0;
 }
 
 /* Pure-integer 512 * log2(1 + k/32) * 16 (Q12) table -> 0-LSB error across f/1.0..f/64.0 */
@@ -388,9 +433,9 @@ int cdng_build_dng_header(uint8_t *hdr_out, size_t hdr_cap, const cdng_frame_par
     wr32(hdr_out + 4u, 8u); /* IFD0 at byte 8 */
 
     /* Strict 4096 B layout (0 B file-size growth, StripOffsets == 4096):
-     *   [   8 ..  640): IFD0 (up to 49 tags = 594 B, 38 B spare)
-     *   [ 640 .. 1024): ExifIFD (0x8769, up to 27 tags = 330 B, 54 B spare)
-     *   [1024 .. 4096): Shared 4B-aligned out-of-line data pool (3072 B) */
+ * [ 8 .. 640): IFD0 (up to 49 tags = 594 B, 38 B spare)
+ * [ 640 .. 1024): ExifIFD (0x8769, up to 27 tags = 330 B, 54 B spare)
+ * [1024 .. 4096): Shared 4B-aligned out-of-line data pool (3072 B) */
     ifd_builder_t b;
     b.buf       = hdr_out;
     b.cap       = CDNG_HEADER_BYTES;
@@ -477,19 +522,16 @@ int cdng_build_dng_header(uint8_t *hdr_out, size_t hdr_cap, const cdng_frame_par
     int32_t neut_n[3] = {(int32_t)p->as_shot_num[0], (int32_t)p->as_shot_num[1], (int32_t)p->as_shot_num[2]};
     int32_t neut_d[3] = {(int32_t)p->as_shot_den[0], (int32_t)p->as_shot_den[1], (int32_t)p->as_shot_den[2]};
 
-    /* SMPTE 12M / ST 12-2 TimeCode (8 bytes): frames, secs, mins, hours + 4 user-bits bytes.
-     * When fps_int > 30 (50p/60p), encode half-rate frame pair ff = (f_in_sec >> 1) in [0..29]
-     * + field-phase bit 7 of byte 3 per SMPTE ST 12-2 so DaVinci Resolve never rejects BCD >= 30! */
-    uint32_t fps_int = (p->fps_num + (p->fps_den / 2u)) / p->fps_den;
-    if (fps_int == 0u) fps_int = 24u;
-    uint32_t fi       = p->frame_index;
-    uint32_t f_in_sec = fi % fps_int; fi /= fps_int;
-    uint32_t ss       = fi % 60u;     fi /= 60u;
-    uint32_t mm       = fi % 60u;     fi /= 60u;
-    uint32_t hh       = fi % 24u;
-    uint32_t ff       = (fps_int > 30u) ? (f_in_sec >> 1) : f_in_sec;
-    uint8_t  fld_bit  = (fps_int > 30u && (f_in_sec & 1u) != 0u) ? 0x80u : 0x00u;
-    uint8_t tc[8] = { to_bcd(ff), to_bcd(ss), to_bcd(mm), (uint8_t)(to_bcd(hh) | fld_bit), 0, 0, 0, 0 };
+    /* SMPTE 12M / ST 12-2 TimeCode (8 bytes): frames, secs, mins, hours + 4 user-bits bytes. */
+    uint32_t tc_u32 = cdng_pack_smpte_bcd_u32(p->tc_start_frames, p->frame_index,
+                                              p->fps_num, p->fps_den, p->tc_drop_frame);
+    uint8_t tc[8] = {
+        (uint8_t)(tc_u32 & 0xFFu),
+        (uint8_t)((tc_u32 >> 8) & 0xFFu),
+        (uint8_t)((tc_u32 >> 16) & 0xFFu),
+        (uint8_t)((tc_u32 >> 24) & 0xFFu),
+        0, 0, 0, 0
+    };
 
     uint8_t cfa_pat[4]  = { 0u, 1u, 1u, 2u }; /* RGGB */
     uint8_t tiffep[4]   = { 1u, 0u, 0u, 0u };

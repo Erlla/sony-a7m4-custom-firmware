@@ -23,13 +23,13 @@
     "rw_state_range": "0x00117040..0x0011705f",
     "live_tv_va": "0x010fc0e4",
     "hooks": {
-      "0x003f079a": {"bridge": "blbt_cap_start_bridge", "purpose": "CapMgr::CaptureStart arm PRESS1_HOLD / 2nd-press abort"},
+      "0x003f079a": {"bridge": "hsb_opt_dispatch_bridge", "trampoline": "blbt_cap_start_tramp", "purpose": "CapMgr::CaptureStart arm PRESS1_HOLD / 2nd-press abort"},
       "0x003f0b84": {"bridge": "blbt_cap_end_bridge", "purpose": "CapMgr::CaptureEnd 1st S2 release suppression"},
-      "0x00407674": {"bridge": "blbt_split_sec_bridge", "purpose": "BulbTimerSetup Path A Split sec injection"},
-      "0x0040754a": {"bridge": "blbt_nonsplit_start_bridge", "purpose": "Stage_ExpStart Path B Non-Split HW timer override"},
-      "0x00a0baa4": {"bridge": "blbt_timer_stop_bridge", "purpose": "Post-pblTimerStop EXIF ExposureTime & LENR parity"},
-      "0x003f0ad8": {"bridge": "blbt_cap_reject_bridge", "purpose": "CaptureStart rejection exit latch cleanup"},
-      "0x003f14e8": {"bridge": "blbt_end_raw_seq_bridge", "purpose": "EndRawSequence immediate [0x0142c33c] S2 cleanup"},
+      "0x00407674": {"bridge": "hsb_opt_dispatch_bridge", "trampoline": "blbt_split_sec_tramp", "purpose": "BulbTimerSetup Path A Split sec injection"},
+      "0x0040754a": {"bridge": "hsb_opt_dispatch_bridge", "trampoline": "blbt_nonsplit_start_tramp", "purpose": "Stage_ExpStart Path B Non-Split HW timer override"},
+      "0x00a0baa4": {"bridge": "hsb_opt_dispatch_bridge", "trampoline": "blbt_timer_stop_tramp", "purpose": "Post-pblTimerStop EXIF ExposureTime & LENR parity"},
+      "0x003f0ad8": {"bridge": "hsb_opt_dispatch_bridge", "trampoline": "blbt_cap_reject_tramp", "purpose": "CaptureStart rejection exit latch cleanup"},
+      "0x003f14e8": {"bridge": "hsb_opt_dispatch_bridge", "trampoline": "blbt_end_raw_seq_tramp", "purpose": "EndRawSequence immediate [0x0142c33c] S2 cleanup"},
       "0x00407740": {"inline_patch": "01d1 -> 00bf", "purpose": "Enable Path A final-split [r4+0x974]=rem_ticks store for Mech/EFCS"},
       "0x00425efa": {"multiplexed_in": "wfm2_cp_orient_rx_hook", "purpose": "0xE6 BLBT OSAL IPC RX dispatch"}
     }

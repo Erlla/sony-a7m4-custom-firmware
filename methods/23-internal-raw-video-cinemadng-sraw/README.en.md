@@ -71,11 +71,11 @@ X:/SONY_RAW/
 │  ├─ F0000001.DNG            # 12-bit CinemaDNG 1.4 frame sequence (Software: "ILCE-7M4 CDNG")
 │  ├─ F0000002.DNG
 │  ├─ ...
-│  ├─ C0001.WAV               # Synced 48 kHz 16-bit stereo BWF WAV audio
+│  ├─ C0001.WAV               # Synced 48 kHz 16-bit stereo BWF+iXML 1.52 live-TC WAV audio
 │  └─ C0001.gcsv              # 2000 Hz Gyroflow v1.3 IMU log (.GCV on FAT32)
 └─ CDNG0002/                  # RDC6 .SRAW v3 clip
-   ├─ C0002.SRAW              # .SRAW v3 roll (FAT32 auto-splits C0002_01.SRAW / .SRW)
-   ├─ C0002.WAV               # Synced 48 kHz 16-bit stereo BWF WAV audio
+   ├─ C0002.SRAW              # .SRAW v3 roll (with live SMPTE TC; FAT32 auto-splits C0002_01.SRAW)
+   ├─ C0002.WAV               # Synced 48 kHz 16-bit stereo BWF+iXML 1.52 live-TC WAV audio
    └─ C0002.gcsv              # 2000 Hz companion gyro sidecar (plus inline FRM3 gyro)
 ```
 
@@ -103,7 +103,7 @@ python native/cinemadng-raw-video/sraw_to_cdng.py X:\SONY_RAW --bits 12 --worker
 ```
 
 - Key flags: `--bits {12,16}`, `--workers N`, `--gyro-source {auto,sidecar,inline}` (prefers valid `.gcsv`/`.GCV` sidecars and falls back to inline LMB gyro), `--active-offset X,Y` (even Bayer origin override), `--verify-hash` (`FRM3` FNV-1a64 payload check), `--no-wav`, and `--no-gyro`.
-- Emits TIFF `Software` tag `"ILCE-7M4 SRAW-to-CDNG"`, calibrated dual-illuminant A7M4 `ColorMatrix1/2`, `ForwardMatrix1/2`, `AsShotNeutral = [1, 1, 1]` (matching BIONZ XR L1 pre-WB RAW), and SMPTE ST 12-2 TimeCodes ready for DaVinci Resolve.
+- Emits TIFF `Software` tag `"ILCE-7M4 SRAW-to-CDNG"`, calibrated dual-illuminant A7M4 `ColorMatrix1/2`, `ForwardMatrix1/2`, `AsShotNeutral = [1, 1, 1]` (matching BIONZ XR L1 pre-WB RAW), and exact SMPTE 12M DF / ST 12-2 TimeCodes matching live camera `.DNG` Tag 51043, `.SRAW` v3 headers, and companion `.WAV` BWF `bext` + `iXML 1.52` timecode chunks for sample-accurate DaVinci Resolve sync.
 
 ---
 

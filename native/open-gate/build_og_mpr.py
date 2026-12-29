@@ -4,8 +4,10 @@ Compiles og_mpr_branch.S into PHDR[15] (va=0x642000), places zero-init og_mpr_st
 PHDR[16] .bss tail (va=0x650200..0x650240), installs 24 single-instruction B/BL hooks (H0..H23:
 OpenGate/3.5K muxing & playback, H17..H20 4K FF H.264 140M/50M validation, H21 MR FIFO slot
 reclamation, H22..H23 ARRI LogC3 / RED Log3G10 CaptureGammaEquation NRT & RTMD KLV tagging),
-enables VideoParamComb==8 (HEVC FHD 4:2:2 10-bit LongGOP) across M1..M8 bitmasks, and optionally
-applies M9_MediaRateInhBypass (enabled by default; disable with --no-bypass-media-speed-check)
+enables VideoParamComb==8 (HEVC FHD 4:2:2 10-bit LongGOP) across M1..M8 bitmasks, optionally
+applies M9_MediaRateInhBypass (enabled by default; disable with --no-bypass-media-speed-check),
+and applies deterministic zero-VA-shift ELF compaction removing orphaned dead PH[10]
+(VA 0x4b0000..0x505aa0, -393,216 B Flash / -350,880 B runtime VM; disable with --no-compact)
 while leaving all stock .rodata g_videoParamComb untouched.
 """
 from __future__ import annotations
@@ -145,7 +147,286 @@ def v2o(elf: ELFFile, va: int, size: int = 4) -> int:
     raise KeyError(f"VA {va:#x} not in any PT_LOAD file range")
 
 
-def build_mpr(input_mpr: Path, output_mpr: Path, zig: str, *, bypass_media_speed_check: bool = True) -> dict:
+def validate_layout(raw: bytes) -> list[dict]:
+    elf = ELFFile(io.BytesIO(raw))
+    loads = [s for s in elf.iter_segments() if s["p_type"] == "PT_LOAD"]
+    end_va = 0
+    end_off = 0
+    out = []
+    for s in loads:
+        lo = s["p_vaddr"] & ~0xFFF
+        hi = (s["p_vaddr"] + s["p_memsz"] + 0xFFF) & ~0xFFF
+        assert s["p_filesz"] <= s["p_memsz"] and s["p_offset"] + s["p_filesz"] <= len(raw)
+        assert (s["p_vaddr"] - s["p_offset"]) % s["p_align"] == 0
+        assert lo >= end_va, ("overlapping/out-of-order PT_LOAD VA", hex(lo), hex(end_va))
+        assert s["p_offset"] >= end_off, ("overlapping/out-of-order PT_LOAD offset", hex(s["p_offset"]), hex(end_off))
+        end_va = hi
+        end_off = s["p_offset"] + s["p_filesz"]
+        out.append(dict(va=hex(s["p_vaddr"]), off=hex(s["p_offset"]),
+                        filesz=hex(s["p_filesz"]), memsz=hex(s["p_memsz"]), flags=s["p_flags"]))
+    return out
+
+
+def _sign_extend(val: int, bits: int) -> int:
+    return val - (1 << bits) if (val & (1 << (bits - 1))) else val
+
+
+def _scan_arm64_refs_in_range(
+    raw: bytes,
+    regions: list[tuple[str, int, int, int]],
+    dead_lo: int,
+    dead_hi: int,
+) -> list[tuple[str, str, str, str]]:
+    """Exhaustively decode every 32-bit AArch64 instruction across `regions` and
+    return any PC-relative reference (B/BL/B.cond/CBZ/CBNZ/TBZ/TBNZ/LDR_lit/ADR/ADRP)
+    targeting [dead_lo, dead_hi) (or ADRP page overlapping [dead_lo, dead_hi))."""
+    hits = []
+    dead_page_lo = dead_lo & ~0xFFF
+    dead_page_hi = (dead_hi + 0xFFF) & ~0xFFF
+    for name, base_va, base_off, length in regions:
+        assert length % 4 == 0, (name, hex(length))
+        words = struct.unpack_from(f"<{length // 4}I", raw, base_off)
+        for i, insn in enumerate(words):
+            pc = base_va + i * 4
+            if (insn & 0x7C000000) == 0x14000000:
+                tgt = pc + _sign_extend(insn & 0x03FFFFFF, 26) * 4
+                if dead_lo <= tgt < dead_hi:
+                    hits.append((name, hex(pc), "B/BL", hex(tgt)))
+            elif (insn & 0xFF000010) == 0x54000000:
+                tgt = pc + _sign_extend((insn >> 5) & 0x7FFFF, 19) * 4
+                if dead_lo <= tgt < dead_hi:
+                    hits.append((name, hex(pc), "B.cond", hex(tgt)))
+            elif (insn & 0x7E000000) == 0x34000000:
+                tgt = pc + _sign_extend((insn >> 5) & 0x7FFFF, 19) * 4
+                if dead_lo <= tgt < dead_hi:
+                    hits.append((name, hex(pc), "CBZ/CBNZ", hex(tgt)))
+            elif (insn & 0x7E000000) == 0x36000000:
+                tgt = pc + _sign_extend((insn >> 5) & 0x3FFF, 14) * 4
+                if dead_lo <= tgt < dead_hi:
+                    hits.append((name, hex(pc), "TBZ/TBNZ", hex(tgt)))
+            elif (insn & 0x3B000000) == 0x18000000:
+                tgt = pc + _sign_extend((insn >> 5) & 0x7FFFF, 19) * 4
+                if dead_lo <= tgt < dead_hi:
+                    hits.append((name, hex(pc), "LDR_lit", hex(tgt)))
+            elif (insn & 0x1F000000) == 0x10000000:
+                imm21 = _sign_extend((((insn >> 5) & 0x7FFFF) << 2) | ((insn >> 29) & 0x3), 21)
+                if insn & 0x80000000:
+                    page = (pc & ~0xFFF) + (imm21 << 12)
+                    if dead_page_lo <= page < dead_page_hi:
+                        hits.append((name, hex(pc), "ADRP", hex(page)))
+                else:
+                    tgt = pc + imm21
+                    if dead_lo <= tgt < dead_hi:
+                        hits.append((name, hex(pc), "ADR", hex(tgt)))
+    return hits
+
+
+def compact_libmpr_dead_ph10(pre_bytes: bytes) -> tuple[bytes, dict]:
+    """Deterministic zero-VA-shift ELF compaction for libmpr.so.
+
+    Deletes orphaned dead PH[10] (off 0x3a0000..0x3f5aa0, trailing zero gap
+    0x3f5aa0..0x400000, VA 0x4b0000..0x505aa0), shifting PH[11..16], PT_PHDR,
+    e_phoff, e_shoff, and SHDRs with sh_offset >= 0x400000 down by exact
+    p_align multiple 0x60000 (393,216 B = 384 KiB Flash, 350,880 B VM).
+    Preserves 100% of VAs, PH[7], PH[14], r326_api_gate, and all hooks.
+    """
+    DEAD_OFF_LO = 0x3A0000
+    DEAD_OFF_HI = 0x400000
+    DEAD_VA_LO = 0x4B0000
+    DEAD_VA_HI = 0x510000
+    DEAD_FSZ = 0x55AA0
+    SHIFT = DEAD_OFF_HI - DEAD_OFF_LO  # 0x60000 = 393,216 B
+
+    ef = ELFFile(io.BytesIO(pre_bytes))
+    hdr = ef.header
+    e_phoff = hdr["e_phoff"]
+    e_phentsize = hdr["e_phentsize"]
+    e_phnum = hdr["e_phnum"]
+    e_shoff = hdr["e_shoff"]
+    e_shentsize = hdr["e_shentsize"]
+    e_shnum = hdr["e_shnum"]
+    assert e_phoff == 0x490000 and e_phentsize == 56 and e_phnum == 17, hdr
+    assert e_shoff == 0x4913E0 and e_shentsize == 64 and e_shnum == 27, hdr
+
+    segs = list(ef.iter_segments())
+    ph0 = segs[0]
+    assert ph0["p_type"] == "PT_PHDR" and ph0["p_offset"] == e_phoff and ph0["p_vaddr"] == 0x640000
+    assert ph0["p_filesz"] == ph0["p_memsz"] == e_phnum * e_phentsize
+
+    ph10 = segs[10]
+    assert (
+        ph10["p_type"] == "PT_LOAD"
+        and ph10["p_flags"] == 4
+        and ph10["p_offset"] == DEAD_OFF_LO
+        and ph10["p_vaddr"] == DEAD_VA_LO
+        and ph10["p_paddr"] == DEAD_VA_LO
+        and ph10["p_filesz"] == DEAD_FSZ
+        and ph10["p_memsz"] == DEAD_FSZ
+        and ph10["p_align"] == 0x10000
+    ), dict(ph10.header)
+    assert not any(pre_bytes[DEAD_OFF_LO + DEAD_FSZ:DEAD_OFF_HI]), "Non-zero bytes in PH[10] trailing gap"
+    assert segs[11]["p_type"] == "PT_LOAD" and segs[11]["p_offset"] == DEAD_OFF_HI and segs[11]["p_vaddr"] == DEAD_VA_HI
+
+    assert segs[7]["p_vaddr"] == 0x480000 and segs[7]["p_filesz"] == 0 and segs[7]["p_memsz"] == 0x1000
+    assert segs[8]["p_vaddr"] == 0x490000 and pre_bytes[0x381D58:0x381D5C] == bytes.fromhex("aa3c0614")
+    assert segs[14]["p_vaddr"] == 0x620000 and segs[14]["p_filesz"] == segs[14]["p_memsz"] == 0x1090
+    assert segs[15]["p_vaddr"] == 0x640000 and segs[15]["p_filesz"] > 0x2000
+
+    dyn_seg = next(s for s in segs if s["p_type"] == "PT_DYNAMIC")
+    dyn_tags_before = [(t.entry.d_tag, t.entry.d_val) for t in dyn_seg.iter_tags()]
+    for tag, val in dyn_tags_before:
+        if tag in ("DT_GNU_HASH", "DT_HASH", "DT_SYMTAB", "DT_STRTAB", "DT_VERSYM", "DT_VERNEED",
+                   "DT_RELA", "DT_JMPREL", "DT_PLTGOT", "DT_INIT", "DT_FINI", "DT_INIT_ARRAY", "DT_FINI_ARRAY"):
+            assert not (DEAD_VA_LO <= val < DEAD_VA_HI), f"PT_DYNAMIC {tag}={val:#x} inside dead PH[10]"
+    assert dict(dyn_tags_before)["DT_GNU_HASH"] == 0x514C70
+    assert dict(dyn_tags_before)["DT_SYMTAB"] == 0x51B3E0
+    assert dict(dyn_tags_before)["DT_STRTAB"] == 0x532120
+    assert dict(dyn_tags_before)["DT_VERSYM"] == 0x567250
+
+    dynsym = ef.get_section_by_name(".dynsym")
+    for sym in dynsym.iter_symbols():
+        assert not (DEAD_VA_LO <= sym["st_value"] < DEAD_VA_HI), (sym.name, hex(sym["st_value"]))
+    for rname in (".rela.dyn", ".rela.plt"):
+        for rel in ef.get_section_by_name(rname).iter_relocations():
+            assert not (DEAD_VA_LO <= rel["r_offset"] < DEAD_VA_HI), (rname, hex(rel["r_offset"]))
+            assert not (DEAD_VA_LO <= rel["r_addend"] < DEAD_VA_HI), (rname, hex(rel["r_addend"]))
+
+    for idx, sec in enumerate(ef.iter_sections()):
+        if sec["sh_type"] == "SHT_NOBITS":
+            continue
+        so, ss = sec["sh_offset"], sec["sh_size"]
+        assert not (so < DEAD_OFF_HI and so + ss > DEAD_OFF_LO), (idx, sec.name, hex(so), hex(ss))
+
+    code_regions = [
+        ("PH[1].code", 0x7B048, 0x7B048, 0x2D1560 - 0x7B048),
+        ("PH[6]", segs[6]["p_vaddr"], segs[6]["p_offset"], segs[6]["p_filesz"]),
+        ("PH[8]", segs[8]["p_vaddr"], segs[8]["p_offset"], segs[8]["p_filesz"]),
+        ("PH[11].pre", 0x510000, segs[11]["p_offset"], 0x4C70),
+        ("PH[11].post", 0x5690C0, segs[11]["p_offset"] + 0x590C0, segs[11]["p_filesz"] - 0x590C0),
+        ("PH[13]", segs[13]["p_vaddr"], segs[13]["p_offset"], segs[13]["p_filesz"]),
+        ("PH[14]", segs[14]["p_vaddr"] + 0x1000, segs[14]["p_offset"] + 0x1000, segs[14]["p_filesz"] - 0x1000),
+        ("PH[15].r326", 0x641000, segs[15]["p_offset"] + 0x1000, 0x3E0),
+        ("PH[15].og_mpr", 0x642000, segs[15]["p_offset"] + 0x2000, segs[15]["p_filesz"] - 0x2000),
+    ]
+    code_hits = _scan_arm64_refs_in_range(pre_bytes, code_regions, DEAD_VA_LO, DEAD_VA_HI)
+    assert not code_hits, f"ARM64 code references dead PH[10]: {code_hits[:10]}"
+
+    out = bytearray(pre_bytes[:DEAD_OFF_LO] + pre_bytes[DEAD_OFF_HI:])
+    assert len(out) == len(pre_bytes) - SHIFT
+
+    new_phoff = e_phoff - SHIFT
+    new_phnum = e_phnum - 1
+    new_shoff = e_shoff - SHIFT
+    struct.pack_into("<Q", out, 0x20, new_phoff)
+    struct.pack_into("<Q", out, 0x28, new_shoff)
+    struct.pack_into("<H", out, 0x38, new_phnum)
+
+    new_phdr_blob = bytearray()
+    for i in range(e_phnum):
+        if i == 10:
+            continue
+        p_type, p_flags, p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, p_align = struct.unpack_from(
+            "<IIQQQQQQ", pre_bytes, e_phoff + i * e_phentsize
+        )
+        if p_offset >= DEAD_OFF_LO:
+            assert p_offset >= DEAD_OFF_HI, (i, hex(p_offset))
+            p_offset -= SHIFT
+        if p_type == 6:  # PT_PHDR
+            p_filesz = new_phnum * e_phentsize
+            p_memsz = new_phnum * e_phentsize
+        new_phdr_blob.extend(struct.pack("<IIQQQQQQ", p_type, p_flags, p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, p_align))
+    assert len(new_phdr_blob) == new_phnum * e_phentsize
+    out[new_phoff:new_phoff + len(new_phdr_blob)] = new_phdr_blob
+    out[new_phoff + len(new_phdr_blob):new_phoff + e_phnum * e_phentsize] = bytes(e_phentsize)
+
+    for i in range(e_shnum):
+        at = new_shoff + i * e_shentsize
+        sh_offset = struct.unpack_from("<Q", out, at + 24)[0]
+        if sh_offset >= DEAD_OFF_LO:
+            assert sh_offset >= DEAD_OFF_HI, (i, hex(sh_offset))
+            struct.pack_into("<Q", out, at + 24, sh_offset - SHIFT)
+
+    compacted = bytes(out)
+
+    ef_after = ELFFile(io.BytesIO(compacted))
+    assert ef_after.header["e_phoff"] == new_phoff and ef_after.header["e_phnum"] == new_phnum
+    assert ef_after.header["e_shoff"] == new_shoff and ef_after.header["e_shnum"] == e_shnum
+    segs_after = list(ef_after.iter_segments())
+    assert len(segs_after) == new_phnum
+    assert segs_after[0]["p_type"] == "PT_PHDR"
+    assert segs_after[0]["p_offset"] == new_phoff and segs_after[0]["p_vaddr"] == 0x640000
+    assert segs_after[0]["p_filesz"] == segs_after[0]["p_memsz"] == new_phnum * e_phentsize
+    assert compacted[new_phoff:new_phoff + new_phnum * e_phentsize] == bytes(new_phdr_blob)
+
+    live_before = [s for idx, s in enumerate(segs) if idx != 10]
+    assert len(live_before) == len(segs_after)
+    for sb, sa in zip(live_before, segs_after):
+        assert sb["p_type"] == sa["p_type"]
+        assert sb["p_flags"] == sa["p_flags"]
+        assert sb["p_vaddr"] == sa["p_vaddr"]
+        assert sb["p_paddr"] == sa["p_paddr"]
+        assert sb["p_align"] == sa["p_align"]
+        if sb["p_type"] == "PT_PHDR":
+            continue
+        assert sb["p_filesz"] == sa["p_filesz"]
+        assert sb["p_memsz"] == sa["p_memsz"]
+        if sb["p_type"] == "PT_LOAD" and sb["p_filesz"] > 0:
+            b_data = pre_bytes[sb["p_offset"]:sb["p_offset"] + sb["p_filesz"]]
+            a_data = compacted[sa["p_offset"]:sa["p_offset"] + sa["p_filesz"]]
+            if sb["p_vaddr"] == 0x0:
+                assert a_data[:0x20] == b_data[:0x20] and a_data[0x30:0x38] == b_data[0x30:0x38] and a_data[0x3A:] == b_data[0x3A:], (
+                    "PH[1] (VA 0x0) non-header bytes modified"
+                )
+            elif sb["p_vaddr"] == 0x640000:
+                assert a_data[0x3B8:0x13E0] == b_data[0x3B8:0x13E0], "PH[15] r326_api_gate region modified"
+                assert a_data[0x1AA0:] == b_data[0x1AA0:], "PH[15] og_mpr_branch code modified"
+            else:
+                assert a_data == b_data, f"Live PT_LOAD VA {sb['p_vaddr']:#x} content changed"
+
+    dyn_after = next(s for s in segs_after if s["p_type"] == "PT_DYNAMIC")
+    assert [(t.entry.d_tag, t.entry.d_val) for t in dyn_after.iter_tags()] == dyn_tags_before
+    for sname in (".gnu.hash", ".dynsym", ".dynstr", ".gnu.version", ".rela.dyn", ".rela.plt"):
+        sb = ef.get_section_by_name(sname)
+        sa = ef_after.get_section_by_name(sname)
+        assert sb["sh_addr"] == sa["sh_addr"] and sb["sh_size"] == sa["sh_size"]
+        assert sb.data() == sa.data(), f"Section {sname} changed after compaction"
+
+    loads_after = [s for s in segs_after if s["p_type"] == "PT_LOAD"]
+    for sec in ef_after.iter_sections():
+        if sec["sh_type"] != "SHT_NOBITS":
+            assert sec["sh_offset"] + sec["sh_size"] <= len(compacted), sec.name
+        if (sec["sh_flags"] & 0x2) and sec["sh_type"] != "SHT_NOBITS" and sec["sh_size"]:
+            enc = [s for s in loads_after if s["p_vaddr"] <= sec["sh_addr"] and sec["sh_addr"] + sec["sh_size"] <= s["p_vaddr"] + s["p_filesz"]]
+            assert len(enc) == 1 and (sec["sh_addr"] - enc[0]["p_vaddr"]) == (sec["sh_offset"] - enc[0]["p_offset"]), sec.name
+
+    meta = dict(
+        removed_phdr_index=10,
+        removed_va_range="0x4b0000..0x505aa0",
+        removed_file_range="0x3a0000..0x400000",
+        offset_shift="-0x60000",
+        pre_compact_bytes=len(pre_bytes),
+        post_compact_bytes=len(compacted),
+        flash_saved_bytes=SHIFT,
+        vm_saved_bytes=DEAD_FSZ,
+        pre_compact_sha256=sha(pre_bytes),
+        post_compact_sha256=sha(compacted),
+        zero_va_shift_verified=True,
+        zero_dead_refs_verified=True,
+        ph14_preserved_byte_identical=True,
+        ph7_bss_preserved=True,
+        r326_api_gate_preserved_byte_identical=True,
+    )
+    return compacted, meta
+
+
+def build_mpr(
+    input_mpr: Path,
+    output_mpr: Path,
+    zig: str,
+    *,
+    bypass_media_speed_check: bool = True,
+    compact: bool = True,
+) -> dict:
     raw = input_mpr.read_bytes()
     elf = ELFFile(io.BytesIO(raw))
 
@@ -229,14 +510,25 @@ def build_mpr(input_mpr: Path, output_mpr: Path, zig: str, *, bypass_media_speed
 
     assert out[0x2D32B8:0x2D3408] == raw[0x2D32B8:0x2D3408], ".rodata g_videoParamComb modified"
 
+    pre_bytes = bytes(out)
+    validate_layout(pre_bytes)
+    compact_meta = None
+    if compact:
+        final_bytes, compact_meta = compact_libmpr_dead_ph10(pre_bytes)
+        validate_layout(final_bytes)
+    else:
+        final_bytes = pre_bytes
+
     output_mpr.parent.mkdir(parents=True, exist_ok=True)
-    output_mpr.write_bytes(out)
+    output_mpr.write_bytes(final_bytes)
     return {
         "input_sha256": sha(raw),
-        "output_sha256": sha(bytes(out)),
+        "output_sha256": sha(final_bytes),
+        "output_bytes": len(final_bytes),
         "code_bytes": len(code),
         "hooks": hook_rows,
         "inline_patches": mask_rows,
+        "compaction": compact_meta,
     }
 
 
@@ -250,6 +542,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Skip M9_MediaRateInhBypass (keep stock SD/CFexpress card speed checks)",
     )
+    parser.add_argument(
+        "--no-compact",
+        action="store_true",
+        help="Skip zero-VA-shift dead PH[10] ELF compaction",
+    )
     parser.add_argument("--report", type=Path, help="Optional JSON report path")
     args = parser.parse_args(argv)
     report = build_mpr(
@@ -257,14 +554,17 @@ def main(argv: list[str] | None = None) -> int:
         args.output_mpr,
         args.zig,
         bypass_media_speed_check=not args.no_bypass_media_speed_check,
+        compact=not args.no_compact,
     )
     if args.report:
         args.report.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({
         "output_sha256": report["output_sha256"],
+        "output_bytes": report["output_bytes"],
         "code_bytes": report["code_bytes"],
         "hooks": len(report["hooks"]),
         "inline_patches": len(report["inline_patches"]),
+        "compacted": report["compaction"] is not None,
     }, indent=2))
     return 0
 

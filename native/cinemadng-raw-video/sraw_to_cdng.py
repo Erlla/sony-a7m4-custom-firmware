@@ -999,33 +999,64 @@ def encode_smpte_timecode_bytes(
         in_tb = fps_int
         step = frame_idx
 
-    base_total = 0
-    if start_tc_packed != 0:
-        hh0 = min(23, _from_bcd((start_tc_packed >> 24) & 0x3F))
-        mm0 = min(59, _from_bcd((start_tc_packed >> 16) & 0x7F))
-        ss0 = min(59, _from_bcd((start_tc_packed >> 8) & 0x7F))
-        ff_raw = _from_bcd(start_tc_packed & 0x3F)
-        if in_tb > 30:
-            fld0 = 1 if ((start_tc_packed >> 31) & 1) != 0 else 0
-            ff0 = min(in_tb - 1, (ff_raw << 1) | fld0)
-        else:
-            ff0 = min(in_tb - 1, ff_raw)
-        base_total = (hh0 * 3600 + mm0 * 60 + ss0) * in_tb + ff0
-
-    total = base_total + step
-    f_in_sec = total % in_tb
-    total_sec = total // in_tb
-    ss = total_sec % 60
-    total_min = total_sec // 60
-    mm = total_min % 60
-    hh = (total_min // 60) % 24
-
-    if in_tb > 30:
-        ff = f_in_sec >> 1
-        fld_bit = 0x80 if (f_in_sec & 1) != 0 else 0x00
+    is_df = df_flag != 0 and in_tb in (30, 60)
+    if is_df:
+        is_60 = in_tb == 60
+        day_frames = (24 * 215784) if is_60 else (24 * 107892)
+        base_total = 0
+        if start_tc_packed != 0:
+            hh0 = min(23, _from_bcd((start_tc_packed >> 24) & 0x3F))
+            mm0 = min(59, _from_bcd((start_tc_packed >> 16) & 0x7F))
+            ss0 = min(59, _from_bcd((start_tc_packed >> 8) & 0x7F))
+            f30_0 = min(29, _from_bcd(start_tc_packed & 0x3F))
+            hs0 = 1 if (is_60 and ((start_tc_packed >> 31) & 1) != 0) else 0
+            if (mm0 % 10) != 0 and ss0 == 0 and f30_0 < 2:
+                f30_0 = 2
+                hs0 = 0
+            total_min0 = hh0 * 60 + mm0
+            dropped0 = 2 * (total_min0 - (total_min0 // 10))
+            f30_day0 = (hh0 * 3600 + mm0 * 60 + ss0) * 30 + f30_0 - dropped0
+            base_total = ((f30_day0 << 1) | hs0) if is_60 else f30_day0
+        f_day = (base_total + step) % day_frames
+        f30_out = (f_day >> 1) if is_60 else f_day
+        fld_bit = 0x80 if (is_60 and (f_day & 1) != 0) else 0x00
+        d10 = f30_out // 17982
+        m10 = f30_out % 17982
+        adj = f30_out + 18 * d10 + (2 * ((m10 - 2) // 1798) if m10 >= 2 else 0)
+        ff = adj % 30
+        adj //= 30
+        ss = adj % 60
+        adj //= 60
+        mm = adj % 60
+        hh = (adj // 60) % 24
     else:
-        ff = f_in_sec
-        fld_bit = 0x00
+        base_total = 0
+        if start_tc_packed != 0:
+            hh0 = min(23, _from_bcd((start_tc_packed >> 24) & 0x3F))
+            mm0 = min(59, _from_bcd((start_tc_packed >> 16) & 0x7F))
+            ss0 = min(59, _from_bcd((start_tc_packed >> 8) & 0x7F))
+            ff_raw = _from_bcd(start_tc_packed & 0x3F)
+            if in_tb > 30:
+                fld0 = 1 if ((start_tc_packed >> 31) & 1) != 0 else 0
+                ff0 = min(in_tb - 1, (ff_raw << 1) | fld0)
+            else:
+                ff0 = min(in_tb - 1, ff_raw)
+            base_total = (hh0 * 3600 + mm0 * 60 + ss0) * in_tb + ff0
+
+        total = base_total + step
+        f_in_sec = total % in_tb
+        total_sec = total // in_tb
+        ss = total_sec % 60
+        total_min = total_sec // 60
+        mm = total_min % 60
+        hh = (total_min // 60) % 24
+
+        if in_tb > 30:
+            ff = f_in_sec >> 1
+            fld_bit = 0x80 if (f_in_sec & 1) != 0 else 0x00
+        else:
+            ff = f_in_sec
+            fld_bit = 0x00
 
     return bytes(
         [

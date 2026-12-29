@@ -1,18 +1,18 @@
 /*
- * CP CinemaDNG RAW DMA Tap Hook Bridges & ABI-Safe Thumb-2 Wrappers (A7M4 v6.43).
+ * CP CinemaDNG RAW DMA Tap Hook Bridges & ABI-Safe Thumb-2 Wrappers (A7M4 ).
  *
  * Two sections:
- *   .cdng_gates  (permanent-RX .rodata tail padding @ 0x00F31FB0..0x00F32000, 80 B free):
- *     3 cold-safe permanent-RX bridges + 1 shared CP_READY_A literal (78 B <= 80 B).
- *     Within +/-16 MiB Thumb-2 BL range of all 3 hook sites:
- *       - 0x00431CFC (11.0 MiB) -> cdng_bridge_raw_sel
- *       - 0x00A1FFE0 ( 5.1 MiB) -> cdng_bridge_dmm_alloc
- *       - 0x0043B54C (11.0 MiB) -> cdng_bridge_frame_done (Step 2 StartL2, strictly post-L1 IRQ)
- *     If boot CRC fails (CP_READY_A != 1), each permanent-RX gate executes the exact
- *     stock fallback without ever touching .cdng_stream!
+ * .cdng_gates (permanent-RX .rodata tail padding @ 0x00F31FB0..0x00F32000, 80 B free):
+ * 3 cold-safe permanent-RX bridges + 1 shared CP_READY_A literal (78 B <= 80 B).
+ * Within +/-16 MiB Thumb-2 BL range of all 3 hook sites:
+ * - 0x00431CFC (11.0 MiB) -> cdng_bridge_raw_sel
+ * - 0x00A1FFE0 ( 5.1 MiB) -> cdng_bridge_dmm_alloc
+ * - 0x0043B54C (11.0 MiB) -> cdng_bridge_frame_done (Step 2 StartL2, strictly post-L1 IRQ)
+ * If boot CRC fails (CP_READY_A != 1), each permanent-RX gate executes the exact
+ * stock fallback without ever touching .cdng_stream!
  *
- *   .cdng_stream (.cp_ext_stream tail @ 0x02AFE200..0x02B00000, 7680 B free):
- *     Full Thumb-2 wrappers preserving every live register and exact stack alignment.
+ * .cdng_stream (.cp_ext_stream tail @ 0x02AFE200..0x02B00000, 7680 B free):
+ * Full Thumb-2 wrappers preserving every live register and exact stack alignment.
  */
     .syntax unified
     .thumb
@@ -88,9 +88,9 @@ cdng_bridge_frame_done:
     .p2align 2
 
     /* Wrapper 1: Replaces 0x431CFC (ldr.w r6, [fp, #0xe4]).
-     * Preserves r0..r5, r7..r12, lr; ONLY writes r6.
-     * Note: cdng_bridge_raw_sel runs cmp r0, #1 prior to entry (safe because 0x431CFC sits
-     * immediately after blx #0x5866ac and 0x431D00..0x431D10 never reads APSR flags). */
+ * Preserves r0..r5, r7..r12, lr; ONLY writes r6.
+ * Note: cdng_bridge_raw_sel runs cmp r0, #1 prior to entry (safe because 0x431CFC sits
+ * immediately after blx #0x5866ac and 0x431D00..0x431D10 never reads APSR flags). */
     .global cdng_wrap_raw_sel
     .thumb_func
 cdng_wrap_raw_sel:
@@ -106,11 +106,11 @@ cdng_wrap_raw_sel:
     pop     {r0-r3, r12, pc}
 
     /* Wrapper 2: Replaces 0xA1FFE0 (bl 0x0042C724 inside per-frame 0xA1FEFA).
-     * Entry args: r0=engine, r1=memid, r2=is_raw, r3=&dmm_handle, [sp]=&out_size, r4=Image*.
-     * Calls cdng_cp_promote_memid(r1, r4):
-     *   - bit[30:0] = promoted memid (written to r1)
-     *   - bit[31]   = 1 -> force r2 = 0 (stock Movie sb=2 ring depth; avoids 0x42c724 sb=6 exhaustion!)
-     * Tail-calls stock 0x0042C724 with untouched stack & r0/r3/r4..r12/lr. */
+ * Entry args: r0=engine, r1=memid, r2=is_raw, r3=&dmm_handle, [sp]=&out_size, r4=Image*.
+ * Calls cdng_cp_promote_memid(r1, r4):
+ * - bit[30:0] = promoted memid (written to r1)
+ * - bit[31] = 1 -> force r2 = 0 (stock Movie sb=2 ring depth; avoids 0x42c724 sb=6 exhaustion!)
+ * Tail-calls stock 0x0042C724 with untouched stack & r0/r3/r4..r12/lr. */
     .global cdng_wrap_dmm_alloc
     .thumb_func
 cdng_wrap_dmm_alloc:
@@ -128,11 +128,11 @@ cdng_wrap_dmm_alloc:
     ldr     pc, .Lstock_dmm_alloc
 
     /* Wrapper 3: Replaces 0x43B54C (bl 0x00452A68 inside unconditional 0x43B148 Step 2 StartL2).
-     * Entry state: r0 = r4 = Image*, lr = 0x0043B551 (returns void).
-     * Runs strictly AFTER L1 IRQ completion (eid=0x19) at exact movie frame rate.
-     * Fast path (mode == 0): 0-overhead tail-call directly to stock 0x00452A68.
-     * Active path: calls stock 0x00452A68(Image*) FIRST (starting read-only L2 & updating [Image+0x11f6]),
-     * then calls cdng_cp_publish_frame(Image*) which publishes descriptor+diag & cleans 608 B L1+L2 cache! */
+ * Entry state: r0 = r4 = Image*, lr = 0x0043B551 (returns void).
+ * Runs strictly AFTER L1 IRQ completion (eid=0x19) at exact movie frame rate.
+ * Fast path (mode == 0): 0-overhead tail-call directly to stock 0x00452A68.
+ * Active path: calls stock 0x00452A68(Image*) FIRST (starting read-only L2 & updating [Image+0x11f6]),
+ * then calls cdng_cp_publish_frame(Image*) which publishes descriptor+diag & cleans 608 B L1+L2 cache! */
     .global cdng_wrap_frame_done
     .thumb_func
 cdng_wrap_frame_done:
@@ -171,16 +171,16 @@ cdng_wrap_enc_type:
 
 /* ============================================================================
  * 3. Mainline Bridges in .cp_ext_text (.text.vfx_mlut_bridges)
- *    & Trampolines (.cdng_stream):
- *    - cdng_bridge_enc_type (36 B cold-boot-safe gate for 0x0043AF50 str.w r1, [fp, r0])
- *    - CMD 0x4000 chain bridges (16 B): hsb -> cdng -> dcal -> og_gate -> stock
+ * & Trampolines (.cdng_stream):
+ * - cdng_bridge_enc_type (36 B cold-boot-safe gate for 0x0043AF50 str.w r1, [fp, r0])
+ * - CMD 0x4000 chain bridges (16 B): hsb -> cdng -> dcal -> og_gate -> stock
  * ============================================================================ */
     .section .text.vfx_mlut_bridges, "ax", %progbits
     .p2align 2
 
     /* Cold-safe Gate 4 (replaces 0x0043AF50: str.w r1, [fp, r0]):
-     * Stock ENC_TYPE=6 executes inline (0 .cp_ext_stream touches); cold boot (READY_A != 1)
-     * falls back inline without ever jumping to unmapped 0x02AF8000! */
+ * Stock ENC_TYPE=6 executes inline (0 .cp_ext_stream touches); cold boot (READY_A != 1)
+ * falls back inline without ever jumping to unmapped 0x02AF8000! */
     .global cdng_bridge_enc_type
     .type   cdng_bridge_enc_type, %function
     .thumb_func
@@ -203,27 +203,11 @@ cdng_bridge_enc_type:
 .Lwrap_enc_type:
     .word   cdng_wrap_enc_type
 
-    .global cdng_cmd4000_main_bridge
-    .type   cdng_cmd4000_main_bridge, %function
-    .thumb_func
-cdng_cmd4000_main_bridge:
-    ldr.w   pc, 1f
-    .balign 4
-1:  .word   cdng_cmd4000_main_tramp
-
-    .global cdng_cmd4000_pre_bridge
-    .type   cdng_cmd4000_pre_bridge, %function
-    .thumb_func
-cdng_cmd4000_pre_bridge:
-    ldr.w   pc, 1f
-    .balign 4
-1:  .word   cdng_cmd4000_pre_tramp
-
     /* Cold-safe Gate 5 (replaces 0x00A1E628: ldrb.w r1, [r1, #0x7a] in ComputeRequestedShutCycle):
-     * 20 B exact in .cp_ext_text; touches ONLY r1; 0 stack; 0 .cp_ext_stream touches!
-     * Reads r->hdr.flags @ 0x015665B0 (boot-zeroed CP BSS). Returns non-zero (0x10) iff armed
-     * with CDNG_FLAG_HIGH_FR (50p/60p Movie STBY), bypassing Sony's FORCER #2 halver while
-     * preserving stock 24p/25p/30p, slow shutter (req_ss >= 2), and cold-boot safety. */
+ * 20 B exact in .cp_ext_text; touches ONLY r1; 0 stack; 0 .cp_ext_stream touches!
+ * Reads r->hdr.flags @ 0x015665B0 (boot-zeroed CP BSS). Returns non-zero (0x10) iff armed
+ * with CDNG_FLAG_HIGH_FR (50p/60p Movie STBY), bypassing Sony's FORCER #2 halver while
+ * preserving stock 24p/25p/30p, slow shutter (req_ss >= 2), and cold-boot safety. */
     .global cdng_gate_stby_fr
     .type   cdng_gate_stby_fr, %function
     .thumb_func

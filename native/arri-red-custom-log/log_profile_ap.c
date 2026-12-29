@@ -1,41 +1,27 @@
 /* Path C (ARRI LogC3 / AWG3 + RED Log3G10 / RWG) AP Menu, Persistence & Guard Module (PH[28]).
  *
  * Lives in Stage 1C PH[28] RX (0x09400000) / PH[29] RW (0x09420000) to keep PH[26] RX lean:
- *   1. Expanded 5-row ColorGamut_0x9d (PRMID 1439) option table (640 B pure uint32_t, 0 relocs):
- *        [0] 0x0249 (raw=0): S-Gamut3.Cine / S-Log3 (stock exact copy, col19=1)
- *        [1] 0x024a (raw=1): S-Gamut3 / S-Log3      (stock exact copy, col19=1)
- *        [2] 5654   (raw=3): ARRI LogC3 / AWG3      (UXC 0x0204e8ff / 0x0204e900, dis=0x120212)
- *        [3] 5655   (raw=4): RED Log3G10 / RWG      (UXC 0x0204e901 / 0x0204e902, dis=0x120212)
- *        [4] 0x024b (raw=2): "-"                    (stock exact copy, vis=0x111, col19=1)
- *   2. ColorGamut get/set/commit callbacks keeping stock PRMID 1439 STRICTLY in {0, 1, 2}
- *      (ARRI/RED map onto S-Gamut3 carrier raw=1 / alias 0x24a; never writes 3/4 to stock model,
- *      Backup.bin, Inhibit Solver, or MR slots!).
- *   3. Atomic 16-slot MR persistence (/setting/log_profile.bin, schema=2 with v1->v2 migration:
- *      [0]=Movie Normal, [1..3]=Movie Body MR1..3, [4..7]=Movie Card M1..M4,
- *      [8]=S&Q Normal,   [9..11]=S&Q Body MR1..3,  [12..15]=S&Q Card M1..M4)
- *      with cold-boot / STR / MR save & recall hooks chained onto PH[26].
- *   4. Select LUT built-in preset grey-out predicates (0x5111048 s709 & 0x5111050 709(800%))
- *      and Embed LUT File built-in SL3SG3*.cube suppression hook (@ 0x32e1eb8 -> 0x28f76f8).
+ * 1. Expanded 5-row ColorGamut_0x9d (PRMID 1439) option table (640 B pure uint32_t, 0 relocs):
+ * [0] 0x0249 (raw=0): S-Gamut3.Cine / S-Log3 (stock exact copy, col19=1)
+ * [1] 0x024a (raw=1): S-Gamut3 / S-Log3 (stock exact copy, col19=1)
+ * [2] 5654 (raw=3): ARRI LogC3 / AWG3 (UXC 0x0204e8ff / 0x0204e900, dis=0x120212)
+ * [3] 5655 (raw=4): RED Log3G10 / RWG (UXC 0x0204e901 / 0x0204e902, dis=0x120212)
+ * [4] 0x024b (raw=2): "-" (stock exact copy, vis=0x111, col19=1)
+ * 2. ColorGamut get/set/commit callbacks keeping stock PRMID 1439 STRICTLY in {0, 1, 2}
+ * (ARRI/RED map onto S-Gamut3 carrier raw=1 / alias 0x24a; never writes 3/4 to stock model,
+ * Backup.bin, Inhibit Solver, or MR slots!).
+ * 3. Atomic 16-slot MR persistence (/setting/log_profile.bin, schema=2 with v1->v2 migration:
+ * [0]=Movie Normal, [1..3]=Movie Body MR1..3, [4..7]=Movie Card M1..M4,
+ * [8]=S&Q Normal, [9..11]=S&Q Body MR1..3, [12..15]=S&Q Card M1..M4)
+ * with cold-boot / STR / MR save & recall hooks chained onto PH[26].
+ * 4. Select LUT built-in preset grey-out predicates (0x5111048 s709 & 0x5111050 709(800%))
+ * and Embed LUT File built-in SL3SG3*.cube suppression hook (@ 0x32e1eb8 -> 0x28f76f8).
  *
  * Freestanding AArch64 PIC: zero .data, zero .got, zero ABS64 relocs, zero LSE instructions.
  */
+#include "stage1c_util.h"
 #include <stddef.h>
 #include <stdint.h>
-
-/* Linux AArch64 syscalls */
-#define LP_SYS_RENAMEAT  38L
-#define LP_SYS_OPENAT    56L
-#define LP_SYS_CLOSE     57L
-#define LP_SYS_READ      63L
-#define LP_SYS_WRITE     64L
-#define LP_SYS_FSYNC     82L
-
-#define LP_AT_FDCWD      (-100L)
-#define LP_O_RDONLY      0x00000L
-#define LP_O_WRONLY      0x00001L
-#define LP_O_CREAT       0x00040L
-#define LP_O_TRUNC       0x00200L
-#define LP_O_CLOEXEC     0x80000L
 
 #define LP_ALIAS_SG3C    0x0249u
 #define LP_ALIAS_SG3     0x024au
@@ -53,7 +39,7 @@
 #define LP_FILE_SCHEMA     2u
 #define LP_MR_SLOTS_V1     8u
 #define LP_MR_SLOTS        16u         /* [0]=Movie M, [1..3]=Movie Body MR1..3, [4..7]=Movie Card M1..M4,
-                                        * [8]=S&Q M,   [9..11]=S&Q Body MR1..3,  [12..15]=S&Q Card M1..M4 */
+ * [8]=S&Q M, [9..11]=S&Q Body MR1..3, [12..15]=S&Q Card M1..M4 */
 
 typedef struct {
     uint32_t id;
@@ -138,27 +124,12 @@ _Static_assert(sizeof(log_profile_gamut_rows) == 640u, "log_profile_gamut_rows m
 static const uint32_t lp_zero_sel = 0u;
 static const char lp_file_path[] = "/setting/log_profile.bin";
 static const char lp_tmp_path[]  = "/setting/log_profile.tmp";
-static const char lp_dir_path[]  = "/setting";
 
 /* Zero-initialized .bss state in PH[29] RW */
 static volatile uint32_t g_lp_loaded;
 static volatile uint32_t g_lp_io_lock;
 static volatile int32_t  g_lp_cur_slot;
 static uint8_t           g_lp_slots[LP_MR_SLOTS];
-
-static inline long lp_svc(long nr, long a0, long a1, long a2, long a3)
-{
-    register long x8 __asm__("x8") = nr;
-    register long x0 __asm__("x0") = a0;
-    register long x1 __asm__("x1") = a1;
-    register long x2 __asm__("x2") = a2;
-    register long x3 __asm__("x3") = a3;
-    __asm__ volatile("svc #0"
-                     : "+r"(x0)
-                     : "r"(x8), "r"(x1), "r"(x2), "r"(x3)
-                     : "memory", "cc");
-    return x0;
-}
 
 static uint32_t lp_checksum_n(const uint8_t *slots, unsigned count)
 {
@@ -169,15 +140,15 @@ static uint32_t lp_checksum_n(const uint8_t *slots, unsigned count)
 }
 
 /* Map Sony (mr_slot PRM 0x69, mr_sub PRM 0x6c, g_shoot_mode 0x7fdb4b8, g_exposure_mode 0x8002e68) -> 16-slot index:
- *   - Movie Card M1..M4: sub 5..8   -> [4..7]
- *   - S&Q   Card M1..M4: sub 9..12  -> [12..15]
- *   - Movie Body MR1..3: mr  4..6   -> [1..3]
- *   - S&Q   Body MR1..3: mr  7..9   -> [9..11]
- *   - Normal (mr==0, sub==0, Live Movie/S&Q shoot_mode==3 OR Album Playback shoot_mode in {4,5,6},
- *             where Sony preserves g_exposure_mode 0x8002e68 across Playback entry):
- *       g_exposure_mode in {5..9, 15}  -> [0] (Movie Normal M)
- *       g_exposure_mode in {10..14,16} -> [8] (S&Q Normal, matching Sony 0x2e28e20 is_sq mask 0x17c00)
- *   - Still (shoot_mode==2 or Still em {0..4,17..23}) / Timelapse (em 24..29) / INIT/BOOT / other -> -1 */
+ * - Movie Card M1..M4: sub 5..8 -> [4..7]
+ * - S&Q Card M1..M4: sub 9..12 -> [12..15]
+ * - Movie Body MR1..3: mr 4..6 -> [1..3]
+ * - S&Q Body MR1..3: mr 7..9 -> [9..11]
+ * - Normal (mr==0, sub==0, Live Movie/S&Q shoot_mode==3 OR Album Playback shoot_mode in {4,5,6},
+ * where Sony preserves g_exposure_mode 0x8002e68 across Playback entry):
+ * g_exposure_mode in {5..9, 15} -> [0] (Movie Normal M)
+ * g_exposure_mode in {10..14,16} -> [8] (S&Q Normal, matching Sony 0x2e28e20 is_sq mask 0x17c00)
+ * - Still (shoot_mode==2 or Still em {0..4,17..23}) / Timelapse (em 24..29) / INIT/BOOT / other -> -1 */
 static int lp_mr_slot_to_idx(uint32_t mr, uint32_t sub)
 {
     if (sub >= 5u && sub <= 8u)
@@ -217,24 +188,8 @@ static int lp_read_file(uint8_t out_slots[LP_MR_SLOTS])
         lp_mr_file_v1_t v1;
         uint8_t         raw[sizeof(lp_mr_file_t) + 1u];
     } u;
-    long fd = lp_svc(LP_SYS_OPENAT, LP_AT_FDCWD, (long)lp_file_path, LP_O_RDONLY | LP_O_CLOEXEC, 0L);
-    if (fd < 0)
-        return 0;
-    long total = 0L;
-    while (total < (long)sizeof(u.raw)) {
-        long n = lp_svc(LP_SYS_READ, fd, (long)(u.raw + total), (long)sizeof(u.raw) - total, 0L);
-        if (n < 0L) {
-            (void)lp_svc(LP_SYS_CLOSE, fd, 0L, 0L, 0L);
-            return 0;
-        }
-        if (n == 0L)
-            break;
-        total += n;
-    }
-    long closed = lp_svc(LP_SYS_CLOSE, fd, 0L, 0L, 0L);
-    if (closed != 0L)
-        return 0;
-    if (total == (long)sizeof(lp_mr_file_t)) {
+    int total = s1c_read_vfs_bounded(lp_file_path, u.raw, sizeof(lp_mr_file_t));
+    if (total == (int)sizeof(lp_mr_file_t)) {
         if (u.v2.magic != LP_FILE_MAGIC || u.v2.schema != LP_FILE_SCHEMA)
             return 0;
         if (u.v2.check != lp_checksum_n(u.v2.slot, LP_MR_SLOTS))
@@ -243,7 +198,7 @@ static int lp_read_file(uint8_t out_slots[LP_MR_SLOTS])
             out_slots[i] = (u.v2.slot[i] <= 2u) ? u.v2.slot[i] : 0u;
         return 1;
     }
-    if (total == (long)sizeof(lp_mr_file_v1_t)) {
+    if (total == (int)sizeof(lp_mr_file_v1_t)) {
         if (u.v1.magic != LP_FILE_MAGIC || u.v1.schema != LP_FILE_SCHEMA_V1)
             return 0;
         if (u.v1.check != lp_checksum_n(u.v1.slot, LP_MR_SLOTS_V1))
@@ -266,23 +221,7 @@ static void lp_write_file(const uint8_t slots[LP_MR_SLOTS])
         f.slot[i] = (slots[i] <= 2u) ? slots[i] : 0u;
     f.reserved = 0u;
     f.check = lp_checksum_n(f.slot, LP_MR_SLOTS);
-
-    long fd = lp_svc(LP_SYS_OPENAT, LP_AT_FDCWD, (long)lp_tmp_path,
-                     LP_O_WRONLY | LP_O_CREAT | LP_O_TRUNC | LP_O_CLOEXEC, 0600L);
-    if (fd < 0)
-        return;
-    long n = lp_svc(LP_SYS_WRITE, fd, (long)&f, (long)sizeof(f), 0L);
-    long synced = lp_svc(LP_SYS_FSYNC, fd, 0L, 0L, 0L);
-    long closed = lp_svc(LP_SYS_CLOSE, fd, 0L, 0L, 0L);
-    if (n != (long)sizeof(f) || synced != 0L || closed != 0L)
-        return;
-    if (lp_svc(LP_SYS_RENAMEAT, LP_AT_FDCWD, (long)lp_tmp_path, LP_AT_FDCWD, (long)lp_file_path) != 0L)
-        return;
-    long dfd = lp_svc(LP_SYS_OPENAT, LP_AT_FDCWD, (long)lp_dir_path, LP_O_RDONLY | LP_O_CLOEXEC, 0L);
-    if (dfd >= 0) {
-        (void)lp_svc(LP_SYS_FSYNC, dfd, 0L, 0L, 0L);
-        (void)lp_svc(LP_SYS_CLOSE, dfd, 0L, 0L, 0L);
-    }
+    (void)s1c_write_atomic_vfs(lp_tmp_path, lp_file_path, "/setting", &f, sizeof(f), 0600L);
 }
 
 static void lp_ensure_loaded(void)

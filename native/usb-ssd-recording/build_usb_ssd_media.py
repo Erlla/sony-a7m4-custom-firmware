@@ -247,12 +247,16 @@ def patch_shared_library(
             assert va_end <= rx_va, f"existing PT_LOAD overlaps rx_va: {va_end:#x} > {rx_va:#x}"
 
     out = bytearray(stock_raw)
-    out.extend(bytes(rw_off + 0x1000 - len(stock_raw)))
+    out.extend(bytes(rx_off + rx_filesz - len(stock_raw)))
 
+    # Relocate existing PHDRs + append 2 new PT_LOAD entries at rx_off (VA rx_va).
+    # RW PT_LOAD is purely BSS (0 B .data enforced by compile_payload), so emit
+    # p_filesz=0 at p_offset=rx_off (matching live libmpr.so PH[7], saving ~118 KiB flash
+    # while keeping p_vaddr==rw_va, e_phoff, and upin_abi_base identical).
     ph_struct = struct.Struct("<IIQQQQQQ")
     old_phdrs = stock_raw[old_phoff:old_phoff + old_phnum * phentsize]
     new_rx_ph = ph_struct.pack(1, 5, rx_off, rx_va, rx_va, rx_filesz, rx_filesz, 0x10000)
-    new_rw_ph = ph_struct.pack(1, 6, rw_off, rw_va, rw_va, 0x1000, max(0x1000, rw_memsz), 0x10000)
+    new_rw_ph = ph_struct.pack(1, 6, rx_off, rw_va, rw_va, 0, max(0x1000, rw_memsz), 0x10000)
     out[rx_off:rx_off + new_phnum * phentsize] = old_phdrs + new_rx_ph + new_rw_ph
 
     code_file_off = rx_off + rx_code_off_in_seg

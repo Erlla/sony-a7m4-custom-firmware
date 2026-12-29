@@ -62,6 +62,7 @@ FORBIDDEN_LSE_PREFIXES = (
     'ldadd', 'ldclr', 'ldeor', 'ldset', 'ldsmax', 'ldsmin', 'ldumax', 'ldumin',
     'stadd', 'stclr', 'steor', 'stset', 'swp', 'cas',
 )
+FORBIDDEN_RCPC_PREFIXES = ('ldapr',)
 
 COMPILE_FLAGS = [
     '-target', 'aarch64-freestanding-none',
@@ -73,7 +74,7 @@ COMPILE_FLAGS = [
     '-mstrict-align',
     '-mbranch-protection=none',
     '-fpie',
-    '-Os',
+    '-Oz',
     '-g',
     '-std=c11',
     '-Wall', '-Wextra', '-Werror',
@@ -83,6 +84,20 @@ COMPILE_FLAGS = [
     '-ffunction-sections', '-fdata-sections',
     '-fvisibility=hidden',
     '-DSTAGE1C_DREC_4KFF=1',
+    '-DSTAGE1C_SHARED_UTIL=1',
+]
+
+# Selective size optimization profiles:
+#   - OUT:       machine-outliner only (blbt, log_profile, me_dbl_banner, direct_rec_4kff)
+#   - NOINL_OUT: -fno-inline-functions + machine-outliner (sq_custom, ltc_sync, cdng_menu_hooks,
+#                me_dbl_ap, lenswb, usb_ssd, stage1c_util)
+#   - WFM2_COMPILE_FLAGS: untouched for hot LiveView FP TUs (wfm2_ap.c, me_dbl_ghost.c)
+COMPILE_FLAGS_OUT = COMPILE_FLAGS + [
+    '-mllvm', '-enable-machine-outliner=always',
+]
+COMPILE_FLAGS_NOINL_OUT = COMPILE_FLAGS + [
+    '-fno-inline-functions',
+    '-mllvm', '-enable-machine-outliner=always',
 ]
 
 # Waveform V2 AP renderer passes float arguments to ux::gfxeng PLT calls (vec2/set_rect_size),
@@ -1941,22 +1956,23 @@ def compile_stage1c_module(zig_exe: str, work_dir: Path, chain: dict) -> tuple[b
     # and audit every .o for forbidden .rodata/.data or ABS64 relocations before linking!
     me_dbl_ap_dir = DBL_EXP_DIR / 'ap'
     compile_units = [
-        (HERE / 'usb_ssd_ap.c',               'usb_ssd_ap.c',         COMPILE_FLAGS,      HERE),
-        (HERE / 'usb_ssd_hooks.S',            'usb_ssd_hooks.S',      COMPILE_FLAGS,      HERE),
-        (ARRI_RED_DIR / 'log_profile_ap.c',   'log_profile_ap.c',     COMPILE_FLAGS,      ARRI_RED_DIR),
-        (OG_AP_DIR / 'sq_custom_ap.c',        'sq_custom_ap.c',       COMPILE_FLAGS,      OG_AP_DIR),
-        (FF_AP_DIR / 'direct_rec_4kff_ap.c',  'direct_rec_4kff_ap.c', [('-Oz' if f == '-Os' else f) for f in COMPILE_FLAGS] + ['-fno-optimize-sibling-calls'], FF_AP_DIR),
-        (WFM2_DIR / 'wfm2_ap.c',              'wfm2_ap.c',            WFM2_COMPILE_FLAGS, WFM2_DIR),
-        (WFM2_DIR / 'wfm2_ap_hooks.S',        'wfm2_ap_hooks.S',      WFM2_COMPILE_FLAGS, WFM2_DIR),
-        (HSB_DIR / 'hsb_menu_hooks.c',        'hsb_menu_hooks.c',     COMPILE_FLAGS,      HSB_DIR),
-        (CDNG_DIR / 'cdng_menu_hooks.c',      'cdng_menu_hooks.c',    COMPILE_FLAGS,      CDNG_DIR),
-        (CDNG_DIR / 'cdng_menu_hooks.S',      'cdng_menu_hooks.S',    COMPILE_FLAGS,      CDNG_DIR),
-        (me_dbl_ap_dir / 'me_dbl_ghost.c',    'me_dbl_ghost.c',       WFM2_COMPILE_FLAGS, me_dbl_ap_dir),
-        (me_dbl_ap_dir / 'me_dbl_banner.c',   'me_dbl_banner.c',      COMPILE_FLAGS,      me_dbl_ap_dir),
-        (me_dbl_ap_dir / 'me_dbl_ap.c',       'me_dbl_ap.c',          COMPILE_FLAGS,      me_dbl_ap_dir),
-        (LENSWB_DIR / 'lenswb_ap.c',          'lenswb_ap.c',          COMPILE_FLAGS,      LENSWB_DIR),
-        (BLBT_DIR / 'blbt_ap.c',              'blbt_ap.c',            COMPILE_FLAGS,      BLBT_DIR),
-        (LTC_DIR / 'ltc_sync_ap.c',           'ltc_sync_ap.c',        COMPILE_FLAGS,      LTC_DIR),
+        (HERE / 'stage1c_util.c',             'stage1c_util.c',       COMPILE_FLAGS_NOINL_OUT, HERE),
+        (HERE / 'usb_ssd_ap.c',               'usb_ssd_ap.c',         COMPILE_FLAGS_NOINL_OUT, HERE),
+        (HERE / 'usb_ssd_hooks.S',            'usb_ssd_hooks.S',      COMPILE_FLAGS,           HERE),
+        (ARRI_RED_DIR / 'log_profile_ap.c',   'log_profile_ap.c',     COMPILE_FLAGS_OUT,       ARRI_RED_DIR),
+        (OG_AP_DIR / 'sq_custom_ap.c',        'sq_custom_ap.c',       COMPILE_FLAGS_NOINL_OUT, OG_AP_DIR),
+        (FF_AP_DIR / 'direct_rec_4kff_ap.c',  'direct_rec_4kff_ap.c', COMPILE_FLAGS_OUT + ['-fno-optimize-sibling-calls'], FF_AP_DIR),
+        (WFM2_DIR / 'wfm2_ap.c',              'wfm2_ap.c',            WFM2_COMPILE_FLAGS,      WFM2_DIR),
+        (WFM2_DIR / 'wfm2_ap_hooks.S',        'wfm2_ap_hooks.S',      WFM2_COMPILE_FLAGS,      WFM2_DIR),
+        (HSB_DIR / 'hsb_menu_hooks.c',        'hsb_menu_hooks.c',     COMPILE_FLAGS,           HSB_DIR),
+        (CDNG_DIR / 'cdng_menu_hooks.c',      'cdng_menu_hooks.c',    COMPILE_FLAGS_NOINL_OUT, CDNG_DIR),
+        (CDNG_DIR / 'cdng_menu_hooks.S',      'cdng_menu_hooks.S',    COMPILE_FLAGS,           CDNG_DIR),
+        (me_dbl_ap_dir / 'me_dbl_ghost.c',    'me_dbl_ghost.c',       WFM2_COMPILE_FLAGS,      me_dbl_ap_dir),
+        (me_dbl_ap_dir / 'me_dbl_banner.c',   'me_dbl_banner.c',      COMPILE_FLAGS_OUT,       me_dbl_ap_dir),
+        (me_dbl_ap_dir / 'me_dbl_ap.c',       'me_dbl_ap.c',          COMPILE_FLAGS_NOINL_OUT, me_dbl_ap_dir),
+        (LENSWB_DIR / 'lenswb_ap.c',          'lenswb_ap.c',          COMPILE_FLAGS_NOINL_OUT, LENSWB_DIR),
+        (BLBT_DIR / 'blbt_ap.c',              'blbt_ap.c',            COMPILE_FLAGS_OUT,       BLBT_DIR),
+        (LTC_DIR / 'ltc_sync_ap.c',           'ltc_sync_ap.c',        COMPILE_FLAGS_NOINL_OUT, LTC_DIR),
     ]
     forbidden_fp_mnems = (
         'fadd', 'fsub', 'fmul', 'fdiv', 'fmadd', 'fmsub', 'fmov', 'fcmp', 'fcvt',
@@ -1965,6 +1981,8 @@ def compile_stage1c_module(zig_exe: str, work_dir: Path, chain: dict) -> tuple[b
         'addv', 'saddlv', 'uaddlv', 'cmeq', 'cmgt', 'cmge',
     )
     fp_allowed_units = {'wfm2_ap.c', 'wfm2_ap_hooks.S', 'me_dbl_ghost.c'}
+    fp_allowed_funcs: set[str] = set()
+    non_fp_funcs: set[str] = set()
     md_obj = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
 
     def _is_fp_simd_insn(ins) -> bool:
@@ -1981,7 +1999,8 @@ def compile_stage1c_module(zig_exe: str, work_dir: Path, chain: dict) -> tuple[b
     obj_paths = []
     for src_path, src_name, cflags, inc_dir in compile_units:
         obj_p = obj_dir / (src_name + '.o')
-        c_cmd = [zig_exe, 'cc', *cflags, f'-I{inc_dir}', '-c', str(src_path), '-o', str(obj_p)]
+        inc_flags = [f'-I{inc_dir}'] if inc_dir == HERE else [f'-I{inc_dir}', f'-I{HERE}']
+        c_cmd = [zig_exe, 'cc', *cflags, *inc_flags, '-c', str(src_path), '-o', str(obj_p)]
         cres = subprocess.run(c_cmd, capture_output=True, text=True)
         if cres.returncode != 0:
             print(cres.stdout)
@@ -1989,6 +2008,14 @@ def compile_stage1c_module(zig_exe: str, work_dir: Path, chain: dict) -> tuple[b
             raise RuntimeError(f'Zig compile failed for {src_name}')
         oef = ELFFile(io.BytesIO(obj_p.read_bytes()))
         no_fp_unit = src_name not in fp_allowed_units
+        osymtab = oef.get_section_by_name('.symtab')
+        if osymtab is not None:
+            for osym in osymtab.iter_symbols():
+                if osym.name and osym['st_shndx'] != 'SHN_UNDEF' and osym['st_info']['type'] == 'STT_FUNC':
+                    if no_fp_unit:
+                        non_fp_funcs.add(osym.name)
+                    else:
+                        fp_allowed_funcs.add(osym.name)
         for osec in oef.iter_sections():
             if osec['sh_type'] == 'SHT_RELA' and not osec.name.startswith(('.rela.debug', '.rela.eh_frame')):
                 if not osec.name.startswith('.rela.text'):
@@ -2004,9 +2031,14 @@ def compile_stage1c_module(zig_exe: str, work_dir: Path, chain: dict) -> tuple[b
                     mnem = ins.mnemonic.lower()
                     if mnem.startswith(FORBIDDEN_LSE_PREFIXES):
                         raise RuntimeError(f'{src_name} ({osec.name}): forbidden LSE insn @ {ins.address:#x}: {ins.mnemonic} {ins.op_str}')
+                    if mnem.startswith(FORBIDDEN_RCPC_PREFIXES):
+                        raise RuntimeError(f'{src_name} ({osec.name}): forbidden RCPC insn @ {ins.address:#x}: {ins.mnemonic} {ins.op_str}')
                     if no_fp_unit and _is_fp_simd_insn(ins):
                         raise RuntimeError(f'{src_name} ({osec.name}): forbidden FP/SIMD insn @ {ins.address:#x}: {ins.mnemonic} {ins.op_str}')
         obj_paths.append(str(obj_p))
+    overlap_funcs = fp_allowed_funcs & non_fp_funcs
+    if overlap_funcs:
+        raise RuntimeError(f'FP/non-FP symbol name collision: {sorted(overlap_funcs)}')
 
     gc_roots = [
         # Branch hooks + raw instruction hooks
@@ -2065,17 +2097,15 @@ def compile_stage1c_module(zig_exe: str, work_dir: Path, chain: dict) -> tuple[b
         'me_dbl_menu_commit_bypass', 'me_dbl_leaf_disabled_caution_hook',
         'me_dbl_inhibit_caution_get_data_hook', 'me_dbl_inhibit_caution_clear_hook',
         'me_dbl_is_item_disabled_direct_hook',
-        'me_dbl_still_write_finished_cb', 'me_dbl_worker_process_one',
+        'me_dbl_worker_process_one',
         'me_dbl_ap_get_mode', 'me_dbl_ap_get_sm_state', 'me_dbl_ap_get_last_composite_uid',
         'me_dbl_ap_get_last_error', 'me_dbl_ap_get_manual_trigger_count',
         'me_dbl_ap_get_blend_success_count', 'me_dbl_ap_get_ghost_success_count',
-        'me_dbl_ap_get_dcf_update_count',
         'me_dbl_ghost_load_from_file', 'me_dbl_ghost_load_from_mem',
         'me_dbl_ghost_release_buffers', 'me_dbl_ghost_request_hide',
         'me_dbl_ghost_set_armed', 'me_dbl_ghost_set_kill_switch',
         'me_dbl_ghost_set_screen_mgr', 'me_dbl_ghost_is_visible',
-        'me_dbl_ghost_get_state_flags', 'me_dbl_ghost_get_last_plane',
-        'me_dbl_ghost_get_upload_count', 'me_dbl_ghost_get_last_top_sid',
+        'me_dbl_ghost_get_state_flags',
         # Double Exposure OSD Synthesis Status Banner & DCALPRE1 multiplexer
         'me_dbl_dcal_reg_cb_hook', 'me_dbl_pre_present_mux',
         'me_dbl_banner_set_gfxeng', 'me_dbl_banner_ensure_registered',
@@ -2083,7 +2113,7 @@ def compile_stage1c_module(zig_exe: str, work_dir: Path, chain: dict) -> tuple[b
         'me_dbl_banner_show_done', 'me_dbl_banner_show_error',
         'me_dbl_banner_clear', 'me_dbl_banner_check_timeout_ms',
         'me_dbl_banner_get_state', 'me_dbl_banner_get_anim_step',
-        'me_dbl_banner_get_err_code', 'me_dbl_banner_is_registered',
+        'me_dbl_banner_is_registered',
         'me_dbl_banner_get_paint_count',
         # Method 27 (副厂矫正 / lenswb) hooks, menu callbacks & diagnostic exports
         'lenswb_tick_poll', 'lenswb_ap_osal_rx_hook', 'lenswb_ap_handle_rx',
@@ -2108,21 +2138,20 @@ def compile_stage1c_module(zig_exe: str, work_dir: Path, chain: dict) -> tuple[b
         'blbt_leaf_disabled_caution_hook', 'blbt_check_leaf_disabled_caution',
         'blbt_inhibit_caution_get_data_hook', 'blbt_inhibit_caution_clear_hook',
         'blbt_diag_get_boot_done', 'blbt_diag_get_user_en', 'blbt_diag_get_sec',
-        'blbt_diag_get_last_cp_en', 'blbt_diag_get_last_cp_sec', 'blbt_diag_get_cp_synced',
-        'blbt_diag_get_suspended', 'blbt_diag_get_blocked',
+        'blbt_diag_get_cp_synced', 'blbt_diag_get_suspended',
         'blbt_diag_get_last_written_065e', 'blbt_diag_get_persist_dirty',
         # S&Q Policy (sq_custom_ap.c) seams & diagnostics
         'sq_is_true_sq_hook', 'sq_mode_allowed_hook', 'sq_ff_crop_override_hook',
         'sq_on_enter_policy_hook', 'sq_cap_fps_option_disabled_hook',
-        'sq_diag_get_enter_calls', 'sq_diag_get_timelapse_suspends',
-        'sq_diag_get_clamps', 'sq_diag_get_last_clamp_alias',
+        'sq_diag_get_timelapse_suspends',
+        'sq_diag_get_last_clamp_alias',
         # S&Q 9-slot memory hook wrappers & diagnostics
         'sq_slots_save_carrier_hook', 'sq_slots_apply_target_hook',
         'sq_slots_restore_stock_hook', 'sq_slots_set_ff_hook',
         'sq_slots_restore_same_config_hook',
         'sq_diag_get_slot_saves', 'sq_diag_get_slot_restores',
         'sq_diag_get_slot_writes', 'sq_diag_get_slot_loaded',
-        # 3.5K->HD & S&Q clamp hook exports (17 GC roots)
+        # 3.5K->HD & S&Q clamp hook exports
         'sq_og_35k_hd_active_hook', 'sq_35k_hd_sq_active',
         'sq_option_vis_predicate_tail_hook', 'sq_custom_option_disabled_hook',
         'sq_cached_option_visible_hook',
@@ -2132,13 +2161,12 @@ def compile_stage1c_module(zig_exe: str, work_dir: Path, chain: dict) -> tuple[b
         'sq_carrier_ok_clamp_shd_reconcile_hook',
         'sq_carrier_slots_load_hook',
         'sq_diag_get_rec_fps_clamps', 'sq_diag_get_haita_flushes',
-        'sq_diag_get_shd_clamps', 'sq_diag_get_mr_slot_loaded',
-        'sq_diag_get_mr_slot_tag',
-        # Cross-Dial Normal Movie carrier-slot hooks & diagnostics (11 GC roots)
+        'sq_diag_get_mr_slot_loaded', 'sq_diag_get_mr_slot_tag',
+        # Cross-Dial Normal Movie carrier-slot hooks & diagnostics
         'sq_nm_restore_s4k_fps_hook', 'sq_nm_restore_s4k_quality_hook', 'sq_nm_restore_shd_fps_hook',
         'sq_carrier_ok_clamp_shd_deferred_hook', 'sq_idle_tick_cleanup_hook',
         'sq_adapter_submit_park_commit_hook',
-        'sq_diag_get_nm_slot_saves', 'sq_diag_get_nm_slot_restores', 'sq_diag_get_nm_slot_writes',
+        'sq_diag_get_nm_slot_saves', 'sq_diag_get_nm_slot_writes',
         'sq_diag_get_nm_mr_slot_loaded', 'sq_diag_get_nm_mr_slot_tag',
         # Method 30: 3.5mm Mic-In LTC Jam-Sync (ltc_sync_ap.c) hooks, decoder & diagnostics
         'ltc_menu_get', 'ltc_menu_set', 'ltc_menu_disabled',
@@ -2213,32 +2241,29 @@ def compile_stage1c_module(zig_exe: str, work_dir: Path, chain: dict) -> tuple[b
     bss_sz = bss_sec['sh_size'] if bss_sec is not None else 0
     syms = {s.name: s['st_value'] for s in symtab.iter_symbols() if s.name and s['st_value']}
 
-    # Verify Cortex-A53 ARMv8.0 instruction safety (scan all STT_FUNC code ranges)
-    # + strict zero FP/SIMD audit on sq_*, ltc_*, and cdng_* functions!
-    forbidden_fp_mnems = (
-        'fadd', 'fsub', 'fmul', 'fdiv', 'fmadd', 'fmsub', 'fmov', 'fcmp', 'fcvt',
-        'scvtf', 'ucvtf', 'fcvtzs', 'fcvtzu', 'frint', 'fsqrt', 'fabs', 'fneg',
-        'movi', 'dup', 'ins', 'umov', 'smov', 'ld1', 'st1', 'ld2', 'st2',
-        'addv', 'saddlv', 'uaddlv', 'cmeq', 'cmgt', 'cmge',
-    )
+    # Verify Cortex-A53 ARMv8.0 instruction safety (scan ALL linked STT_FUNC code ranges):
+    #   - 0 ARMv8.1 LSE & 0 ARMv8.3 RCPC across EVERY function in PH[28]
+    #   - 0 compiler_rt memcpy/memset/memmove leaks
+    #   - Strict 0 FP/SIMD across EVERY linked function EXCEPT the 2 explicitly-allowed FP TUs
+    #     (wfm2_ap.c / wfm2_ap_hooks.S and me_dbl_ghost.c), catching any compiler_rt NEON leak
+    for forbidden_rt in ('memcpy', 'memset', 'memmove'):
+        if forbidden_rt in syms and RX_VA <= syms[forbidden_rt] < RX_VA + len(code):
+            raise RuntimeError(f'Forbidden compiler_rt symbol linked into PH[28]: {forbidden_rt} @ {syms[forbidden_rt]:#x}')
     md = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
     for s in symtab.iter_symbols():
         if s['st_info']['type'] == 'STT_FUNC' and s['st_size'] > 0:
             va = s['st_value']
             sz = s['st_size']
             if RX_VA <= va and va + sz <= RX_VA + len(code):
-                strict_no_fp = s.name.startswith(('sq_', 'ltc_', 'cdng_', 'drec_'))
+                strict_no_fp = s.name not in fp_allowed_funcs
                 for ins in md.disasm(code[va - RX_VA:va - RX_VA + sz], va):
                     mnem = ins.mnemonic.lower()
                     if mnem.startswith(FORBIDDEN_LSE_PREFIXES):
                         raise RuntimeError(f'Forbidden LSE insn @ {ins.address:#x} ({s.name}): {ins.mnemonic} {ins.op_str}')
-                    if strict_no_fp:
-                        op = ins.op_str.lower()
-                        if mnem.startswith(forbidden_fp_mnems) or any(
-                            tok.startswith(('v', 'q', 'd', 's', 'h')) and len(tok) >= 2 and tok[1].isdigit()
-                            for tok in op.replace(',', ' ').replace('[', ' ').replace(']', ' ').split()
-                        ):
-                            raise RuntimeError(f'Forbidden FP/SIMD insn @ {ins.address:#x} ({s.name}): {ins.mnemonic} {ins.op_str}')
+                    if mnem.startswith(FORBIDDEN_RCPC_PREFIXES):
+                        raise RuntimeError(f'Forbidden RCPC insn @ {ins.address:#x} ({s.name}): {ins.mnemonic} {ins.op_str}')
+                    if strict_no_fp and _is_fp_simd_insn(ins):
+                        raise RuntimeError(f'Forbidden FP/SIMD insn @ {ins.address:#x} ({s.name}): {ins.mnemonic} {ins.op_str}')
 
     return code, bss_sz, syms
 

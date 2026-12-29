@@ -3,8 +3,8 @@
  *
  * Lives in Stage 1C `PH[28]` RX (`0x09400000`) / `PH[29]` RW (`0x09420000`).
  * Compiled with `COMPILE_FLAGS` (`-mgeneral-regs-only`, `-fpie`, `-Wall -Wextra -Werror`):
- *   - ZERO `.data`, ZERO static pointer arrays in `.rodata`, ZERO dynamic relocations,
- *     ZERO LSE atomics, ZERO FP/SIMD instructions, ZERO heap allocations.
+ * - ZERO `.data`, ZERO static pointer arrays in `.rodata`, ZERO dynamic relocations,
+ * ZERO LSE atomics, ZERO FP/SIMD instructions, ZERO heap allocations.
  */
 #include "me_dbl_banner.h"
 #include "../me_dbl_proto.h"
@@ -12,7 +12,7 @@
 #include <stdint.h>
 
 /* =========================================================================
- * 1. External Bindings (resolved via build_stage1c.py linker script; zero GOT)
+ * 1. External Bindings (resolved via build_usb_ssd_ap_uxc.py linker script; zero GOT)
  * ========================================================================= */
 #pragma GCC visibility push(hidden)
 
@@ -37,7 +37,7 @@ extern uint32_t main_dcal_ui_is_open(void);
 #define ME_BANNER_DCALPRE1_MAGIC  UINT64_C(0x4443414C50524531) /* "DCALPRE1" */
 
 #define ME_LANG_EN  0u
-#define ME_LANG_SC  1u  /* PRM 0x75b == 25: Simplified Chinese  */
+#define ME_LANG_SC  1u  /* PRM 0x75b == 25: Simplified Chinese */
 #define ME_LANG_TC  2u  /* PRM 0x75b == 24: Traditional Chinese */
 
 #define ME_PILL_H        36
@@ -625,11 +625,6 @@ uint32_t me_dbl_banner_get_state(void) {
 __attribute__((visibility("default")))
 uint32_t me_dbl_banner_get_anim_step(void) {
     return __atomic_load_n(&g_banner.anim_step, __ATOMIC_ACQUIRE);
-}
-
-__attribute__((visibility("default")))
-int32_t me_dbl_banner_get_err_code(void) {
-    return __atomic_load_n(&g_banner.err_code, __ATOMIC_ACQUIRE);
 }
 
 __attribute__((visibility("default")))

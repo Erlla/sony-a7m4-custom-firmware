@@ -82,7 +82,8 @@ def build_daemon(
             opt = "-O2" if s == "me_dbl_jpeg.c" else "-Os"
             cmd = [
                 zig_exe, "cc", "-target", "aarch64-linux-musl", "-mcpu=cortex_a53",
-                "-std=c99", opt, "-mno-outline-atomics",
+                "-std=c99", opt, "-mno-outline-atomics", "-fno-ident",
+                "-fno-unwind-tables", "-fno-asynchronous-unwind-tables",
                 "-ffunction-sections", "-fdata-sections",
                 "-Wall", "-Wextra", "-Werror",
                 *extra_defs, *inc_flags, "-c", str(HERE / s), "-o", str(obj),
@@ -90,10 +91,13 @@ def build_daemon(
             run_cmd(cmd, env, f"a64 {s}")
             objs.append(str(obj))
 
+        discard_ld = work / "discard_comment.ld"
+        discard_ld.write_text("SECTIONS { /DISCARD/ : { *(.comment) } }\nINSERT AFTER .bss;\n", encoding="utf-8")
         unstripped_elf = work / "me_dbl_daemon.elf"
         run_cmd([
             zig_exe, "cc", "-target", "aarch64-linux-musl", "-mcpu=cortex_a53",
-            "-static", "-Wl,--gc-sections", "-Wl,--build-id=none",
+            "-Os", "-g", "-static", "-Wl,--gc-sections", "-Wl,--build-id=none",
+            f"-Wl,-T,{discard_ld}",
             *objs, "-o", str(unstripped_elf),
         ], env, "a64 link")
         run_cmd([zig_exe, "objcopy", "--strip-all", str(unstripped_elf), str(output)],
@@ -110,6 +114,9 @@ def build_daemon(
         for req in (b"/tmp_wbshd/me_dbl.sock", b"--no-log"):
             if req not in data:
                 raise RuntimeError(f"Missing required literal {req!r} in {output.name}")
+        for bad_bloat in (b"No such file or directory", b"Address already in use"):
+            if bad_bloat in data:
+                raise RuntimeError(f"Unexpected strerror table literal {bad_bloat!r} in {output.name}")
         if no_log:
             for forbidden in (b"[me_dbl", b"me_dbl_daemon.log", b"listening on ", b"rpc op="):
                 if forbidden in data:
@@ -117,6 +124,8 @@ def build_daemon(
 
         neon_verified = False
         lse_count = -1
+        rcpc_count = -1
+        jpeg_accel_audit: dict = {}
         try:
             from elftools.elf.elffile import ELFFile
             with open(output, "rb") as f_s, open(unstripped_elf, "rb") as f_u:
@@ -126,14 +135,27 @@ def build_daemon(
                     raise RuntimeError("me_dbl_daemon must be statically linked")
                 if elf_s.get_section_by_name(".symtab") is not None:
                     raise RuntimeError("me_dbl_daemon must be stripped")
+                if elf_s.get_section_by_name(".comment") is not None:
+                    raise RuntimeError("me_dbl_daemon .comment must be stripped")
+                symtab = elf_u.get_section_by_name(".symtab")
+                all_sym_names = {s.name for s in symtab.iter_symbols() if s.name}
+                forbidden_bloat_syms = {
+                    "printf_core", "__divtf3", "__multf3", "__addtf3", "__subtf3",
+                    "strtoul", "strerror",
+                }
+                leaked_syms = sorted(all_sym_names & forbidden_bloat_syms)
+                if leaked_syms:
+                    raise RuntimeError(
+                        f"Forbidden musl printf/quad-float/strtoul/strerror symbols in {unstripped_elf.name}: {leaked_syms}"
+                    )
                 try:
                     from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
                     md = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
-                    symtab = elf_u.get_section_by_name(".symtab")
+                    sym_map = {s.name: s for s in symtab.iter_symbols() if s.name}
                     text_sec = elf_u.get_section_by_name(".text")
                     text_data = text_sec.data()
                     text_addr = text_sec["sh_addr"]
-                    blend_sym = next(s for s in symtab.iter_symbols() if s.name == "me_dbl_blend_rgb_row")
+                    blend_sym = sym_map["me_dbl_blend_rgb_row"]
                     off = blend_sym["st_value"] - text_addr
                     code = text_data[off:off + blend_sym["st_size"]]
                     mnems = {ins.mnemonic for ins in md.disasm(code, blend_sym["st_value"])}
@@ -142,10 +164,60 @@ def build_daemon(
                         raise RuntimeError(f"Expected NEON blend ops missing: {sorted(mnems)}")
                     lse_prefixes = ("ldadd", "ldclr", "ldeor", "ldset", "ldsmax", "ldsmin",
                                     "ldumax", "ldumin", "swp", "cas")
-                    lse_hits = [ins for ins in md.disasm(text_data, text_addr) if ins.mnemonic.startswith(lse_prefixes)]
+                    rcpc_prefixes = ("ldapr", "ldapur", "stlur")
+                    lse_hits = []
+                    rcpc_hits = []
+                    for ins in md.disasm(text_data, text_addr):
+                        if ins.mnemonic.startswith(lse_prefixes):
+                            lse_hits.append(ins)
+                        elif ins.mnemonic.startswith(rcpc_prefixes):
+                            rcpc_hits.append(ins)
                     lse_count = len(lse_hits)
+                    rcpc_count = len(rcpc_hits)
                     if lse_count != 0:
                         raise RuntimeError(f"Found {lse_count} ARMv8.1 LSE instructions (unsafe on Cortex-A53)")
+                    if rcpc_count != 0:
+                        raise RuntimeError(f"Found {rcpc_count} ARMv8.3 RCPC instructions (unsafe on Cortex-A53)")
+
+                    def _fn_insns(name: str):
+                        s = sym_map.get(name)
+                        if s is None:
+                            raise RuntimeError(f"Missing expected JPEG encoder symbol {name} in {unstripped_elf.name}")
+                        foff = s["st_value"] - text_addr
+                        return list(md.disasm(text_data[foff:foff + s["st_size"]], s["st_value"]))
+
+                    blk_insns = _fn_insns("jenc_encode_block")
+                    blk_div = sum(1 for i in blk_insns if i.mnemonic in ("udiv", "sdiv"))
+                    blk_clz = sum(1 for i in blk_insns if i.mnemonic == "clz")
+                    blk_sqdmulh = sum(1 for i in blk_insns if i.mnemonic == "sqdmulh")
+                    if blk_div != 0:
+                        raise RuntimeError(f"jenc_encode_block still has {blk_div} udiv/sdiv")
+                    if blk_clz < 1:
+                        raise RuntimeError(f"jenc_encode_block missing clz (got {blk_clz})")
+                    if blk_sqdmulh < 1:
+                        raise RuntimeError(f"jenc_encode_block missing NEON sqdmulh (got {blk_sqdmulh})")
+
+                    rows_insns = _fn_insns("jenc_encode_8rows")
+                    rows_ld3 = sum(1 for i in rows_insns if i.mnemonic == "ld3")
+                    rows_vec_narrow = sum(1 for i in rows_insns if i.mnemonic in ("rshrn", "rshrn2", "raddhn", "raddhn2"))
+                    if rows_ld3 < 1:
+                        raise RuntimeError(f"jenc_encode_8rows missing NEON ld3 (got {rows_ld3})")
+                    if rows_vec_narrow < 1:
+                        raise RuntimeError("jenc_encode_8rows missing NEON rshrn/raddhn RGB->YCbCr")
+
+                    th_insns = _fn_insns("thumb_accum_rows")
+                    th_div = sum(1 for i in th_insns if i.mnemonic in ("udiv", "sdiv"))
+                    if th_div != 0:
+                        raise RuntimeError(f"thumb_accum_rows still has {th_div} udiv/sdiv")
+
+                    jpeg_accel_audit = {
+                        "jenc_encode_block_udiv_sdiv": blk_div,
+                        "jenc_encode_block_clz": blk_clz,
+                        "jenc_encode_block_sqdmulh": blk_sqdmulh,
+                        "jenc_encode_8rows_ld3": rows_ld3,
+                        "jenc_encode_8rows_vec_narrow": rows_vec_narrow,
+                        "thumb_accum_rows_udiv_sdiv": th_div,
+                    }
                 except ImportError:
                     pass
         except ImportError:
@@ -177,6 +249,8 @@ def build_daemon(
         "no_log": no_log,
         "neon_blend_ops_verified": neon_verified,
         "lse_atomic_insns": lse_count,
+        "rcpc_insns": rcpc_count,
+        "jpeg_accel_audit": jpeg_accel_audit,
         "sha256": hashlib.sha256(data).hexdigest(),
     }
     if host_meta is not None:

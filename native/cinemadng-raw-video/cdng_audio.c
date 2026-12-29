@@ -1,24 +1,25 @@
 /*
- * CinemaDNG Synchronous 48 kHz 16-bit Stereo BWF WAV Audio Tap (v6.52, AP-only).
+ * CinemaDNG Synchronous 48 kHz 16-bit Stereo BWF WAV Audio Tap (AP-only).
  *
  * Verified against A7M4 av-cam.bin (ADT 0x827F0741 flow[5] FMTCNV), libInfraStreamingUsb.so
  * (StreamingUsbAudioEsMgr @ 0xde90..0xe800), dataflowInfraFramework.so (0x30268..0x31ef8),
  * libInfraFsys.so (Fsys_Seek @ 0x36c58), and appFw.so PLTs.
  *
  * Mandatory safety guardrails enforced:
- *   1. Boot-once dynamic OSAL QIDs (my_adt_qid, my_dmm_qid), NEVER freed (prevents ADT DMM leak).
- *   2. Always send 0x200C/0x1000 BEFORE 0x200C/0x1001; bounded timeouts on all receives (never -1).
- *   3. Unconditional DmmFreeUnit(0x0061003C, 0x0023) + osal_free_msg on EVERY 0x3000 packet.
- *   4. Overflow-safe Dataflow header + PA [0x400000000, 0x500000000) bounds validation before
- *      /dev/mem O_SYNC mmap/copy; re-maps on buff_adr/buff_size change; unmaps + closes on exit.
- *   5. Drop-flag (err_flag < 0) bounded silence pad ((gap_ticks*4/20)/192*192 <= 96000 B),
- *      4-byte stereo alignment, and 32-bit RIFF cap (<= 0xFFFFE000 B).
- *   6. Lazy .wav open ONLY when post-trim PCM bytes > 0 (Audio OFF / ADT timeout -> 0 empty .wav).
- *   7. Reuses single cdng_dev_mem literal in .rodata.cdng_bridge; 0 NEON, 0 LSE, 0 .data, 0 relocs.
+ * 1. Boot-once dynamic OSAL QIDs (my_adt_qid, my_dmm_qid), NEVER freed (prevents ADT DMM leak).
+ * 2. Always send 0x200C/0x1000 BEFORE 0x200C/0x1001; bounded timeouts on all receives (never -1).
+ * 3. Unconditional DmmFreeUnit(0x0061003C, 0x0023) + osal_free_msg on EVERY 0x3000 packet.
+ * 4. Overflow-safe Dataflow header + PA [0x400000000, 0x500000000) bounds validation before
+ * /dev/mem O_SYNC mmap/copy; re-maps on buff_adr/buff_size change; unmaps + closes on exit.
+ * 5. Drop-flag (err_flag < 0) bounded silence pad ((gap_ticks*4/20)/192*192 <= 96000 B),
+ * 4-byte stereo alignment, and 32-bit RIFF cap (<= 0xFFFFE000 B).
+ * 6. Lazy .wav open ONLY when post-trim PCM bytes > 0 (Audio OFF / ADT timeout -> 0 empty .wav).
+ * 7. Reuses single cdng_dev_mem literal in .rodata.cdng_bridge; 0 NEON, 0 LSE, 0 .data, 0 relocs.
  */
 #include "cdng_audio.h"
 #include "cdng_format.h"
 #include "cdng_proto.h"
+#include "ap_common_util.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -80,6 +81,21 @@ _Static_assert((CDNG_AUDIO_RU_CHUNK & 4095u) == 0u && CDNG_AUDIO_RU_CHUNK > CDNG
 #define CDNG_AUD_NR_MMAP           222L
 #define CDNG_AUD_CLOCK_MONOTONIC   1L
 
+#define aud_rd16(p)      cdng_rd16((p))
+#define aud_rd32(p)      cdng_rd32((p))
+#define aud_wr16(p, v)   cdng_wr16((p), (v))
+#define aud_wr32(p, v)   cdng_wr32((p), (v))
+
+#ifdef AP_MAINLINE_SHARED_UTIL
+#define cdng_aud_sys2    cdng_sys2
+#define cdng_aud_sys3    cdng_sys3
+#define cdng_aud_sys4    cdng_sys4
+#define cdng_aud_sys6    cdng_sys6
+#define aud_fast_bzero   cdng_fast_bzero
+#define aud_fast_copy    cdng_fast_copy
+#define aud_rd64         cdng_rd64
+#define aud_monotonic_us cdng_monotonic_us
+#else
 typedef struct {
     int64_t tv_sec;
     int64_t tv_nsec;
@@ -123,11 +139,6 @@ static inline long cdng_aud_sys6(long nr, long a0, long a1, long a2, long a3, lo
     __asm__ volatile ("svc #0" : "+r"(x0) : "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x5), "r"(x8) : "memory");
     return x0;
 }
-
-#define aud_rd16(p)      cdng_rd16((p))
-#define aud_rd32(p)      cdng_rd32((p))
-#define aud_wr16(p, v)   cdng_wr16((p), (v))
-#define aud_wr32(p, v)   cdng_wr32((p), (v))
 
 /* Fast 64-bit GPR zero-fill & unaligned-safe bulk copy (strict-align safe, -mgeneral-regs-only,
  * 0 FP/SIMD, 0 LSE, 0 libc builtins -> ~8x faster 256 KiB RU WAV staging on CPU 0..1!). */
@@ -208,9 +219,6 @@ static void aud_fast_copy(void *dst_v, const void *src_v, size_t n) {
     }
 }
 
-#define aud_bzero(d, n)  aud_fast_bzero((d), (n))
-#define aud_bcopy(d,s,n) aud_fast_copy((d), (s), (n))
-
 static inline uint64_t aud_rd64(const uint8_t *p) {
     return (uint64_t)aud_rd32(p) | ((uint64_t)aud_rd32(p + 4u) << 32);
 }
@@ -223,6 +231,10 @@ static uint64_t aud_monotonic_us(void) {
         return 0u;
     return (uint64_t)ts.tv_sec * 1000000u + (uint64_t)(ts.tv_nsec / 1000L);
 }
+#endif /* AP_MAINLINE_SHARED_UTIL */
+
+#define aud_bzero(d, n)  aud_fast_bzero((d), (n))
+#define aud_bcopy(d,s,n) aud_fast_copy((d), (s), (n))
 
 /* Zero-initialized .bss state (0 .data, 0 static pointers -> 0 relocs!) */
 static uint32_t  cdng_aud_adt_qid;      /* Boot-once ADT reply/notify MSGQ, NEVER freed */
@@ -239,7 +251,12 @@ static uint32_t  cdng_aud_drops;
 static uint32_t  cdng_aud_discont;
 static uint32_t  cdng_aud_status;       /* CDNG_AUDIO_STATUS_* */
 static char      cdng_aud_orig_date[12];/* "YYYY-MM-DD" from live camera RTC (empty -> fallback) */
-static char      cdng_aud_orig_time[12];/* "HH:MM:SS"   from live camera RTC (empty -> fallback) */
+static char      cdng_aud_orig_time[12];/* "HH:MM:SS" from live camera RTC (empty -> fallback) */
+static uint64_t  cdng_aud_tc_samples;   /* 48 kHz BWF TimeReference samples since 00:00:00:00 */
+static uint32_t  cdng_aud_tc_fps_num;   /* Clip TC rate numerator (e.g. 24000, 25000, 30000, 60000) */
+static uint32_t  cdng_aud_tc_fps_den;   /* Clip TC rate denominator (e.g. 1001 or 1000) */
+static uint32_t  cdng_aud_tc_df;        /* 1 = SMPTE 12M DF, 0 = NDF */
+static uint32_t  cdng_aud_tc_valid;     /* 1 = emit TimeReference + iXML chunk; 0 = legacy layout */
 
 /* Audio-thread-local /dev/mem O_SYNC cached mapping (zero cross-thread sharing) */
 static int       cdng_aud_mem_fd;       /* stored as (fd + 1), 0 == closed */
@@ -266,8 +283,8 @@ int cdng_audio_ring_alloc(void) {
     if (va < 0 && va >= -4095L) {
         return 0;
     }
-    /* v6.68: Pre-fault all 1,024 pages (4 MiB, already budgeted in CDNG_MEM_RESERVE_USB_DNG_BYTES)
-     * BEFORE CP arm so mid-clip WAV staging suffers 0 minor page faults on CPU 0..1! */
+    /* Pre-fault all 1,024 pages (4 MiB, already budgeted in CDNG_MEM_RESERVE_USB_DNG_BYTES)
+ * BEFORE CP arm so mid-clip WAV staging suffers 0 minor page faults on CPU 0..1! */
     volatile uint8_t *p = (volatile uint8_t *)va;
     for (size_t off = 0u; off < (size_t)CDNG_AUDIO_RING_BYTES; off += 4096u) {
         p[off] = 0u;
@@ -300,6 +317,24 @@ void cdng_audio_reset_session(void) {
     __atomic_store_n(&cdng_aud_status, CDNG_AUDIO_STATUS_OFF, __ATOMIC_RELEASE);
     aud_bzero(cdng_aud_orig_date, sizeof(cdng_aud_orig_date));
     aud_bzero(cdng_aud_orig_time, sizeof(cdng_aud_orig_time));
+    __atomic_store_n(&cdng_aud_tc_valid, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&cdng_aud_tc_samples, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&cdng_aud_tc_fps_num, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&cdng_aud_tc_fps_den, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&cdng_aud_tc_df, 0u, __ATOMIC_RELEASE);
+}
+
+void cdng_audio_set_timecode(uint64_t tc_samples, uint32_t fps_num, uint32_t fps_den, uint8_t df_active) {
+    if (fps_num == 0u || fps_den == 0u) {
+        __atomic_store_n(&cdng_aud_tc_valid, 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&cdng_aud_tc_samples, 0u, __ATOMIC_RELEASE);
+        return;
+    }
+    __atomic_store_n(&cdng_aud_tc_samples, tc_samples, __ATOMIC_RELAXED);
+    __atomic_store_n(&cdng_aud_tc_fps_num, fps_num, __ATOMIC_RELAXED);
+    __atomic_store_n(&cdng_aud_tc_fps_den, fps_den, __ATOMIC_RELAXED);
+    __atomic_store_n(&cdng_aud_tc_df, df_active ? 1u : 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&cdng_aud_tc_valid, 1u, __ATOMIC_RELEASE);
 }
 
 void cdng_audio_set_orig_datetime(const char *orig_date, const char *orig_time) {
@@ -746,6 +781,26 @@ static void aud_copy_str_pad(uint8_t *dst, size_t max_len, const char *s) {
     }
 }
 
+static size_t aud_xml_put_str(uint8_t *dst, size_t pos, size_t limit, const char *s) {
+    while (*s != '\0' && pos < limit) {
+        dst[pos++] = (uint8_t)(*s++);
+    }
+    return pos;
+}
+
+static size_t aud_xml_put_u32(uint8_t *dst, size_t pos, size_t limit, uint32_t v) {
+    char tmp[12];
+    size_t n = 0u;
+    do {
+        tmp[n++] = (char)('0' + (v % 10u));
+        v /= 10u;
+    } while (v != 0u && n < sizeof(tmp));
+    while (n > 0u && pos < limit) {
+        dst[pos++] = (uint8_t)tmp[--n];
+    }
+    return pos;
+}
+
 size_t cdng_build_bwf_wav_header(uint8_t *buf, size_t cap, uint32_t data_bytes, const char *clip_name) {
     if (!buf || cap < CDNG_WAV_HEADER_BYTES) return 0u;
     if (data_bytes > CDNG_WAV_MAX_DATA_BYTES) data_bytes = CDNG_WAV_MAX_DATA_BYTES;
@@ -757,7 +812,7 @@ size_t cdng_build_bwf_wav_header(uint8_t *buf, size_t cap, uint32_t data_bytes, 
     aud_wr32(buf + 4u, (CDNG_WAV_HEADER_BYTES - 8u) + data_bytes);
     buf[8] = 'W'; buf[9] = 'A'; buf[10] = 'V'; buf[11] = 'E';
 
-    /* 12..621 (610 B): BWF "bext" chunk (8 B header + 602 B payload, TimeReference=0 matching DNG TC) */
+    /* 12..621 (610 B): BWF "bext" chunk (8 B header + 602 B payload, live TimeReference matching DNG TC) */
     buf[12] = 'b'; buf[13] = 'e'; buf[14] = 'x'; buf[15] = 't';
     aud_wr32(buf + 16u, 602u);
     uint8_t *bext = buf + 20u;
@@ -772,8 +827,13 @@ size_t cdng_build_bwf_wav_header(uint8_t *buf, size_t cap, uint32_t data_bytes, 
     aud_copy_str_pad(bext + 288u, 32u,  clip_name ? clip_name : "CDNG_0001");
     aud_copy_str_pad(bext + 320u, 10u,  use_date);
     aud_copy_str_pad(bext + 330u, 8u,   use_time);
-    /* TimeReferenceLow (+338) & TimeReferenceHigh (+342) = 0 -> 00:00:00:00 matching DNG TimeCodes */
-    aud_wr16(bext + 346u, 1u); /* BWF Version 1 */
+    uint32_t tc_valid   = __atomic_load_n(&cdng_aud_tc_valid, __ATOMIC_ACQUIRE);
+    uint64_t tc_samples = tc_valid ? __atomic_load_n(&cdng_aud_tc_samples, __ATOMIC_RELAXED) : 0ULL;
+    uint32_t tc_lo      = (uint32_t)(tc_samples & 0xFFFFFFFFULL);
+    uint32_t tc_hi      = (uint32_t)(tc_samples >> 32);
+    aud_wr32(bext + 338u, tc_lo); /* TimeReferenceLow */
+    aud_wr32(bext + 342u, tc_hi); /* TimeReferenceHigh */
+    aud_wr16(bext + 346u, 1u);    /* BWF Version 1 */
 
     /* 622..645 (24 B): "fmt " chunk (16 B PCM 48000 Hz, 2ch, 16-bit LE) */
     buf[622] = 'f'; buf[623] = 'm'; buf[624] = 't'; buf[625] = ' ';
@@ -785,9 +845,54 @@ size_t cdng_build_bwf_wav_header(uint8_t *buf, size_t cap, uint32_t data_bytes, 
     aud_wr16(buf + 642u, CDNG_WAV_BLOCK_ALIGN);      /* nBlockAlign = 4 */
     aud_wr16(buf + 644u, CDNG_WAV_BITS_PER_SAMPLE);  /* wBitsPerSample = 16 */
 
-    /* 646..4087 (3442 B): "JUNK" pad so "data" payload starts at exact 4096 B sector boundary */
-    buf[646] = 'J'; buf[647] = 'U'; buf[648] = 'N'; buf[649] = 'K';
-    aud_wr32(buf + 650u, 3434u);
+    size_t next_off = 646u;
+    if (tc_valid != 0u) {
+        uint32_t fnum = __atomic_load_n(&cdng_aud_tc_fps_num, __ATOMIC_RELAXED);
+        uint32_t fden = __atomic_load_n(&cdng_aud_tc_fps_den, __ATOMIC_RELAXED);
+        uint32_t df   = __atomic_load_n(&cdng_aud_tc_df, __ATOMIC_RELAXED);
+        if (fnum == 0u || fden == 0u) { fnum = 25000u; fden = 1000u; }
+        if (fden == 1000u && (fnum % 1000u) == 0u) {
+            fnum /= 1000u;
+            fden  = 1u;
+        }
+        /* Carve standard word-aligned iXML chunk out of JUNK padding so "data" stays at 4088! */
+        size_t p = 654u;
+        const size_t lim = 4072u;
+        p = aud_xml_put_str(buf, p, lim,
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+            "<BWFXML><IXML_VERSION>1.52</IXML_VERSION><SPEED><TIMECODE_RATE>");
+        p = aud_xml_put_u32(buf, p, lim, fnum);
+        p = aud_xml_put_str(buf, p, lim, "/");
+        p = aud_xml_put_u32(buf, p, lim, fden);
+        p = aud_xml_put_str(buf, p, lim, "</TIMECODE_RATE><TIMECODE_FLAG>");
+        p = aud_xml_put_str(buf, p, lim, df ? "DF" : "NDF");
+        p = aud_xml_put_str(buf, p, lim,
+            "</TIMECODE_FLAG><FILE_SAMPLE_RATE>48000</FILE_SAMPLE_RATE>"
+            "<AUDIO_BIT_DEPTH>16</AUDIO_BIT_DEPTH>"
+            "<DIGITIZER_SAMPLE_RATE>48000</DIGITIZER_SAMPLE_RATE>"
+            "<TIMESTAMP_SAMPLE_RATE>48000</TIMESTAMP_SAMPLE_RATE>"
+            "<TIMESTAMP_SAMPLES_SINCE_MIDNIGHT_HI>");
+        p = aud_xml_put_u32(buf, p, lim, tc_hi);
+        p = aud_xml_put_str(buf, p, lim,
+            "</TIMESTAMP_SAMPLES_SINCE_MIDNIGHT_HI>"
+            "<TIMESTAMP_SAMPLES_SINCE_MIDNIGHT_LO>");
+        p = aud_xml_put_u32(buf, p, lim, tc_lo);
+        p = aud_xml_put_str(buf, p, lim,
+            "</TIMESTAMP_SAMPLES_SINCE_MIDNIGHT_LO></SPEED></BWFXML>");
+        size_t ixml_len = p - 654u;
+        if ((ixml_len & 1u) != 0u && p < lim) {
+            buf[p++] = ' ';
+            ixml_len++;
+        }
+        buf[646] = 'i'; buf[647] = 'X'; buf[648] = 'M'; buf[649] = 'L';
+        aud_wr32(buf + 650u, (uint32_t)ixml_len);
+        next_off = 654u + ixml_len;
+    }
+
+    /* [next_off..4087]: "JUNK" pad so "data" payload starts at exact 4096 B sector boundary */
+    buf[next_off + 0u] = 'J'; buf[next_off + 1u] = 'U';
+    buf[next_off + 2u] = 'N'; buf[next_off + 3u] = 'K';
+    aud_wr32(buf + next_off + 4u, (uint32_t)(4088u - (next_off + 8u)));
 
     /* 4088..4095 (8 B): "data" chunk header */
     buf[4088] = 'd'; buf[4089] = 'a'; buf[4090] = 't'; buf[4091] = 'a';
@@ -795,6 +900,19 @@ size_t cdng_build_bwf_wav_header(uint8_t *buf, size_t cap, uint32_t data_bytes, 
     return CDNG_WAV_HEADER_BYTES;
 }
 
+#ifdef AP_MAINLINE_SHARED_UTIL
+__attribute__((visibility("hidden")))
+int cdng_fsys_write_all(const cdng_prfile_ctx_t *pctx, void *h, const uint8_t *buf, uint32_t len) {
+    uint32_t off = 0u;
+    while (off < len) {
+        int32_t nw = pctx->write_fn(h, buf + off, len - off);
+        if (nw <= 0) return 0;
+        off += (uint32_t)nw;
+    }
+    return 1;
+}
+#define aud_fsys_write_all cdng_fsys_write_all
+#else
 static int aud_fsys_write_all(const cdng_prfile_ctx_t *pctx, void *h, const uint8_t *buf, uint32_t len) {
     uint32_t off = 0u;
     while (off < len) {
@@ -804,6 +922,7 @@ static int aud_fsys_write_all(const cdng_prfile_ctx_t *pctx, void *h, const uint
     }
     return 1;
 }
+#endif
 
 void cdng_audio_writer_init(cdng_audio_writer_t *w, const char *wav_path, const char *clip_name) {
     if (!w) return;
@@ -898,7 +1017,7 @@ void cdng_audio_writer_drain(cdng_audio_writer_t *w, const cdng_prfile_ctx_t *pc
                 uint64_t t_vid = __atomic_load_n(&cdng_aud_vid0_us, __ATOMIC_ACQUIRE);
                 if (t_vid == 0u) {
                     /* Video frame #0 not yet committed: if stopped during pre-roll (final_flush),
-                     * discard pre-roll audio cleanly and NEVER open an empty/orphan .wav! */
+ * discard pre-roll audio cleanly and NEVER open an empty/orphan .wav! */
                     if (final_flush) {
                         w->sync_done = 1u;
                         __atomic_store_n(&cdng_aud_tail, tail + avail, __ATOMIC_RELEASE);
@@ -935,11 +1054,11 @@ void cdng_audio_writer_drain(cdng_audio_writer_t *w, const cdng_prfile_ctx_t *pc
             /* Guardrail #5: Lazy .wav open ONLY when post-trim PCM bytes > 0! */
             if (avail > 0u && w->data_bytes < CDNG_WAV_MAX_DATA_BYTES) {
                 if (w->ru_align_2m) {
-                    /* v6.67 USB-SSD exact 2 MiB (2,097,152 B) 4 KiB-aligned single-write RU staging:
-                     *   - First 4096 B placeholder header + synced PCM accumulate in page-aligned
-                     *     stage[0..2M) with 0 mid-clip small writes (0 separate 4096 B Fsys_Write!).
-                     *   - Emits ONE single Fsys_Write(h, stage, 2097152) whenever stage fills (~10.92 s),
-                     *     hitting libInfraFsys.so 0x06488c zero-copy PFDRV_lwrite (LCN % 4 == 0 forever!). */
+                    /* USB-SSD exact 2 MiB (2,097,152 B) 4 KiB-aligned single-write RU staging:
+ * - First 4096 B placeholder header + synced PCM accumulate in page-aligned
+ * stage[0..2M) with 0 mid-clip small writes (0 separate 4096 B Fsys_Write!).
+ * - Emits ONE single Fsys_Write(h, stage, 2097152) whenever stage fills (~10.92 s),
+ * hitting libInfraFsys.so 0x06488c zero-copy PFDRV_lwrite (LCN % 4 == 0 forever!). */
                     if (!w->stage_hdr_placed) {
                         (void)cdng_build_bwf_wav_header(stage, CDNG_WAV_HEADER_BYTES, 0u, w->clip_name);
                         w->stage_used       = CDNG_WAV_HEADER_BYTES;

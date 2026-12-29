@@ -65,6 +65,7 @@
     },
     "profile_ui": {
       "cjk_glyph_count": 55,
+      "cjk_glyph_rows": 14,
       "ui_flags": [
         "DCAL_UI_FLAG_BASE_PROFILE",
         "DCAL_UI_FLAG_PROFILE_MOD",

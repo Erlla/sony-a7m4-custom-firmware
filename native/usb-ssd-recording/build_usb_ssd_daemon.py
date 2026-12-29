@@ -38,12 +38,16 @@ FORBIDDEN_NOLOG_STRINGS = (
     b"UASP active:",
     b"READY: /dev/sda",
     b"Auto-retrain",
+    b"No such file or directory",
+    b"Address already in use",
 )
 
 FORBIDDEN_LSE_PREFIXES = (
     "ldadd", "ldclr", "ldeor", "ldset", "ldsmax", "ldsmin", "ldumax", "ldumin",
     "stadd", "stclr", "steor", "stset", "swp", "cas",
 )
+
+FORBIDDEN_RCPC_PREFIXES = ("ldapr", "ldapur", "stlur")
 
 
 def resolve_zig(zig_arg: str) -> str:
@@ -66,61 +70,111 @@ def build_daemon(output: Path, zig: str = "zig", *, no_log: bool = False) -> dic
             "ZIG_LOCAL_CACHE_DIR": str(work / "zig-cache"),
             "ZIG_GLOBAL_CACHE_DIR": str(work / "zig-global-cache"),
         }
-        cmd = [
+        obj_path = work / "usb_ssd_daemon.o"
+        unstripped = work / "usb_ssd_daemon.elf"
+        discard_ld = work / "discard_comment.ld"
+        discard_ld.write_text("SECTIONS { /DISCARD/ : { *(.comment) } }\nINSERT AFTER .bss;\n", encoding="utf-8")
+        compile_cmd = [
             zig_exe, "cc",
             "-target", "aarch64-linux-musl",
             "-mcpu=cortex_a53",
             "-mno-outline-atomics",
-            "-static", "-Os", "-s",
-            "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
+            "-Os", "-fno-ident",
+            "-fno-unwind-tables", "-fno-asynchronous-unwind-tables",
+            "-ffunction-sections", "-fdata-sections",
             "-Wall", "-Wextra", "-Werror",
             f"-I{HERE}",
         ]
         if no_log:
-            cmd.append("-DUSB_SSD_NO_LOG")
-        cmd.extend(["-o", str(output), str(SRC_C)])
-        proc = subprocess.run(cmd, capture_output=True, text=True, env=env, check=False)
+            compile_cmd.append("-DUSB_SSD_NO_LOG")
+        compile_cmd.extend(["-c", str(SRC_C), "-o", str(obj_path)])
+        cproc = subprocess.run(compile_cmd, capture_output=True, text=True, env=env, check=False)
+        if cproc.returncode != 0:
+            sys.stderr.write(cproc.stdout)
+            sys.stderr.write(cproc.stderr)
+            raise RuntimeError(f"zig cc compile failed (rc={cproc.returncode})")
+
+        link_cmd = [
+            zig_exe, "cc",
+            "-target", "aarch64-linux-musl",
+            "-mcpu=cortex_a53",
+            "-Os", "-g", "-static",
+            "-Wl,--gc-sections", "-Wl,--build-id=none",
+            f"-Wl,-T,{discard_ld}",
+            str(obj_path), "-o", str(unstripped),
+        ]
+        proc = subprocess.run(link_cmd, capture_output=True, text=True, env=env, check=False)
         if proc.returncode != 0:
             sys.stderr.write(proc.stdout)
             sys.stderr.write(proc.stderr)
-            raise RuntimeError(f"zig cc failed (rc={proc.returncode})")
+            raise RuntimeError(f"zig cc link failed (rc={proc.returncode})")
 
-    data = output.read_bytes()
-    if data[:5] != b"\x7fELF\x02" or struct.unpack_from("<H", data, 18)[0] != 183:
-        raise RuntimeError("Output is not an ELF64 AArch64 binary")
-    if len(data) > MAX_EXT2_SINGLE_INDIRECT_BYTES:
-        raise RuntimeError(
-            f"usb_ssd_daemon ({len(data)} B) exceeds ext2 single-indirect limit "
-            f"({MAX_EXT2_SINGLE_INDIRECT_BYTES} B)"
-        )
-    if no_log:
-        for forbidden in FORBIDDEN_NOLOG_STRINGS:
-            if forbidden in data:
-                raise RuntimeError(f"Unexpected log string {forbidden!r} in --no-log build {output}")
+        strip_cmd = [zig_exe, "objcopy", "--strip-all", str(unstripped), str(output)]
+        sproc = subprocess.run(strip_cmd, capture_output=True, text=True, env=env, check=False)
+        if sproc.returncode != 0:
+            sys.stderr.write(sproc.stdout)
+            sys.stderr.write(sproc.stderr)
+            raise RuntimeError(f"zig objcopy failed (rc={sproc.returncode})")
 
-    lse_count = -1
-    try:
-        from elftools.elf.elffile import ELFFile
-        with open(output, "rb") as f:
-            ef = ELFFile(f)
-            if any(seg["p_type"] == "PT_INTERP" for seg in ef.iter_segments()):
-                raise RuntimeError("usb_ssd_daemon must be statically linked")
-            try:
-                from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
-                md = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
-                text_sec = ef.get_section_by_name(".text")
-                if text_sec is not None:
-                    lse_hits = [
-                        ins for ins in md.disasm(text_sec.data(), text_sec["sh_addr"])
-                        if ins.mnemonic.startswith(FORBIDDEN_LSE_PREFIXES)
-                    ]
-                    lse_count = len(lse_hits)
-                    if lse_count != 0:
-                        raise RuntimeError(f"Found {lse_count} ARMv8.1 LSE instructions (unsafe on Cortex-A53)")
-            except ImportError:
-                pass
-    except ImportError:
-        pass
+        data = output.read_bytes()
+        if data[:5] != b"\x7fELF\x02" or struct.unpack_from("<H", data, 18)[0] != 183:
+            raise RuntimeError("Output is not an ELF64 AArch64 binary")
+        if len(data) > MAX_EXT2_SINGLE_INDIRECT_BYTES:
+            raise RuntimeError(
+                f"usb_ssd_daemon ({len(data)} B) exceeds ext2 single-indirect limit "
+                f"({MAX_EXT2_SINGLE_INDIRECT_BYTES} B)"
+            )
+        if no_log:
+            for forbidden in FORBIDDEN_NOLOG_STRINGS:
+                if forbidden in data:
+                    raise RuntimeError(f"Unexpected log/strerror string {forbidden!r} in --no-log build {output}")
+
+        lse_count = -1
+        rcpc_count = -1
+        try:
+            from elftools.elf.elffile import ELFFile
+            with open(unstripped, "rb") as f_u:
+                ef_u = ELFFile(f_u)
+                symtab = ef_u.get_section_by_name(".symtab")
+                if symtab is None:
+                    raise RuntimeError(f"Expected .symtab in {unstripped.name}")
+                sym_names = {s.name for s in symtab.iter_symbols() if s.name}
+                bad_syms = {"printf_core", "__divtf3", "__multf3", "__addtf3", "__subtf3", "strtoul", "strtoull"}
+                if no_log:
+                    bad_syms.add("strerror")
+                leaked = sorted(sym_names & bad_syms)
+                if leaked:
+                    raise RuntimeError(f"Forbidden musl symbols in {unstripped.name}: {leaked}")
+            with open(output, "rb") as f:
+                ef = ELFFile(f)
+                if any(seg["p_type"] == "PT_INTERP" for seg in ef.iter_segments()):
+                    raise RuntimeError("usb_ssd_daemon must be statically linked")
+                if ef.get_section_by_name(".comment") is not None:
+                    raise RuntimeError(f".comment not stripped in {output}")
+                if ef.get_section_by_name(".symtab") is not None:
+                    raise RuntimeError(f".symtab not stripped in {output}")
+                try:
+                    from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
+                    md = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
+                    text_sec = ef.get_section_by_name(".text")
+                    if text_sec is not None:
+                        lse_hits = []
+                        rcpc_hits = []
+                        for ins in md.disasm(text_sec.data(), text_sec["sh_addr"]):
+                            if ins.mnemonic.startswith(FORBIDDEN_LSE_PREFIXES):
+                                lse_hits.append(ins)
+                            elif ins.mnemonic.startswith(FORBIDDEN_RCPC_PREFIXES):
+                                rcpc_hits.append(ins)
+                        lse_count = len(lse_hits)
+                        rcpc_count = len(rcpc_hits)
+                        if lse_count != 0:
+                            raise RuntimeError(f"Found {lse_count} ARMv8.1 LSE instructions (unsafe on Cortex-A53)")
+                        if rcpc_count != 0:
+                            raise RuntimeError(f"Found {rcpc_count} ARMv8.3 RCPC instructions (unsafe on Cortex-A53)")
+                except ImportError:
+                    pass
+        except ImportError:
+            pass
 
     return {
         "status": "BUILT_USB_SSD_DAEMON",
@@ -131,6 +185,7 @@ def build_daemon(output: Path, zig: str = "zig", *, no_log: bool = False) -> dic
         "ext2_margin_bytes": MAX_EXT2_SINGLE_INDIRECT_BYTES - len(data),
         "no_log": no_log,
         "lse_atomic_insns": lse_count,
+        "rcpc_insns": rcpc_count,
         "sha256": hashlib.sha256(data).hexdigest(),
     }
 

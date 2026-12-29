@@ -3,11 +3,15 @@
  * after 16 SetMovieParam/EnterRec transactions without a cold reboot.
  *
  * All addresses resolve via PC-relative linker symbols (100% ASLR-safe, zero .data). */
+#include <stddef.h>
 #include <stdint.h>
+#include "ap_common_util.h"
+
+extern void *memset(void *dst, int value, size_t n);
 
 extern unsigned char fj_results_sym[];   /* 0x09311e10: 16 x 0x70 B (struct result_slot) */
 extern unsigned char fj_joined_sym[];    /* 0x093125a0: 16 x 0xe0 B (struct rj_result) */
-extern unsigned char fj_binding_sym[];   /* 0x09312518:  2 x 0x40 B (struct request_binding) */
+extern unsigned char fj_binding_sym[];   /* 0x09312518: 2 x 0x40 B (struct request_binding) */
 extern uint32_t fj_live_fn(const void *origin);
 extern uint32_t fj_same_fn(const void *a, const void *b);
 
@@ -25,35 +29,24 @@ extern uint32_t fj_same_fn(const void *a, const void *b);
 #define FJ_FLAG_DUPLICATE_SET  0x0200u
 #define FJ_DEAD_MASK           (FJ_FLAG_SOURCE_EXPIRED | FJ_FLAG_CANCELLED | FJ_FLAG_DESTROYED)
 
-static inline uint32_t rd32(const unsigned char *p, uint32_t off)
-{
-    uint32_t v;
-    __builtin_memcpy(&v, p + off, sizeof(v));
-    return v;
-}
-
+#define rd32(p, off)      ap_util_rd32_le((p) + (off))
+#define wr32(p, off, v)   ap_util_wr32_le((p) + (off), (v))
+#define zero_bytes(p, n)  memset((p), 0, (n))
+#ifdef AP_MAINLINE_SHARED_UTIL
+#define rd64(p, off)      cdng_rd64((p) + (off))
+#define wr64(p, off, v)   cdng_wr64((p) + (off), (v))
+#else
 static inline uint64_t rd64(const unsigned char *p, uint32_t off)
 {
-    uint64_t v;
-    __builtin_memcpy(&v, p + off, sizeof(v));
-    return v;
-}
-
-static inline void wr32(unsigned char *p, uint32_t off, uint32_t v)
-{
-    __builtin_memcpy(p + off, &v, sizeof(v));
+    return (uint64_t)ap_util_rd32_le(p + off) | ((uint64_t)ap_util_rd32_le(p + off + 4u) << 32);
 }
 
 static inline void wr64(unsigned char *p, uint32_t off, uint64_t v)
 {
-    __builtin_memcpy(p + off, &v, sizeof(v));
+    ap_util_wr32_le(p + off, (uint32_t)v);
+    ap_util_wr32_le(p + off + 4u, (uint32_t)(v >> 32));
 }
-
-static void zero_bytes(unsigned char *p, uint32_t n)
-{
-    for (uint32_t i = 0; i < n; ++i)
-        p[i] = 0u;
-}
+#endif
 
 static uint32_t slot_pinned_by_binding(uint32_t slot)
 {

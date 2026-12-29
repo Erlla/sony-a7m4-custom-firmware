@@ -1,40 +1,43 @@
 /*
- * ltc_sync_ap.c — Freestanding AArch64 AP Module:
+ * ltc_sync_ap.c — Freestanding AArch64 AP Module for Part C:
  * 3.5mm Mic-In One-Shot SMPTE 12M LTC Timecode Jam-Sync (Sony ILCE-7M4 6.02).
  *
  * Deployed into Stage 1C PH[28] RX (0x09400000) / PH[29] RW (0x09420000), AP-only:
- *   - CP +0 B, av-cam.bin +0 B, 0 new ext2 files/inodes, 0 background daemons.
- *   - 0.00% idle CPU & 0 B idle mmap (short-lived pthread spawned strictly on OK click).
- *   - Strictly compiled freestanding PIC (-mcpu=cortex_a53-neon-fp_armv8 -mgeneral-regs-only
- *     -mno-outline-atomics -mstrict-align -fpie -Os/-O2 -Wall -Wextra -Werror):
- *     0 .data, 0 relocs, 0 ARMv8.1 LSE atomics, 0 FP/SIMD, 0 libc dependencies.
+ * - CP +0 B, av-cam.bin +0 B, 0 new ext2 files/inodes, 0 background daemons.
+ * - 0.00% idle CPU & 0 B idle mmap (short-lived pthread spawned strictly on OK click).
+ * - Strictly compiled freestanding PIC (-mcpu=cortex_a53-neon-fp_armv8 -mgeneral-regs-only
+ * -mno-outline-atomics -mstrict-align -fpie -Os/-O2 -Wall -Wextra -Werror):
+ * 0 .data, 0 relocs, 0 ARMv8.1 LSE atomics, 0 FP/SIMD, 0 libc dependencies.
  *
  * Mandatory safety guardrails enforced:
- *   1. Boot-once 3 dynamic OSAL QIDs (adt_qid, dmm_qid, bb_qid), NEVER freed.
- *   2. Bounded timeouts on ALL OSAL receives (300-500 ms; NEVER infinite -1).
- *   3. Exact cdng_audio.c ADT flow[5] sequence: pre-drain -> 0x1000 -> 0x1001(1) ->
- *      overflow-safe PA [0x400000000, 0x500000000) /dev/mem O_SYNC mmap -> unconditional
- *      DmmFreeUnit(0x0061003C, 0x0023) + osal_free_msg on EVERY 0x3000 -> 0x1001(0) STOP ->
- *      final 64-msg drain -> munmap + close(/dev/mem).
- *   4. Audio front-end auto-assist (0x0322 OutPinMute, 0x033f Wind NR, 0x0339 RecLevel < 4)
- *      unconditionally saved & restored on BOTH success AND timeout/error/Warm Suspend abort.
- *   5. Strict conflict guards (CinemaDNG REC, Movie/S&Q REC, USB Streaming, non-Movie/S&Q
- *      Standby, double-click, Warm Suspend) checked in menu_disabled, on click, and right
- *      before UIPC 0x200d / 0x0404.
- *   6. Dual-channel (L & R independently decoded) fixed-point SMPTE 12M bi-phase mark
- *      decoder (23.976/24/25/29.97/29.97DF/30, 50p 0..24, 60p 0..29), consecutive-2-frame
- *      monotonic verification, sample_idx + 960 kHz cre_time jitter-cancelled latency
- *      compensation, nanosleep frame-edge alignment, and UIPC 0x200d (0x400/0x401/0x402/0x404)
- *      + PRM sync under recursive lock 0x02ee71e8/0x02ee6ec4.
+ * 1. Boot-once 3 dynamic OSAL QIDs (adt_qid, dmm_qid, bb_qid), NEVER freed.
+ * 2. Bounded timeouts on ALL OSAL receives (300-500 ms; NEVER infinite -1).
+ * 3. Exact cdng_audio.c ADT flow[5] sequence: pre-drain -> 0x1000 -> 0x1001(1) ->
+ * overflow-safe PA [0x400000000, 0x500000000) /dev/mem O_SYNC mmap -> unconditional
+ * DmmFreeUnit(0x0061003C, 0x0023) + osal_free_msg on EVERY 0x3000 -> 0x1001(0) STOP ->
+ * final 64-msg drain -> munmap + close(/dev/mem).
+ * 4. Audio front-end auto-assist (0x0322 OutPinMute, 0x033f Wind NR, 0x0339 RecLevel < 4)
+ * unconditionally saved & restored on BOTH success AND timeout/error/Warm Suspend abort.
+ * 5. Strict conflict guards (CinemaDNG REC, Movie/S&Q REC, USB Streaming, non-Movie/S&Q
+ * Standby, double-click, Warm Suspend) checked in menu_disabled, on click, and right
+ * before UIPC 0x200d / 0x0404.
+ * 6. Dual-channel (L & R independently decoded) fixed-point SMPTE 12M bi-phase mark
+ * decoder (23.976/24/25/29.97/29.97DF/30, 50p 0..24, 60p 0..29), consecutive-2-frame
+ * monotonic verification, sample_idx + 960 kHz cre_time jitter-cancelled latency
+ * compensation, nanosleep frame-edge alignment, and UIPC 0x200d (0x400/0x401/0x402/0x404)
+ * + PRM sync under recursive lock 0x02ee71e8/0x02ee6ec4.
  */
 /* Strictly enforce zero FP/SIMD registers & instructions even when built with
- * build_stage1c.py's -mcpu=cortex_a53-neon-fp_armv8 (where Zig's +aes/+sha2
+ * build_usb_ssd_ap_uxc.py's -mcpu=cortex_a53-neon-fp_armv8 (where Zig's +aes/+sha2
  * features otherwise re-enable NEON/FP in LLVM 19!) or -O2 -mcpu=generic. */
 #if defined(__clang__) && defined(__aarch64__)
 #pragma clang attribute push (__attribute__((target("no-neon,no-fp-armv8,no-sha2,no-aes"))), apply_to = function)
 #endif
 
 #include "ltc_sync_ap.h"
+#ifdef STAGE1C_SHARED_UTIL
+#include "stage1c_util.h"
+#endif
 #include <stddef.h>
 #include <stdint.h>
 
@@ -99,7 +102,7 @@ extern void                    *ltc_prm_tc_mode_meta(void);             /* 0x028
 extern volatile uint32_t       *ltc_prm_scr1003_refresh_ptr(void);      /* 0x02916fa8 (PRM 0x1b83 @ 0x08059970) */
 extern void                    *ltc_prm_scr1003_refresh_meta(void);     /* 0x02916fbc (0x08059978, +0x08 shadow ptr) */
 
-/* Sony hardware RTC (udate_get_date_time; live TC fetched via CP 0xE9 "LTCT") */
+/* Item 3: Sony hardware RTC (udate_get_date_time; live TC fetched via CP 0xE9 "LTCT") */
 extern int32_t                  ltc_udate_get_date_time(ltc_ds_date_time_t *out); /* 0x03797334 -> 0x03796df8 (0 == OK) */
 
 /* Native Caution / MenuDB / Repaint helpers & Stage 1C chains */
@@ -149,6 +152,7 @@ typedef struct {
     int64_t tv_nsec;
 } ltc_timespec_t;
 
+#ifndef STAGE1C_SHARED_UTIL
 static inline long ltc_sys2(long nr, long a0, long a1) {
     register long x8 __asm__("x8") = nr;
     register long x0 __asm__("x0") = a0;
@@ -156,6 +160,7 @@ static inline long ltc_sys2(long nr, long a0, long a1) {
     __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1) : "memory");
     return x0;
 }
+#endif
 
 static inline long ltc_sys3(long nr, long a0, long a1, long a2) {
     register long x8 __asm__("x8") = nr;
@@ -188,6 +193,16 @@ static inline long ltc_sys6(long nr, long a0, long a1, long a2, long a3, long a4
     return x0;
 }
 
+#ifdef STAGE1C_SHARED_UTIL
+#define ltc_memzero s1c_memzero
+#define ltc_memcpy  s1c_memcpy
+#define ltc_sleep_us s1c_sleep_us
+
+static uint64_t ltc_monotonic_us(void) {
+    uint64_t us = 0ULL;
+    return s1c_monotonic_us(&us) ? us : 0ULL;
+}
+#else
 static __attribute__((noinline)) void ltc_memzero(void *dst, size_t n) {
     uint8_t *p = (uint8_t *)dst;
     for (size_t i = 0u; i < n; i++) p[i] = 0u;
@@ -216,6 +231,7 @@ static void ltc_sleep_us(uint32_t us) {
     req.tv_nsec = (int64_t)(us % 1000000u) * 1000L;
     (void)ltc_sys2(LTC_NR_NANOSLEEP, (long)&req, 0L);
 }
+#endif
 
 /* Pure uint32_t caution table (ZERO pointers -> ZERO relocs under -fpie!) */
 static const uint32_t ltc_caution_sids[6][4] = {
@@ -284,7 +300,7 @@ typedef struct {
     /* Worker-exclusive dual-channel decoder (placed in PH[29] .bss -> zero stack bloat!) */
     ltc_dual_dec_t    dec;
 
-    /* Automatic Free-Run TC Catch-Up on S&Q Exit */
+    /* Item 3: Automatic Free-Run TC Catch-Up on S&Q Exit */
     volatile uint32_t  sq_tc_lock;              /* Leaf RAM lock for tracked/anchor state */
     volatile uint32_t  sq_tc_state;             /* ltc_sq_tc_state_e */
     volatile uint32_t  sq_tc_worker_op;         /* ltc_sq_tc_worker_op_e */
@@ -447,10 +463,10 @@ static void ltc_snapshot_camera_prms(ltc_cam_snapshot_t *out) {
     out->is_sq = ltc_is_sq_exp_mode(em) ? 1u : 0u;
 
     /* Determine active Movie/S&Q base TC rate (24 / 25 / 30):
-     *   PAL (ntsc == 1) -> always 25 (covers 25p, 50p, 100p).
-     *   NTSC (ntsc == 0) in S&Q -> query Sony's native S&Q Rec FPS helper 0x01930488
-     *     (which reads S&Q format 0x01c16870 + S&Q Rec FPS PRMs 0x028f4548..0x028f4638).
-     *   NTSC (ntsc == 0) in Movie -> inspect active Movie format's frame-rate PRM. */
+ * PAL (ntsc == 1) -> always 25 (covers 25p, 50p, 100p).
+ * NTSC (ntsc == 0) in S&Q -> query Sony's native S&Q Rec FPS helper 0x01930488
+ * (which reads S&Q format 0x01c16870 + S&Q Rec FPS PRMs 0x028f4548..0x028f4638).
+ * NTSC (ntsc == 0) in Movie -> inspect active Movie format's frame-rate PRM. */
     if (ntsc == 1u) {
         out->cam_base_fps = 25u;
     } else if (out->is_sq != 0u) {
@@ -518,7 +534,7 @@ static void ltc_write_prm_u32_synced(volatile uint32_t *val_ptr, void *meta_ptr,
     }
     if (changed) {
         /* Matches stock TC setters 0x01ca8648/0x01ca873c/0x01ca8830 verbatim:
-         * queue NVRAM deque (0x0256d4ec) AND dispatch AP PRM observers (0x0256c714). */
+ * queue NVRAM deque (0x0256d4ec) AND dispatch AP PRM observers (0x0256c714). */
         ltc_stock_prm_notify(prm_id);
         ltc_stock_prm_observer_notify(prm_id);
     }
@@ -527,7 +543,7 @@ static void ltc_write_prm_u32_synced(volatile uint32_t *val_ptr, void *meta_ptr,
 
 /* =========================================================================
  * 5. Fixed-Point Dual-Channel SMPTE 12M Bi-Phase Mark LTC Decoder
- *    (Pure integer, zero FP/SIMD, zero heap, polarity-invariant)
+ * (Pure integer, zero FP/SIMD, zero heap, polarity-invariant)
  * ========================================================================= */
 static uint32_t ltc_seed_bit_len_q8(uint32_t fps_base) {
     if (fps_base == 24u) return 6400u; /* 25.000 samp/bit @ 48 kHz */
@@ -638,9 +654,9 @@ static int ltc_ch_push_bit(ltc_ch_dec_t *c, uint32_t bit, uint8_t ch_idx,
     }
 
     /* Consecutive-2-frame monotonic verification:
-     *   - bits_since_prev in [79..81]
-     *   - prev.df == curr.df
-     *   - tc_step(prev, fps_base, df) == curr (with exact 29.97 DF minute rollover!) */
+ * - bits_since_prev in [79..81]
+ * - prev.df == curr.df
+ * - tc_step(prev, fps_base, df) == curr (with exact 29.97 DF minute rollover!) */
     if (c->have_prev &&
         c->bits_since_prev >= 79u && c->bits_since_prev <= 81u &&
         c->prev_tc.df == curr.df) {
@@ -763,15 +779,17 @@ static int ltc_ch_feed_sample(ltc_ch_dec_t *c, int32_t sample, uint8_t ch_idx,
     return ltc_ch_push_bit(c, 1u, ch_idx, sample_idx, out_hit);
 }
 
-__attribute__((visibility("default")))
-int ltc_decoder_feed_pcm16(ltc_dual_dec_t *dec, const int16_t *interleaved_lr,
-                           uint32_t stereo_frames, ltc_decode_hit_t *out_hit) {
-    if (!dec || !interleaved_lr || stereo_frames == 0u) return 0;
-    const uint8_t *raw = (const uint8_t *)interleaved_lr;
+static int ltc_decoder_feed_pcm_common(ltc_dual_dec_t *dec, const uint8_t *raw,
+                                       uint32_t stereo_frames, int is_24bit,
+                                       ltc_decode_hit_t *out_hit) {
+    if (!dec || !raw || stereo_frames == 0u) return 0;
+    size_t stride = is_24bit ? 6u : 4u;
+    size_t off_l  = is_24bit ? 1u : 0u;
+    size_t off_r  = is_24bit ? 4u : 2u;
     for (uint32_t i = 0u; i < stereo_frames; i++) {
-        const uint8_t *p = raw + (size_t)i * 4u;
-        int32_t sl = (int16_t)ltc_rd16_le(p + 0u);
-        int32_t sr = (int16_t)ltc_rd16_le(p + 2u);
+        const uint8_t *p = raw + (size_t)i * stride;
+        int32_t sl = (int16_t)ltc_rd16_le(p + off_l);
+        int32_t sr = (int16_t)ltc_rd16_le(p + off_r);
         if (ltc_ch_feed_sample(&dec->ch[0], sl, 0u, i, out_hit)) return 1;
         if (ltc_ch_feed_sample(&dec->ch[1], sr, 1u, i, out_hit)) return 1;
     }
@@ -779,18 +797,15 @@ int ltc_decoder_feed_pcm16(ltc_dual_dec_t *dec, const int16_t *interleaved_lr,
 }
 
 __attribute__((visibility("default")))
+int ltc_decoder_feed_pcm16(ltc_dual_dec_t *dec, const int16_t *interleaved_lr,
+                           uint32_t stereo_frames, ltc_decode_hit_t *out_hit) {
+    return ltc_decoder_feed_pcm_common(dec, (const uint8_t *)interleaved_lr, stereo_frames, 0, out_hit);
+}
+
+__attribute__((visibility("default")))
 int ltc_decoder_feed_pcm24(ltc_dual_dec_t *dec, const uint8_t *interleaved_lr24,
                            uint32_t stereo_frames, ltc_decode_hit_t *out_hit) {
-    if (!dec || !interleaved_lr24 || stereo_frames == 0u) return 0;
-    for (uint32_t i = 0u; i < stereo_frames; i++) {
-        const uint8_t *p = interleaved_lr24 + (size_t)i * 6u;
-        /* Downconvert 24-bit LE (3 B/sample) to top 16 bits [1],[2] */
-        int32_t sl = (int16_t)((uint16_t)p[1] | ((uint16_t)p[2] << 8u));
-        int32_t sr = (int16_t)((uint16_t)p[4] | ((uint16_t)p[5] << 8u));
-        if (ltc_ch_feed_sample(&dec->ch[0], sl, 0u, i, out_hit)) return 1;
-        if (ltc_ch_feed_sample(&dec->ch[1], sr, 1u, i, out_hit)) return 1;
-    }
-    return 0;
+    return ltc_decoder_feed_pcm_common(dec, interleaved_lr24, stereo_frames, 1, out_hit);
 }
 
 /* =========================================================================
@@ -816,8 +831,8 @@ void ltc_compute_target_tc(const ltc_tc_t *curr, uint32_t sample_idx, uint32_t p
     uint32_t eff_bl_q8 = (bit_len_q8 != 0u) ? bit_len_q8 : ltc_seed_bit_len_q8(curr->fps_base);
     uint32_t t_frame_us = ltc_frame_duration_us(curr->fps_base, curr->df, eff_bl_q8);
     /* Advance k = 1 + total_delay_us / T_frame_us so target_us = k * T_frame_us > total_delay_us.
-     * Sleeping `lead = target_us - total_delay_us` lands UIPC 0x0404 at T0 + k * T_frame,
-     * which is the exact start of TC_curr + k + 1 (CP 0x001bf4c2 latches directly without +1!). */
+ * Sleeping `lead = target_us - total_delay_us` lands UIPC 0x0404 at T0 + k * T_frame,
+ * which is the exact start of TC_curr + k + 1 (CP 0x001bf4c2 latches directly without +1!). */
     uint64_t k = 1ULL + (total_delay_us / (uint64_t)t_frame_us);
     if (k > 60ULL) k = 60ULL; /* sanity cap (2 s) */
 
@@ -826,7 +841,7 @@ void ltc_compute_target_tc(const ltc_tc_t *curr, uint32_t sample_idx, uint32_t p
     ltc_tc_t send_tc = ltc_tc_step_n(*curr, (uint32_t)(k + 1ULL));
 
     /* Cross-FPS safety (50p -> base 25, 60p -> base 30 match 1:1 with 25/30 LTC;
-     * mismatched LTC rate e.g. 30 fps LTC into 24p camera rescales FF cleanly). */
+ * mismatched LTC rate e.g. 30 fps LTC into 24p camera rescales FF cleanly). */
     if (cam_base_fps != 24u && cam_base_fps != 25u && cam_base_fps != 30u) {
         cam_base_fps = send_tc.fps_base;
     }
@@ -842,8 +857,8 @@ void ltc_compute_target_tc(const ltc_tc_t *curr, uint32_t sample_idx, uint32_t p
     }
 
     /* CP SET_TIMECODE_PRESET (cpapp-b.bin 0x001bf51e -> 0x005fd0c2) rounds 24p FF up to
-     * multiples of 4 (0/4/8/12/16/20) whenever codec != 4. Advance <= 3 camera frames so
-     * (send_tc.ff & 3) == 0 unconditionally (<= 125 ms extra wait, 0 silent CP rounding!). */
+ * multiples of 4 (0/4/8/12/16/20) whenever codec != 4. Advance <= 3 camera frames so
+ * (send_tc.ff & 3) == 0 unconditionally (<= 125 ms extra wait, 0 silent CP rounding!). */
     if (send_tc.fps_base == 24u && (send_tc.ff & 3u) != 0u) {
         uint32_t align_frame_us = (curr->fps_base == 24u)
             ? t_frame_us
@@ -1243,7 +1258,20 @@ static int ltc_cp_get_tc_rpc(ltc_cp_get_tc_rep_t *out_rep, uint64_t *out_rx_mono
     if (ltc_plt_osal_alloc(LTC_CP_IPC_QUEUE, &msg, LTC_CP_GET_TC_REQ_BYTES, 1u) != 0 || !msg) {
         return 0;
     }
+#ifdef STAGE1C_SHARED_UTIL
+    {
+        uint8_t *req_b = (uint8_t *)msg;
+        req_b[0] = (uint8_t)LTC_CP_IPC_TAG;
+        req_b[1] = (uint8_t)LTC_CP_IPC_VER;
+        req_b[2] = (uint8_t)LTC_CP_OP_GET_TC_REQ;
+        req_b[3] = 0u;
+        ltc_wr32_le(req_b + 4u,  LTC_CP_IPC_MAGIC);
+        ltc_wr32_le(req_b + 8u,  seq);
+        ltc_wr32_le(req_b + 12u, s1c_fnv1a32_skip12(req_b, LTC_CP_GET_TC_REQ_BYTES));
+    }
+#else
     ltc_cp_encode_get_tc_req((uint8_t *)msg, seq);
+#endif
     (void)ltc_plt_osal_set_src(msg, g_ltc.tc_qid);
     if (ltc_plt_osal_send(LTC_CP_IPC_QUEUE, msg) != 0) {
         (void)ltc_plt_osal_free(LTC_CP_IPC_QUEUE, msg);
@@ -1260,7 +1288,7 @@ static int ltc_cp_get_tc_rpc(ltc_cp_get_tc_rep_t *out_rep, uint64_t *out_rx_mono
         }
         uint32_t rem  = LTC_CP_GET_TC_TMO_MS - waited;
         /* If Warm Suspend hit mid-RPC, do one 0-ms non-blocking check for an already-arrived
-         * reply before returning immediately (0 ms suspend latency, 0 leaked replies!). */
+ * reply before returning immediately (0 ms suspend latency, 0 leaked replies!). */
         uint32_t step = (susp != 0u) ? 0u : ((rem > LTC_CP_GET_TC_POLL_MS) ? LTC_CP_GET_TC_POLL_MS : rem);
         void *rep = 0;
         int32_t rc = ltc_plt_osal_rcv_tmo(g_ltc.tc_qid, &rep, step);
@@ -1275,7 +1303,26 @@ static int ltc_cp_get_tc_rpc(ltc_cp_get_tc_rep_t *out_rep, uint64_t *out_rx_mono
         }
         ltc_cp_get_tc_rep_t parsed;
         ltc_memzero(&parsed, sizeof(parsed));
+#ifdef STAGE1C_SHARED_UTIL
+        int dec = 0;
+        {
+            const uint8_t *rb = (const uint8_t *)rep;
+            if (rb[0] == (uint8_t)LTC_CP_IPC_TAG &&
+                rb[1] == (uint8_t)LTC_CP_IPC_VER &&
+                rb[2] == (uint8_t)LTC_CP_OP_GET_TC_REP &&
+                ltc_rd32_le(rb + 4u) == LTC_CP_IPC_MAGIC &&
+                ltc_rd32_le(rb + 8u) == seq &&
+                ltc_rd32_le(rb + 12u) == s1c_fnv1a32_skip12(rb, LTC_CP_GET_TC_REP_BYTES)) {
+                ltc_memcpy(&parsed, rb, LTC_CP_GET_TC_REP_BYTES);
+                parsed.half_step &= 1u;
+                dec = (parsed.valid == 1u &&
+                       parsed.hh < 24u && parsed.mm < 60u &&
+                       parsed.ss < 60u && parsed.ff < 30u) ? 1 : -1;
+            }
+        }
+#else
         int dec = ltc_cp_decode_get_tc_rep((const uint8_t *)rep, LTC_CP_GET_TC_REP_BYTES, seq, &parsed);
+#endif
         (void)ltc_plt_osal_free(g_ltc.tc_qid, rep);
         if (dec == 1) {
             ltc_memcpy(out_rep, &parsed, sizeof(*out_rep));
@@ -1388,9 +1435,9 @@ static int ltc_process_adt_packet(const uint8_t *pay, uint32_t plen,
     uint64_t data_adr1   = ltc_rd64_le(pay + 0x30u);
     uint32_t data_size1  = ltc_rd32_le(pay + 0x38u);
     /* Verified av-cam.bin 0x0672dc..0x067344 & libInfraStreamingUsb.so 0x00e6ec / 0x0134b8:
-     *   pay+0x40 bit 31     = discontinuity flag (0x80000000)
-     *   pay+0x40 bits[23:0] = REAL 24-bit 960 kHz CP audio cre_time (wraps every 17.476 s)
-     *   pay+0x48 / pay+0x4c = SYSV V-sync latch & audio_info+0x64 (NEVER read as cre_time!) */
+ * pay+0x40 bit 31 = discontinuity flag (0x80000000)
+ * pay+0x40 bits[23:0] = REAL 24-bit 960 kHz CP audio cre_time (wraps every 17.476 s)
+ * pay+0x48 / pay+0x4c = SYSV V-sync latch & audio_info+0x64 (NEVER read as cre_time!) */
     uint32_t w40         = ltc_rd32_le(pay + 0x40u);
     uint32_t cre24       = w40 & LTC_ADT_CRE24_MASK;
 
@@ -1548,10 +1595,10 @@ static void *ltc_sync_worker_impl(void *arg) {
     ltc_decoder_init(&g_ltc.dec, snap.cam_base_fps);
 
     /* 3. Audio Front-End Auto-Assist (ALWAYS restored in reverse order at cleanup:!
-     *    CRITICAL order: 0x0334 (3.5mm External Mic mux) MUST be sent FIRST because CP
-     *    0x0334 re-applies CP's cached RecLevel & Wind NR to AudioIp; then 0x0322(0),
-     *    0x033f(0), and 0x0339(16) override them cleanly. Arm restore whenever a request
-     *    was transmitted (rc != 0), even on timeout. */
+ * CRITICAL order: 0x0334 (3.5mm External Mic mux) MUST be sent FIRST because CP
+ * 0x0334 re-applies CP's cached RecLevel & Wind NR to AudioIp; then 0x0322(0),
+ * 0x033f(0), and 0x0339(16) override them cleanly. Arm restore whenever a request
+ * was transmitted (rc != 0), even on timeout. */
     if ((snap.audio_rec == 1u || snap.is_sq != 0u) &&
         snap.jack_mic != 0u &&
         snap.adf_orig_type != LTC_INPUT_TYPE_EXT_MIC35) {
@@ -1616,8 +1663,8 @@ static void *ltc_sync_worker_impl(void *arg) {
     msg_mode[0x08u] = 1u; /* START */
 
     /* Mark adt_started=1 immediately once 0x1001(1) START is sent (BEFORE waiting for
-     * 0x2001 reply), so a >300 ms reply timeout still runs 0x1001(0) STOP & ltc_drain_adt_queue()
-     * with ZERO DMM unit leak! */
+ * 0x2001 reply), so a >300 ms reply timeout still runs 0x1001(0) STOP & ltc_drain_adt_queue
+ * with ZERO DMM unit leak! */
     if (!ltc_send_adt(msg_mode, sizeof(msg_mode))) {
         final_err     = LTC_ERR_IPC;
         final_caution = LTC_CAUT_NO_LTC;
@@ -1695,8 +1742,8 @@ static void *ltc_sync_worker_impl(void *arg) {
 
     if (!got_hit) {
         /* Distinguish faint/clipped audio level failure vs absent/non-LTC signal.
-         * Treat 24 <= max_pk < 96 (~ -62..-50 dBFS) as LEVEL even if edges == 0
-         * (below 64-LSB Schmitt floor) so -56..-60 dBFS reports low-level instead of NO_LTC. */
+ * Treat 24 <= max_pk < 96 (~ -62..-50 dBFS) as LEVEL even if edges == 0
+ * (below 64-LSB Schmitt floor) so -56..-60 dBFS reports low-level instead of NO_LTC. */
         int32_t  pk0 = g_ltc.dec.ch[0].max_peak_env;
         int32_t  pk1 = g_ltc.dec.ch[1].max_peak_env;
         int32_t  max_pk = (pk0 > pk1) ? pk0 : pk1;
@@ -1713,8 +1760,8 @@ static void *ltc_sync_worker_impl(void *arg) {
     }
 
     /* 6. Pre-jam UIPC 0x200d TC mode alignment (0x400 Preset, 0x401 DF/NDF, 0x402 Free Run)
-     *    + PRM sync (0x0256d4ec + 0x0256c714 observer notify under 0x02ee71e8/0x02ee6ec4).
-     *    Track mutated PRMs so abort/failure before 0x0404 restores original TC settings! */
+ * + PRM sync (0x0256d4ec + 0x0256c714 observer notify under 0x02ee71e8/0x02ee6ec4).
+ * Track mutated PRMs so abort/failure before 0x0404 restores original TC settings! */
     ltc_tc_prm_undo_t tc_undo;
     ltc_memzero(&tc_undo, sizeof(tc_undo));
 
@@ -1749,9 +1796,9 @@ static void *ltc_sync_worker_impl(void *arg) {
     }
 
     /* 7. Exact frame-edge latency compensation + fixed CLOCK_MONOTONIC deadline alignment.
-     *    Run mutex-taking ltc_check_conflict_guard() BEFORE the final short wait so any
-     *    0x02ee71e8 lock latency is absorbed cleanly inside the remaining wait window;
-     *    right before 0x0404 run ONLY fast lock-free abort/conflict checks! */
+ * Run mutex-taking ltc_check_conflict_guard BEFORE the final short wait so any
+ * 0x02ee71e8 lock latency is absorbed cleanly inside the remaining wait window;
+ * right before 0x0404 run ONLY fast lock-free abort/conflict checks! */
     uint32_t pre_send_err = ltc_check_conflict_guard();
     if (pre_send_err != LTC_ERR_NONE) {
         if (ltc_is_adt_stolen()) adt_stolen = 1;
@@ -1776,8 +1823,8 @@ static void *ltc_sync_worker_impl(void *arg) {
             uint64_t deadline_us = now_comp + (uint64_t)lead_us;
             if (lead_us > 15000u) {
                 /* For longer waits (e.g. 24p FF%4 alignment up to 167 ms), re-verify the
-                 * mutex-taking conflict guard ~8 ms before deadline so mutex jitter never
-                 * spills past the target frame edge! */
+ * mutex-taking conflict guard ~8 ms before deadline so mutex jitter never
+ * spills past the target frame edge! */
                 if (!ltc_sleep_abortable_until_us(deadline_us - 8000ULL)) {
                     if (ltc_is_adt_stolen()) adt_stolen = 1;
                     final_state   = LTC_STATE_IDLE;
@@ -1844,7 +1891,7 @@ static void *ltc_sync_worker_impl(void *arg) {
         final_err       = LTC_ERR_NONE;
         final_caution   = LTC_CAUT_OK;
         __atomic_add_fetch(&g_ltc.sync_count, 1u, __ATOMIC_RELAXED);
-        /* Explicit LTC jam-sync supersedes any armed S&Q TC catch-up! */
+        /* Item 3: Explicit LTC jam-sync supersedes any armed S&Q TC catch-up! */
         ltc_sq_tc_lock_acquire();
         uint32_t sq_st = __atomic_load_n(&g_ltc.sq_tc_state, __ATOMIC_RELAXED);
         if (sq_st == LTC_SQ_TC_FETCHING || sq_st == LTC_SQ_TC_ARMED ||
@@ -1895,9 +1942,9 @@ rollback_tc_prms:
     }
 
 cleanup:
-    /* Guardrail #3/#4 + C5: Re-check whether CinemaDNG REC or USB Streaming took over
-     * shared ADT flow[5] BEFORE sending 0x200C/0x1001(0) STOP so we NEVER kill a live
-     * CinemaDNG WAV or USB UAC stream! Still drain our own adt_qid (0 DMM leaks) + munmap. */
+    /* Guardrail: Re-check whether CinemaDNG REC or USB Streaming took over
+ * shared ADT flow[5] BEFORE sending 0x200C/0x1001(0) STOP so we NEVER kill a live
+ * CinemaDNG WAV or USB UAC stream! Still drain our own adt_qid (0 DMM leaks) + munmap. */
     if (ltc_is_adt_stolen()) {
         adt_stolen = 1;
     }
@@ -1919,14 +1966,14 @@ cleanup:
     ltc_unmap_devmem();
 
     /* Audio front-end reverse-order restore:
-     *   1. 0x0339 (RecLevel) & 0x033f (Wind NR) unconditionally first (so subsequent
-     *      0x0334 re-applies restored originals rather than temporary boost/off).
-     *   2. Re-snapshot live mode/AudioRec/jack_mic/REC/USB under 0x02ee71e8.
-     *   3. 0x0322(1) (OutPinMute) under existing guard (NEVER silence Normal Movie
-     *      Audio Rec=ON or active REC / USB Streaming).
-     *   4. 0x0334 (Input Mux) from live AP adf_set_input dedup cache (defaulting
-     *      invalid/zero Movie/S&Q cache to 0x01/0x02/0/0/0), NEVER overriding live
-     *      Movie Audio-Rec=ON (0x05) or active REC / USB Streaming! */
+ * 1. 0x0339 (RecLevel) & 0x033f (Wind NR) unconditionally first (so subsequent
+ * 0x0334 re-applies restored originals rather than temporary boost/off).
+ * 2. Re-snapshot live mode/AudioRec/jack_mic/REC/USB under 0x02ee71e8.
+ * 3. 0x0322(1) (OutPinMute) under existing guard (NEVER silence Normal Movie
+ * Audio Rec=ON or active REC / USB Streaming).
+ * 4. 0x0334 (Input Mux) from live AP adf_set_input dedup cache (defaulting
+ * invalid/zero Movie/S&Q cache to 0x01/0x02/0/0/0), NEVER overriding live
+ * Movie Audio-Rec=ON (0x05) or active REC / USB Streaming! */
     if (assist.restore_level) {
         (void)ltc_uipc_send_rec_level(assist.orig_level);
     }
@@ -2160,9 +2207,9 @@ static void *ltc_sq_tc_worker_impl(void *arg) {
         }
 
         /* Re-check cancel/REC/USB after reply arrives.
-         * If Warm Suspend hit mid-fetch AFTER a valid CP reply arrived (suspended==1 and
-         * no manual_cancel/REC/USB), preserve ARMED so ltc_power_off_run_hook() folds
-         * awake time and snapshots udate immediately after joining this worker! */
+ * If Warm Suspend hit mid-fetch AFTER a valid CP reply arrived (suspended==1 and
+ * no manual_cancel/REC/USB), preserve ARMED so ltc_power_off_run_hook folds
+ * awake time and snapshots udate immediately after joining this worker! */
         uint32_t susp_now = __atomic_load_n(&g_ltc.suspended, __ATOMIC_ACQUIRE);
         if (__atomic_load_n(&g_ltc.sq_tc_manual_cancel, __ATOMIC_ACQUIRE) != 0u ||
             (__atomic_load_n(&g_ltc.sq_tc_abort_req, __ATOMIC_ACQUIRE) != 0u && susp_now == 0u) ||
@@ -2194,11 +2241,11 @@ static void *ltc_sq_tc_worker_impl(void *arg) {
         }
 
         /* Exact anchor timebase:
-         *   - When CP already paused (s_tc_mode == 1, Rec Run), CP 0x0106b078 is frozen at
-         *     T_pause_mono_us (latched on 0x0358ca54 tc_run=0 / HAITA clamp ~118-148 ms earlier).
-         *   - When CP is still Free Run (s_tc_mode != 1), anchor at t_rpc_rx_us.
-         *   - On 50p/60p (fps_base 25/30) with CP half_step == 1, subtract half a base-frame
-         *     period (rate_den * 1e6 / (2 * rate_num)) so exact 0.5-frame phase is preserved. */
+ * - When CP already paused (s_tc_mode == 1, Rec Run), CP 0x0106b078 is frozen at
+ * T_pause_mono_us (latched on 0x0358ca54 tc_run=0 / HAITA clamp ~118-148 ms earlier).
+ * - When CP is still Free Run (s_tc_mode != 1), anchor at t_rpc_rx_us.
+ * - On 50p/60p (fps_base 25/30) with CP half_step == 1, subtract half a base-frame
+ * period (rate_den * 1e6 / (2 * rate_num)) so exact 0.5-frame phase is preserved. */
         uint64_t anchor_mono = (rep.s_tc_mode == 1u) ? pause_us : t_rpc_rx_us;
         if (anchor_mono == 0u) {
             anchor_mono = (t_rpc_rx_us != 0u) ? t_rpc_rx_us : pause_us;
@@ -2614,7 +2661,7 @@ void ltc_power_off_run_hook(void *self) {
     __atomic_store_n(&g_ltc.pending_caution, LTC_CAUT_NONE, __ATOMIC_RELEASE);
     ltc_join_worker_blocking();
 
-    /* Fold awake S&Q time & snapshot hardware RTC (udate) if armed/settling */
+    /* Item 3: Fold awake S&Q time & snapshot hardware RTC (udate) if armed/settling */
     uint32_t sq_st = __atomic_load_n(&g_ltc.sq_tc_state, __ATOMIC_ACQUIRE);
     if (sq_st == LTC_SQ_TC_ARMED || sq_st == LTC_SQ_TC_SETTLING) {
         uint64_t now_mono = ltc_monotonic_us();
@@ -2913,11 +2960,11 @@ static void ltc_sq_tc_tick_fsm(void) {
 }
 
 /* Wired into lenswb_tick_poll:
- *   - 0.00% idle cost in Photo/Playback/Idle-S&Q: returns immediately on cheap atomic loads.
- *   - Tracks Normal Movie Free-Run eligibility & drives S&Q TC catch-up FSM (0 idle IPC/threads).
- *   - Promptly reaps finished LTC & catch-up worker pthreads even if user exited Menu early.
- *   - Aborts active sync if camera leaves Movie/S&Q standby or hits conflict.
- *   - Clears/expires stale pending_caution if camera leaves Movie/S&Q or leaves Menu! */
+ * - 0.00% idle cost in Photo/Playback/Idle-S&Q: returns immediately on cheap atomic loads.
+ * - Tracks Normal Movie Free-Run eligibility & drives S&Q TC catch-up FSM (0 idle IPC/threads).
+ * - Promptly reaps finished LTC & catch-up worker pthreads even if user exited Menu early.
+ * - Aborts active sync if camera leaves Movie/S&Q standby or hits conflict.
+ * - Clears/expires stale pending_caution if camera leaves Movie/S&Q or leaves Menu! */
 __attribute__((visibility("default")))
 void ltc_tick_poll(void) {
     uint32_t st      = __atomic_load_n(&g_ltc.state, __ATOMIC_ACQUIRE);
@@ -2960,7 +3007,7 @@ void ltc_tick_poll(void) {
         }
     }
 
-    /* Automatic Free-Run TC Catch-Up FSM */
+    /* Item 3: Automatic Free-Run TC Catch-Up FSM */
     ltc_sq_tc_tick_fsm();
 }
 
@@ -2972,6 +3019,10 @@ int ltc_is_syncing(void) {
 /* =========================================================================
  * 10. MenuDB MID 170 (pub 0x0a9) Callbacks, Value Text, Help Text & Repaint
  * ========================================================================= */
+#ifdef STAGE1C_SHARED_UTIL
+#define ltc_set_menu_var0_text s1c_set_menu_var0_text
+#define ltc_clear_menu_vars    s1c_clear_menu_vars
+#else
 static void ltc_set_menu_var0_text(void *out_var_container, const char *utf8_str) {
     if (!out_var_container) return;
     uint8_t *vc = (uint8_t *)out_var_container;
@@ -3004,13 +3055,14 @@ static int ltc_trigger_inhibit_caution(uint32_t kind) {
     }
     uint16_t cid = (uint16_t)LTC_INHIBIT_CAUTION_ID;
     /* Clear ALL upstream + downstream shared 0x0395 owners from head of chain
-     * (cdng -> me_dbl -> lenswb -> blbt -> usb -> ltc -> main -> stock) BEFORE setting
-     * our caution_kind so no stale upstream owner can hijack async completion popups! */
+ * (cdng -> me_dbl -> lenswb -> blbt -> usb -> ltc -> main -> stock) BEFORE setting
+ * our caution_kind so no stale upstream owner can hijack async completion popups! */
     ltc_head_inhibit_caution_clear(mgr, (uint32_t)cid);
     __atomic_store_n(&g_ltc.caution_kind, kind, __ATOMIC_RELEASE);
     native_inhibit_caution_set(mgr, &cid);
     return 1;
 }
+#endif
 
 __attribute__((visibility("default")))
 uint32_t ltc_menu_get(void) {
@@ -3095,9 +3147,9 @@ uint32_t ltc_menu_help_sid(void *menu_db, uint32_t pub_id) {
 /* Called from ltc_leaf_disabled_caution_hook (chained at 0x01c0ec78).
  * Because LEAF 0x05979f50 has +0x20 next_screen == 0x4cf, pressing OK/RIGHT in scr7001_1003
  * routes straight here WITHOUT opening a dummy On/Off submenu:
- *   - Blocked -> triggers Sony 0x0395 caution with exact reason and returns 1.
- *   - Ready   -> spawns short-lived ltc_sync_worker_entry(), sets SYNCING, returns 1 silently.
- *   - Syncing -> ignores double-click silently and returns 1. */
+ * - Blocked -> triggers Sony 0x0395 caution with exact reason and returns 1.
+ * - Ready -> spawns short-lived ltc_sync_worker_entry, sets SYNCING, returns 1 silently.
+ * - Syncing -> ignores double-click silently and returns 1. */
 __attribute__((visibility("default")))
 int ltc_menu_caution_hook(const void *leaf) {
     if (!leaf) {
@@ -3116,8 +3168,12 @@ int ltc_menu_caution_hook(const void *leaf) {
     uint32_t guard_err = ltc_check_conflict_guard();
     if (guard_err != LTC_ERR_NONE) {
         uint32_t kind = ltc_err_to_caution(guard_err);
-        if (kind != LTC_CAUT_NONE) {
+        if (kind >= LTC_CAUT_OK && kind <= LTC_CAUT_USBSTR) {
+#ifdef STAGE1C_SHARED_UTIL
+            (void)s1c_trigger_inhibit_caution(&g_ltc.caution_kind, kind);
+#else
             (void)ltc_trigger_inhibit_caution(kind);
+#endif
         }
         return 1;
     }
@@ -3153,6 +3209,9 @@ void ltc_inhibit_caution_clear_hook(void *mgr, uint32_t id) {
     prev_ltc_inhibit_caution_clear(mgr, id);
 }
 
+#ifdef STAGE1C_SHARED_UTIL
+#define ltc_scr1003_force_repaint_inplace s1c_scr1003_force_repaint_inplace
+#else
 /* Native scr7001_1003 in-place force-repaint matching appFw.so 0x02218d68..0x02218db4:
  * increments PRM 0x1b83 (and its +0x08 shadow if non-NULL) and calls 0x0256d4ec(0x1b83)
  * under recursive lock 0x02ee71e8/0x02ee6ec4. ZERO (tab, group, item) cursor mutation! */
@@ -3174,14 +3233,15 @@ static void ltc_scr1003_force_repaint_inplace(void) {
     }
     ltc_stock_prm_unlock(&guard);
 }
+#endif
 
 /* Chained in scr7001_1003 vt+0x10 (0x059a50c0) on UI thread:
- *   - Updates scr1003 heartbeat & reaps completed worker handle non-blockingly.
- *   - On ui_rev change: refreshes pub 0x0a9 + Group 0x0a sibling TC rows (TC Format 0x167,
- *     TC Run 0x168, TC Make 0x169) + native PRM 0x1b83 in-place force-repaint so BOTH
- *     "检测中..." -> "25p 01:23:45:12" AND the Preset/Free Run/DF rows above update
- *     immediately with ZERO menu page jump!
- *   - On pending_caution != 0: pops Sony 0x0395 completion/error dialog ONLY while in Movie/S&Q! */
+ * - Updates scr1003 heartbeat & reaps completed worker handle non-blockingly.
+ * - On ui_rev change: refreshes pub 0x0a9 + Group 0x0a sibling TC rows (TC Format 0x167,
+ * TC Run 0x168, TC Make 0x169) + native PRM 0x1b83 in-place force-repaint so BOTH
+ * "检测中..." -> "25p 01:23:45:12" AND the Preset/Free Run/DF rows above update
+ * immediately with ZERO menu page jump!
+ * - On pending_caution != 0: pops Sony 0x0395 completion/error dialog ONLY while in Movie/S&Q! */
 __attribute__((visibility("default")))
 int ltc_scr1003_vt10_hook(void *ctrl, void *ev_ctx, uint32_t ev_id) {
     int ret = prev_ltc_scr1003_vt10(ctrl, ev_ctx, ev_id);
@@ -3206,7 +3266,11 @@ int ltc_scr1003_vt10_hook(void *ctrl, void *ev_ctx, uint32_t ev_id) {
         uint32_t pend = __atomic_exchange_n(&g_ltc.pending_caution, LTC_CAUT_NONE, __ATOMIC_ACQ_REL);
         if (pend >= LTC_CAUT_OK && pend <= LTC_CAUT_USBSTR) {
             if (ltc_is_movie_or_sq_live_mode()) {
+#ifdef STAGE1C_SHARED_UTIL
+                (void)s1c_trigger_inhibit_caution(&g_ltc.caution_kind, pend);
+#else
                 (void)ltc_trigger_inhibit_caution(pend);
+#endif
             }
         }
     }
@@ -3298,7 +3362,7 @@ void ltc_diag_set_pipe_delay_us(uint32_t pipe_us, uint32_t uipc_us) {
     g_ltc.delay_override_valid   = 1u;
 }
 
-/* S&Q Free-Run TC catch-up diagnostics */
+/* Item 3 S&Q Free-Run TC catch-up diagnostics */
 __attribute__((visibility("default")))
 uint32_t ltc_diag_get_sq_tc_state(void) {
     return __atomic_load_n(&g_ltc.sq_tc_state, __ATOMIC_ACQUIRE);
@@ -3377,7 +3441,11 @@ uint32_t ltc_diag_get_sq_tc_pending_wake(void) {
 
 __attribute__((visibility("default")))
 uint32_t ltc_sq_tc_cp_fnv1a32(const uint8_t *buf, uint32_t len) {
+#ifdef STAGE1C_SHARED_UTIL
+    return s1c_fnv1a32_skip12(buf, (size_t)len);
+#else
     return ltc_cp_fnv1a32(buf, len);
+#endif
 }
 
 /* =========================================================================
@@ -3385,7 +3453,7 @@ uint32_t ltc_sq_tc_cp_fnv1a32(const uint8_t *buf, uint32_t len) {
  * ========================================================================= */
 __asm__(
     /* 1. MenuDB commit bypass (chained into 0x050bbec4):
-     *    Skip stock commit side effects when x20 == MID 170 leaf 0x05979f50. */
+ * Skip stock commit side effects when x20 == MID 170 leaf 0x05979f50. */
     ".section .text.ltc_menu_commit_bypass,\"ax\",%progbits\n"
     ".balign 4\n"
     ".global ltc_menu_commit_bypass\n"
@@ -3401,8 +3469,8 @@ __asm__(
     ".size ltc_menu_commit_bypass, .-ltc_menu_commit_bypass\n"
 
     /* 2. Leaf 1-click / disabled caution hook (chained into 0x01c0ec78):
-     *    x1 = clicked leaf pointer; if ltc_menu_caution_hook(x1) != 0, branch
-     *    to stock epilogue 0x01c0ec2c; else chain to prev_ltc_leaf_disabled_caution. */
+ * x1 = clicked leaf pointer; if ltc_menu_caution_hook(x1) != 0, branch
+ * to stock epilogue 0x01c0ec2c; else chain to prev_ltc_leaf_disabled_caution. */
     ".section .text.ltc_leaf_disabled_caution_hook,\"ax\",%progbits\n"
     ".balign 4\n"
     ".global ltc_leaf_disabled_caution_hook\n"

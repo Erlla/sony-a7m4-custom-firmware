@@ -2,15 +2,16 @@
  *
  * Replaces stock fixed-endpoint checks in live_valid (0x903bab8) and
  * gamma_valid (0x903d158), matching native/custom-lut/gamma-endpoints:
- *   - Photo and Live Gamma records accept any nonzero 18-bit endpoint (1..262143)
- *   - Curve must start at 0, be nondecreasing, stay within 0..262143
- *   - Record endpoint control word at offset 0x220 (bytes 544..547) must match Y[128]
- *   - Sampling segment exponents (sum == 128) and all non-endpoint control bytes
- *     (offsets 528..543 and 548..571) remain strictly validated against M4 templates.
+ * - Photo and Live Gamma records accept any nonzero 18-bit endpoint (1..262143)
+ * - Curve must start at 0, be nondecreasing, stay within 0..262143
+ * - Record endpoint control word at offset 0x220 (bytes 544..547) must match Y[128]
+ * - Sampling segment exponents (sum == 128) and all non-endpoint control bytes
+ * (offsets 528..543 and 548..571) remain strictly validated against M4 templates.
  *
  * Pure freestanding C, zero writable globals, zero dynamic relocations (ASLR-safe).
  */
 #include <stdint.h>
+#include "ap_common_util.h"
 
 #define PC_OK       0
 #define PC_ARGUMENT 1
@@ -21,29 +22,6 @@
 static const uint16_t lut_gamma_widths[12] = {
     32, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768
 };
-
-static const uint8_t lut_live_metadata[44] = {
-    0, 0, 0, 0, 0, 0, 0, 0, 16, 0, 1, 50, 6, 0, 0, 0,
-    220, 223, 1, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
-};
-
-static const uint8_t lut_pc_profiles[4][44] = {
-    {0, 0, 0, 0, 0, 0, 0, 0, 16, 0, 1, 48, 3, 0, 0, 0, 128, 255, 1, 0,
-     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
-    {0, 0, 0, 0, 0, 0, 0, 0, 16, 0, 1, 48, 6, 0, 0, 0, 128, 255, 1, 0,
-     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
-    {0, 0, 0, 0, 0, 0, 0, 0, 16, 0, 1, 49, 3, 0, 0, 0, 129, 255, 1, 0,
-     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
-    {0, 0, 0, 0, 0, 0, 0, 0, 16, 0, 1, 49, 6, 0, 0, 0, 129, 255, 1, 0,
-     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
-};
-
-static inline uint32_t lut_rd32(const uint8_t *p) {
-    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
-           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
-}
 
 static int lut_check_intervals(const uint8_t *s) {
     uint32_t intervals = 0;
@@ -59,79 +37,62 @@ static int lut_check_intervals(const uint8_t *s) {
 static int lut_check_curve_and_endpoint(const uint8_t *s) {
     uint32_t previous = 0;
     for (unsigned i = 0; i < 129; i++) {
-        uint32_t v = lut_rd32(s + i * 4);
+        uint32_t v = ap_util_rd32_le(s + i * 4);
         if (v > 262143u || (i && v < previous))
             return PC_RANGE;
         previous = v;
     }
-    if (lut_rd32(s) != 0 || !previous || lut_rd32(s + 0x220) != previous)
+    if (ap_util_rd32_le(s) != 0 || !previous || ap_util_rd32_le(s + 0x220) != previous)
         return PC_PROFILE;
     return PC_OK;
 }
 
-int lut_live_valid(const uint8_t *s, uint32_t n, uint32_t context) {
+/* Unified validator for live (is_live=1) & photo/gamma (is_live=0) M4 metadata templates:
+ * Across all 5 M4 44B templates (live + 4 pc_profiles), bytes [0..7], [9], [13..15], [20..43]
+ * are 0; [8]=16; [10]=1; [11]=50 (live) or 48/49 (gamma); [12]=(ctx==6 ? 6 : 3); [16..19] skipped. */
+static int lut_valid_common(const uint8_t *s, uint32_t n, uint32_t ctx, int is_live) {
     if (!s)
         return PC_ARGUMENT;
-    if (n != 572 && n != 576)
+    if (n != 572u && n != 576u)
         return PC_SIZE;
-    if (context != 6)
-        return PC_PROFILE;
-    if (n == 576) {
-        for (unsigned i = 572; i < 576; i++) {
-            if (s[i])
-                return PC_PROFILE;
-        }
+    if (is_live) {
+        if (ctx != 6u)
+            return PC_PROFILE;
+    } else if (ctx > 6u) {
+        return PC_RANGE;
     }
+    if (n == 576u && ap_util_rd32_le(s + 572) != 0u)
+        return PC_PROFILE;
     int rc = lut_check_intervals(s);
     if (rc)
         return rc;
-    /* Preserve all live controls except the 4-byte endpoint word at 0x220. */
-    for (unsigned i = 0; i < 44; i++) {
-        if ((i < 16 || i >= 20) && s[528 + i] != lut_live_metadata[i])
+    const uint8_t *m = s + 528;
+    if (m[8] != 16u || m[9] != 0u || m[10] != 1u ||
+        m[12] != ((ctx == 6u) ? 6u : 3u) ||
+        (is_live ? (m[11] != 50u) : (m[11] != 48u && m[11] != 49u)))
+        return PC_PROFILE;
+    for (unsigned i = 0u; i < 44u; i++) {
+        if ((i < 8u || (i >= 13u && i < 16u) || i >= 20u) && m[i] != 0u)
             return PC_PROFILE;
     }
     return lut_check_curve_and_endpoint(s);
 }
 
-int lut_gamma_valid(const uint8_t *s, uint32_t n, uint32_t ctx) {
-    if (!s)
-        return PC_ARGUMENT;
-    if (n != 572 && n != 576)
-        return PC_SIZE;
-    if (ctx > 6)
-        return PC_RANGE;
-    if (n == 576) {
-        for (unsigned i = 572; i < 576; i++) {
-            if (s[i])
-                return PC_PROFILE;
-        }
-    }
-    int rc = lut_check_intervals(s);
-    if (rc)
-        return rc;
-    int profile_matches = 0;
-    for (unsigned p = 0; p < 4; p++) {
-        int equal = ((ctx == 6) == ((p & 1u) == 1u));
-        /* The endpoint word at 0x220 follows Y[128]. All other bytes are fixed. */
-        for (unsigned i = 0; i < 44; i++) {
-            if ((i < 16 || i >= 20) && s[528 + i] != lut_pc_profiles[p][i])
-                equal = 0;
-        }
-        if (equal)
-            profile_matches = 1;
-    }
-    if (!profile_matches)
-        return PC_PROFILE;
-    return lut_check_curve_and_endpoint(s);
+int lut_live_valid(const uint8_t *s, uint32_t n, uint32_t context) {
+    return lut_valid_common(s, n, context, 1);
 }
 
-/* Main 6.17 R3: Picture Profile ON + Custom Creative Look hang fix.
- * When Picture Profile is ON (0x1c6345c() != 0 -> n6_control.domain_ok == 0), n6_step (0x9006460)
+int lut_gamma_valid(const uint8_t *s, uint32_t n, uint32_t ctx) {
+    return lut_valid_common(s, n, ctx, 0);
+}
+
+/* Picture Profile ON + Custom Creative Look hang fix.
+ * When Picture Profile is ON (0x1c6345c != 0 -> n6_control.domain_ok == 0), n6_step (0x9006460)
  * now delivers OG_LUT_ERR_PP_ON (-0x582) via p4c_report instead of withholding the receipt forever.
- * - og_lut_write_pp_status(): writes the Chinese status literal into p4_gui_context->status (+0x22d4, 96B).
- * - og_lut_ui_bind_pp_label(): intercepts lut_ui_bind_label (0x904ed00) and binds UXC resource
- *   0x0204e89a ("已开启图片配置文件，自定义创意外观不会生效" / "已開啟相片設定檔，自訂風格外觀不會生效" /
- *   "Picture Profile On: Look inactive") across all 34 languages, preserving 100% of old LUT prompts! */
+ * - og_lut_write_pp_status: writes the Chinese status literal into p4_gui_context->status (+0x22d4, 96B).
+ * - og_lut_ui_bind_pp_label: intercepts lut_ui_bind_label (0x904ed00) and binds UXC resource
+ * 0x0204e89a ("已开启图片配置文件，自定义创意外观不会生效" / "已開啟相片設定檔，自訂風格外觀不會生效" /
+ * "Picture Profile On: Look inactive") across all 34 languages, preserving 100% of old LUT prompts! */
 extern void *volatile lut_gui_context_ptr;
 
 static const char lut_pp_off_zh[] = "已开启图片配置文件，自定义创意外观不会生效";

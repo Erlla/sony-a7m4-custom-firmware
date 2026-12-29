@@ -3,11 +3,11 @@
  *
  * Target binary : `appFw.so` Stage 1C (`PH[28]` RX @ `0x09400000`, `PH[29]` RW @ `0x09420000`)
  * Rendering path: Multiplexes `libObj.so` `PRE_TRAMP` (`0x0f3d8c` -> slot `[libObj+0x2d4f00]`)
- *                 with `PH[26]` DCAL UI (`ap_dcal_ui_pre_present`), painting a compact 1:1
- *                 translucent dark rounded pill directly into `OnBitmap` (supporting both
- *                 `fmt=1` RGBA4444 LE and `fmt=2` RGBA8888 LE `[A,B,G,R]` across LCD/EVF
- *                 and Landscape `640x480` / Portrait `480x640`), flushing ONLY `[y0..y1)`
- *                 via `dc cvac` + `dsb sy`.
+ * with `PH[26]` DCAL UI (`ap_dcal_ui_pre_present`), painting a compact 1:1
+ * translucent dark rounded pill directly into `OnBitmap` (supporting both
+ * `fmt=1` RGBA4444 LE and `fmt=2` RGBA8888 LE `[A,B,G,R]` across LCD/EVF
+ * and Landscape `640x480` / Portrait `480x640`), flushing ONLY `[y0..y1)`
+ * via `dc cvac` + `dsb sy`.
  *
  * Zero `libObj.so` edits, zero bytes added to `PH[26]`, zero UI/shutter/playback blocking,
  * zero dynamic relocations, zero LSE atomics, 0 Hz idle CPU overhead.
@@ -34,7 +34,7 @@ enum me_dbl_banner_state {
 #define ME_DBL_BANNER_ERROR_MS  2000u
 
 /* =========================================================================
- * Hook & Multiplexer Entry Points (wired in `build_stage1c.py`)
+ * Hook & Multiplexer Entry Points (wired in `build_usb_ssd_ap_uxc.py`)
  * ========================================================================= */
 
 /*
@@ -46,9 +46,9 @@ int32_t me_dbl_dcal_reg_cb_hook(int32_t (*cb)(void *, void *), uint64_t magic);
 
 /*
  * Installed in `[libObj+0x2d4f00]` via `DCALPRE1`:
- *   - `copy_src_bmp != NULL` (`DCALPUSH`): forwards directly to `main_dcal_ui_pre_present`.
- *   - `copy_src_bmp == NULL` (`PRE_TRAMP`): runs `main_dcal_ui_pre_present` when DCAL UI
- *     is open, then overlays the Double Exposure status pill when `state != IDLE`.
+ * - `copy_src_bmp != NULL` (`DCALPUSH`): forwards directly to `main_dcal_ui_pre_present`.
+ * - `copy_src_bmp == NULL` (`PRE_TRAMP`): runs `main_dcal_ui_pre_present` when DCAL UI
+ * is open, then overlays the Double Exposure status pill when `state != IDLE`.
  */
 int32_t me_dbl_pre_present_mux(void *dst_bmp, void *copy_src_bmp);
 
@@ -79,9 +79,9 @@ void     me_dbl_banner_clear(void);
 
 /*
  * Check DONE/ERROR toast timeout against `now_ms`:
- *   - If expired: atomically clears to IDLE, wakes OSD once for clean repaint, returns 0.
- *   - If still active: returns remaining milliseconds (`> 0`) for relative futex wait.
- *   - If IDLE or SYNTHESIZING: returns 0 (no timed auto-dismiss).
+ * - If expired: atomically clears to IDLE, wakes OSD once for clean repaint, returns 0.
+ * - If still active: returns remaining milliseconds (`> 0`) for relative futex wait.
+ * - If IDLE or SYNTHESIZING: returns 0 (no timed auto-dismiss).
  */
 uint32_t me_dbl_banner_check_timeout_ms(uint64_t now_ms);
 
@@ -90,7 +90,6 @@ uint32_t me_dbl_banner_check_timeout_ms(uint64_t now_ms);
  * ========================================================================= */
 uint32_t me_dbl_banner_get_state(void);
 uint32_t me_dbl_banner_get_anim_step(void);
-int32_t  me_dbl_banner_get_err_code(void);
 uint32_t me_dbl_banner_is_registered(void);
 uint32_t me_dbl_banner_get_paint_count(void);
 

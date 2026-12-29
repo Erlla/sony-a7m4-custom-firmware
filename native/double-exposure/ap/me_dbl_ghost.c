@@ -1,33 +1,33 @@
 /*
- * me_dbl_ghost.c — Freestanding AArch64 Full-Screen Ghost Overlay for Sony ILCE-7M4 (6.02)
+ * me_dbl_ghost.c — Freestanding AArch64 Full-Screen Ghost Overlay for Sony A7M4
  *
- * Implements Option A:
- *   - Independent UXEngine layer `"ZGH"` re-ordered BEFORE `"AAA"` via `libObj.so`
- *     `Window::insertLayerBefore` (`0x0010eedc`, resolved via `dlsym` with 64-bit
- *     prologue verification), so hardware GPE composites 100% of Sony's LiveView HUD,
- *     AF frames, WFM2, and electronic level crisp ON TOP of the ghost overlay at ~0% CPU.
- *   - Automatic graceful fallback: if the `libObj.so` prologue check ever fails, zeroes
- *     alpha (`A=0`) over A7M4's verified HUD bands during RGBA4444 texture upload.
- *   - Single `view_icon` (`0x360` B, embedded `Sprite @ +0x248`) placed in `.bss` (zero
- *     heap fragmentation), lazy-creating up to 3 RGBA4444 (`CreateImageParam(..., 7)`)
- *     `ImageData` textures on demand (`640x480` Land, `480x640` CW, `480x640` CCW).
- *   - Strict 2-thread split:
- *       * Worker thread (`me_dbl_ghost_load_from_file`): validates `/setting/ghost8.off`,
- *         parses `me_dbl_ghost_hdr_t`, `mmap`s `/tmp_wbshd/me_dbl_ghost.bin` into a
- *         2-slot lock-free ring (zero `.bss` pixel bloat), bumps `ghost_ready_gen`,
- *         and wakes Sony's OSD loop.
- *       * UI thread (`me_dbl_draw_fb_hook` chained at `0x01840094`): zero file I/O;
- *         enforces 3-layer isolation (`ScreenManager` base LiveView screen ID + no active
- *         overlay slot `slots[1..3]`, `*native_mode()==2` `REC_STILL`,
- *         `system_mode == 2` (`0x07FDB4B8`, `REC_STILL`), `!ap_dcal_ui_is_open()`, `!pb_active`, `!suspended`,
- *         `!kill_switch`), lazily initializes `ZGH`, uploads dirty plane via
- *         `BMP_WriteLockBits` + `dc cvac` + `BMP_WriteUnlockBits`, scales EVF (`640x480->640x428`)
- *         vs Rear LCD (`640x480`) in hardware via 6-arg `Sprite::setRectSize`, and toggles
- *         `Widget::setMode(2/3)`.
+ * Implements hardware Z-order ghost overlay:
+ * - Independent UXEngine layer `"ZGH"` re-ordered BEFORE `"AAA"` via `libObj.so`
+ * `Window::insertLayerBefore` (`0x0010eedc`, resolved via `dlsym` with 64-bit
+ * prologue verification), so hardware GPE composites 100% of Sony's LiveView HUD,
+ * AF frames, WFM2, and electronic level crisp ON TOP of the ghost overlay at ~0% CPU.
+ * - Automatic graceful fallback: if the `libObj.so` prologue check ever fails, zeroes
+ * alpha (`A=0`) over A7M4's verified HUD bands during RGBA4444 texture upload.
+ * - Single `view_icon` (`0x360` B, embedded `Sprite @ +0x248`) placed in `.bss` (zero
+ * heap fragmentation), lazy-creating up to 3 RGBA4444 (`CreateImageParam(..., 7)`)
+ * `ImageData` textures on demand (`640x480` Land, `480x640` CW, `480x640` CCW).
+ * - Strict 2-thread split:
+ * * Worker thread (`me_dbl_ghost_load_from_file`): validates `/setting/ghost8.off`,
+ * parses `me_dbl_ghost_hdr_t`, `mmap`s `/tmp_wbshd/me_dbl_ghost.bin` into a
+ * 2-slot lock-free ring (zero `.bss` pixel bloat), bumps `ghost_ready_gen`,
+ * and wakes Sony's OSD loop.
+ * * UI thread (`me_dbl_draw_fb_hook` chained at `0x01840094`): zero file I/O;
+ * enforces 3-layer isolation (`ScreenManager` base LiveView screen ID + no active
+ * overlay slot `slots[1..3]`, `*native_mode==2` `REC_STILL`,
+ * `system_mode == 2` (`0x07FDB4B8`, `REC_STILL`), `!ap_dcal_ui_is_open`, `!pb_active`, `!suspended`,
+ * `!kill_switch`), lazily initializes `ZGH`, uploads dirty plane via
+ * `BMP_WriteLockBits` + `dc cvac` + `BMP_WriteUnlockBits`, scales EVF (`640x480->640x428`)
+ * vs Rear LCD (`640x480`) in hardware via 6-arg `Sprite::setRectSize`, and toggles
+ * `Widget::setMode(2/3)`.
  *
  * Freestanding / ASLR / Cortex-A53 invariants:
- *   - Zero `.data`, zero relocations, zero static pointer arrays in `.rodata`,
- *     zero LSE atomics, zero jump tables, zero undefined libc symbols.
+ * - Zero `.data`, zero relocations, zero static pointer arrays in `.rodata`,
+ * zero LSE atomics, zero jump tables, zero undefined libc symbols.
  */
 #include "me_dbl_ghost.h"
 #include <stddef.h>
@@ -54,7 +54,7 @@
 
 #define ME_RTLD_DEFAULT      ((void *)0)
 
-/* Verified libObj.so offsets (A7M4 6.02) */
+/* Verified libObj.so offsets (A7M4 6.02 / ) */
 #define ME_LIBOBJ_REG_DRAW_COMP_OFF   0x000f470cu
 #define ME_LIBOBJ_WIN_INSERT_BEF_OFF  0x0010eedcu
 #define ME_LIBOBJ_INSERT_PROLOGUE_W0  0xa9bd7bfdu /* stp x29, x30, [sp, #-0x30]! */
@@ -310,12 +310,12 @@ static int32_t me_is_menu_sid(uint32_t sid) {
  * Still LiveView LCD vs EVF screen ID allowlists verified from Sony A7M4
  * Screen Descriptor Table (appFw 0x05118520, stride 0x60), Name Table (0x058424a8),
  * and LiveView predicate (0x018375a8):
- *   - LCD (w24==0, w30==1, w38==0): 0x000, 0x002, 0x003, 0x005, 0x007, 0x009, 0x00b,
- *     0x00c, 0x00e, 0x00f, 0x010, 0x011, 0x017
- *   - EVF (w24==1, w30==2, w38==0): 0x001, 0x004, 0x008, 0x00a, 0x00d, 0x012, 0x013,
- *     0x014, 0x018
- *   - Explicitly excluded: 0x006 (scr7286_0001 "For Viewfinder" info-only, w30==0),
- *     0x015/0x016 (scr0075_0014/0013 overlays, w38==2).
+ * - LCD (w24==0, w30==1, w38==0): 0x000, 0x002, 0x003, 0x005, 0x007, 0x009, 0x00b,
+ * 0x00c, 0x00e, 0x00f, 0x010, 0x011, 0x017
+ * - EVF (w24==1, w30==2, w38==0): 0x001, 0x004, 0x008, 0x00a, 0x00d, 0x012, 0x013,
+ * 0x014, 0x018
+ * - Explicitly excluded: 0x006 (scr7286_0001 "For Viewfinder" info-only, w30==0),
+ * 0x015/0x016 (scr0075_0014/0013 overlays, w38==2).
  */
 static int32_t me_is_liveview_lcd_sid(uint32_t sid) {
     const uint32_t lcd_mask =
@@ -335,11 +335,11 @@ static int32_t me_is_liveview_evf_sid(uint32_t sid) {
 }
 
 /*
- * Matches Sony `ScreenManager` layout (`0x01ed69f8`):
- *   slots[0] (+0x398) holds base screens (LiveView 0x000.., Menu 0x2d4.., PB 0x0f5..);
- *   slots[1..3] hold overlay dialogs/cautions/Fn popups (0x34f, 0x328, dlt*, etc.).
- *   Inactive slots may retain a stale `ids[i]` while `slots[i] == 0` (NULL ptr), so
- *   only `slots[i] != 0` marks an active slot.
+ * Matches Sony `ScreenManager` layout (`0x01ed69f8`, verified live on ):
+ * slots[0] (+0x398) holds base screens (LiveView 0x000.., Menu 0x2d4.., PB 0x0f5..);
+ * slots[1..3] hold overlay dialogs/cautions/Fn popups (0x34f, 0x328, dlt*, etc.).
+ * Inactive slots may retain a stale `ids[i]` while `slots[i] == 0` (NULL ptr), so
+ * only `slots[i] != 0` marks an active slot.
  * Sets `*out_any_menu = 1` if ANY active slot holds a menu screen, and
  * `*out_overlay_active = 1` if ANY overlay slot `slots[1..3]` has `ptr != NULL`.
  */
@@ -408,8 +408,8 @@ static int32_t me_wait_slot_unpinned(uint32_t slot_idx) {
 
 /*
  * Race-free slot teardown using Dekker SEQ_CST pair:
- *   Worker: store(s->base = NULL, SEQ_CST) -> load(ui_pin, SEQ_CST)
- *   UI:     store(ui_pin = slot+1, SEQ_CST) -> load(s->base, SEQ_CST)
+ * Worker: store(s->base = NULL, SEQ_CST) -> load(ui_pin, SEQ_CST)
+ * UI: store(ui_pin = slot+1, SEQ_CST) -> load(s->base, SEQ_CST)
  * Never calls SYS_munmap while slot_idx is still pinned; defers munmap safely
  * into `s->retired_base` until UI unpins. Returns 1 if slot is clean & reusable.
  */
@@ -1001,16 +1001,4 @@ uint32_t me_dbl_ghost_get_state_flags(void) {
     if (__atomic_load_n(&g_ghost.rot_hooked, __ATOMIC_RELAXED))         f |= ME_DBL_GSTATE_ROT_HOOKED;
     if (g_ghost.last_burst_blocked || me_dbl_is_cont_burst_mode())      f |= ME_DBL_GSTATE_BURST_BLOCKED;
     return f;
-}
-
-uint32_t me_dbl_ghost_get_last_plane(void) {
-    return g_ghost.bound_plane;
-}
-
-uint32_t me_dbl_ghost_get_upload_count(void) {
-    return g_ghost.upload_count;
-}
-
-uint32_t me_dbl_ghost_get_last_top_sid(void) {
-    return g_ghost.last_top_sid;
 }

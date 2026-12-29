@@ -3,23 +3,23 @@
  * on Sony ILCE-7M4 (6.02, Stage 1C PH[28] RX / PH[29] RW).
  *
  * Strict constraints:
- *   - Compiled via build_stage1c.py COMPILE_FLAGS (-target aarch64-freestanding-none
- *     -mno-outline-atomics -mstrict-align -fpie -Os -ffreestanding -fno-builtin
- *     -fno-stack-protector); ARMv8.0 Cortex-A53 userspace-safe code (no LSE atomics).
- *   - 0 .data, 0 relocs, 0 ARMv8.1 LSE atomics, 0 libc dependencies.
- *   - 100% compatible with Hearts-Ace LensWB-Studio.html & LENSWB.BIN (LWBC v1).
+ * - Compiled via build_usb_ssd_ap_uxc.py COMPILE_FLAGS (-target aarch64-freestanding-none
+ * -mno-outline-atomics -mstrict-align -fpie -Os -ffreestanding -fno-builtin
+ * -fno-stack-protector); ARMv8.0 Cortex-A53 userspace-safe code (no LSE atomics).
+ * - 0 .data, 0 relocs, 0 ARMv8.1 LSE atomics, 0 libc dependencies.
+ * - 100% compatible with Hearts-Ace LensWB-Studio.html & LENSWB.BIN (LWBC v1).
  */
 #include "lenswb_ap.h"
+#include "stage1c_util.h"
 #include <stddef.h>
 #include <stdint.h>
 
 /* =========================================================================
- * 1. External Bindings (resolved PC-relatively via build_stage1c.py; 0 GOT)
+ * 1. External Bindings (resolved PC-relatively via build_usb_ssd_ap_uxc.py; 0 GOT)
  * ========================================================================= */
 #pragma GCC visibility push(hidden)
 
 /* Native SD FSYS PLTs (proven in ap_dcal_bridge.c & me_dbl_ap.c) */
-extern int32_t  me_plt_fsys_get_drive_letter(const char *dev_path);                   /* 0x01715450 */
 extern int32_t  me_plt_fsys_open(const char *path, void **out_handle, uint32_t mode); /* 0x01716260 */
 extern int32_t  me_plt_fsys_read(void *handle, void *buf, uint32_t len);              /* 0x01715ae0 */
 extern int32_t  me_plt_fsys_close(void *handle);                                      /* 0x01717a60 */
@@ -32,9 +32,6 @@ extern void     ap_plt_osal_set_src(void *msg, uint32_t src);                   
 extern int      lwb_plt_osal_msg_size(void *msg);                                     /* 0x017165f0 */
 
 /* Native Caution / MenuDB / Repaint helpers */
-extern void     native_inhibit_caution_set(void *mgr, const uint16_t *cid);           /* 0x019225e4 */
-extern void     stock_inhibit_caution_clear(void *mgr, uint32_t id);                  /* 0x01922274 */
-extern void    *native_caution_mgr_ptr;                                               /* 0x075aabb8 */
 extern uint32_t stock_get_menu_help_text(void *menu_db, uint32_t pub_id);             /* 0x01c0e0bc */
 extern void     lwb_native_menu_state_refresh_item(void *ctrl, uint32_t pub_id);      /* 0x01c1ec5c */
 extern const volatile uint32_t *lwb_native_get_active_submenu_pub_id(void);           /* 0x02915f1c */
@@ -60,25 +57,8 @@ extern void     drec_4kff_cancel(void);                                         
 #pragma GCC visibility pop
 
 /* =========================================================================
- * 2. Direct Linux AArch64 Syscalls & Freestanding Utilities
+ * 2. Constants & Freestanding Utilities (shared via stage1c_util.c)
  * ========================================================================= */
-#define LWB_NR_UNLINKAT       35L
-#define LWB_NR_RENAMEAT       38L
-#define LWB_NR_OPENAT         56L
-#define LWB_NR_CLOSE          57L
-#define LWB_NR_READ           63L
-#define LWB_NR_WRITE          64L
-#define LWB_NR_FSYNC          82L
-#define LWB_NR_CLOCK_GETTIME  113L
-
-#define LWB_AT_FDCWD          (-100L)
-#define LWB_O_RDONLY          0L
-#define LWB_O_WRONLY          1L
-#define LWB_O_CREAT           0100L
-#define LWB_O_TRUNC           01000L
-#define LWB_O_CLOEXEC         02000000L
-#define LWB_CLOCK_MONOTONIC   1L
-
 #define LWB_SD_CHECK_INTERVAL_MS 500u  /* Pure-RAM Fsys_GetDriveLetter edge check cadence */
 #define LWB_SD_RETRY_INTERVAL_MS 500u  /* Bounded retry spacing on transient Fsys_Open error */
 #define LWB_SD_MAX_RETRIES       4u    /* Bounded per-slot retries per mount / Warm Resume */
@@ -102,58 +82,6 @@ static const uint32_t lwb_caution_sids[3][4] = {
     { LWB_SID_HELP_NO_INFO,  LWB_SID_EMPTY, LWB_SID_EMPTY, LWB_SID_EMPTY }, /* reason 2 */
     { LWB_SID_HELP_NO_MATCH, LWB_SID_EMPTY, LWB_SID_EMPTY, LWB_SID_EMPTY }, /* reason 3 */
 };
-
-static inline long lwb_sys1(long nr, long a0) {
-    register long x8 __asm__("x8") = nr;
-    register long x0 __asm__("x0") = a0;
-    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8) : "memory");
-    return x0;
-}
-
-static inline long lwb_sys2(long nr, long a0, long a1) {
-    register long x8 __asm__("x8") = nr;
-    register long x0 __asm__("x0") = a0;
-    register long x1 __asm__("x1") = a1;
-    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1) : "memory");
-    return x0;
-}
-
-static inline long lwb_sys3(long nr, long a0, long a1, long a2) {
-    register long x8 __asm__("x8") = nr;
-    register long x0 __asm__("x0") = a0;
-    register long x1 __asm__("x1") = a1;
-    register long x2 __asm__("x2") = a2;
-    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2) : "memory");
-    return x0;
-}
-
-static inline long lwb_sys4(long nr, long a0, long a1, long a2, long a3) {
-    register long x8 __asm__("x8") = nr;
-    register long x0 __asm__("x0") = a0;
-    register long x1 __asm__("x1") = a1;
-    register long x2 __asm__("x2") = a2;
-    register long x3 __asm__("x3") = a3;
-    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2), "r"(x3) : "memory");
-    return x0;
-}
-
-static void lwb_memzero(void *dst, size_t n) {
-    uint8_t *p = (uint8_t *)dst;
-    for (size_t i = 0u; i < n; i++) p[i] = 0u;
-}
-
-static void lwb_memcpy(void *dst, const void *src, size_t n) {
-    uint8_t *d = (uint8_t *)dst;
-    const uint8_t *s = (const uint8_t *)src;
-    for (size_t i = 0u; i < n; i++) d[i] = s[i];
-}
-
-static int lwb_memeq(const uint8_t *a, const uint8_t *b, size_t n) {
-    for (size_t i = 0u; i < n; i++) {
-        if (a[i] != b[i]) return 0;
-    }
-    return 1;
-}
 
 static int lwb_name_eq(const char a[LWB_NAME_LEN], const char b[LWB_NAME_LEN]) {
     for (size_t i = 0u; i < LWB_NAME_LEN; i++) {
@@ -243,14 +171,9 @@ static inline void lwb_lock_release(void) {
 }
 
 static uint64_t lwb_now_ms(void) {
-    struct {
-        int64_t tv_sec;
-        int64_t tv_nsec;
-    } ts;
-    ts.tv_sec = 0;
-    ts.tv_nsec = 0;
-    if (lwb_sys2(LWB_NR_CLOCK_GETTIME, LWB_CLOCK_MONOTONIC, (long)&ts) == 0L && ts.tv_sec >= 0) {
-        uint64_t ms = (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)ts.tv_nsec / 1000000ULL;
+    uint64_t us = 0ULL;
+    if (s1c_monotonic_us(&us)) {
+        uint64_t ms = us / 1000ULL;
         if (ms != 0ULL) {
             return ms;
         }
@@ -262,68 +185,13 @@ static uint64_t lwb_now_ms(void) {
 /* =========================================================================
  * 4. Atomic eMMC File I/O & LENSWB.BIN Parser
  * ========================================================================= */
-static void lwb_unlink_vfs(const char *path) {
-    (void)lwb_sys3(LWB_NR_UNLINKAT, LWB_AT_FDCWD, (long)path, 0L);
-}
-
-static int lwb_write_atomic_vfs(const char *tmp_path, const char *dst_path,
-                                const char *sync_dir, const void *buf, size_t len) {
-    long fd = lwb_sys4(LWB_NR_OPENAT, LWB_AT_FDCWD, (long)tmp_path,
-                       LWB_O_WRONLY | LWB_O_CREAT | LWB_O_TRUNC | LWB_O_CLOEXEC, 0600L);
-    if (fd < 0L) return 0;
-    const uint8_t *src = (const uint8_t *)buf;
-    size_t sent = 0u;
-    while (sent < len) {
-        long w = lwb_sys3(LWB_NR_WRITE, fd, (long)(src + sent), (long)(len - sent));
-        if (w <= 0L) {
-            (void)lwb_sys1(LWB_NR_CLOSE, fd);
-            lwb_unlink_vfs(tmp_path);
-            return 0;
-        }
-        sent += (size_t)w;
-    }
-    long sy = lwb_sys1(LWB_NR_FSYNC, fd);
-    long cl = lwb_sys1(LWB_NR_CLOSE, fd);
-    if (sy != 0L || cl != 0L ||
-        lwb_sys4(LWB_NR_RENAMEAT, LWB_AT_FDCWD, (long)tmp_path, LWB_AT_FDCWD, (long)dst_path) < 0L) {
-        lwb_unlink_vfs(tmp_path);
-        return 0;
-    }
-    if (sync_dir) {
-        long dfd = lwb_sys4(LWB_NR_OPENAT, LWB_AT_FDCWD, (long)sync_dir,
-                            LWB_O_RDONLY | LWB_O_CLOEXEC, 0L);
-        if (dfd >= 0L) {
-            (void)lwb_sys1(LWB_NR_FSYNC, dfd);
-            (void)lwb_sys1(LWB_NR_CLOSE, dfd);
-        }
-    }
-    return 1;
-}
-
-/* Read up to max_len + 1 bytes; returns bytes read (0..max_len+1), or -1 on open/read error. */
-static int lwb_read_vfs_bounded(const char *path, uint8_t *buf, size_t max_len) {
-    long fd = lwb_sys4(LWB_NR_OPENAT, LWB_AT_FDCWD, (long)path,
-                       LWB_O_RDONLY | LWB_O_CLOEXEC, 0L);
-    if (fd < 0L) return -1;
-    size_t got = 0u;
-    size_t cap = max_len + 1u;
-    while (got < cap) {
-        long r = lwb_sys3(LWB_NR_READ, fd, (long)(buf + got), (long)(cap - got));
-        if (r < 0L) {
-            (void)lwb_sys1(LWB_NR_CLOSE, fd);
-            return -1;
-        }
-        if (r == 0L) break;
-        got += (size_t)r;
-    }
-    (void)lwb_sys1(LWB_NR_CLOSE, fd);
-    return (int)got;
-}
-
 static int lwb_persist_cfg(uint32_t enabled) {
     uint8_t raw[LWB_CFG_SIZE];
-    lwb_encode_cfg(raw, enabled ? 1u : 0u);
-    return lwb_write_atomic_vfs(LWB_CFG_TMP_PATH, LWB_CFG_PATH, LWB_SETTING_DIR, raw, sizeof(raw));
+    lwb_wr32_le(raw + 0u, LWB_FILE_MAGIC);
+    lwb_wr32_le(raw + 4u, LWB_CFG_VERSION);
+    lwb_wr32_le(raw + 8u, enabled ? 1u : 0u);
+    lwb_wr32_le(raw + 12u, s1c_crc32(raw, 12u));
+    return s1c_write_atomic_vfs(LWB_CFG_TMP_PATH, LWB_CFG_PATH, LWB_SETTING_DIR, raw, sizeof(raw), 0600L);
 }
 
 static void lwb_persist_cfg_sync(void) {
@@ -331,7 +199,7 @@ static void lwb_persist_cfg_sync(void) {
 retry_cfg:
     if (__atomic_exchange_n(&g_lwb.cfg_io_lock, 1u, __ATOMIC_ACQ_REL) != 0u) {
         /* Active writer holds cfg_io_lock and will loop on cfg_gen mismatch, or tick_worker
-         * will flush cfg_dirty. Zero spin / zero LENSWB_CFG.NEW race! */
+ * will flush cfg_dirty. Zero spin / zero LENSWB_CFG.NEW race! */
         return;
     }
     ok = 1;
@@ -370,20 +238,26 @@ retry_cfg:
 
 static uint32_t lwb_load_cfg(void) {
     uint8_t raw[LWB_CFG_SIZE + 2u];
-    int n = lwb_read_vfs_bounded(LWB_CFG_PATH, raw, LWB_CFG_SIZE);
-    uint32_t en = 0u;
-    if (n == (int)LWB_CFG_SIZE && lwb_decode_cfg(raw, &en)) {
-        return en;
+    int n = s1c_read_vfs_bounded(LWB_CFG_PATH, raw, LWB_CFG_SIZE);
+    if (n == (int)LWB_CFG_SIZE) {
+        uint32_t magic = lwb_rd32_le(raw + 0u);
+        uint32_t ver   = lwb_rd32_le(raw + 4u);
+        uint32_t en    = lwb_rd32_le(raw + 8u);
+        uint32_t crc   = lwb_rd32_le(raw + 12u);
+        if (magic == LWB_FILE_MAGIC && ver == LWB_CFG_VERSION &&
+            en <= 1u && s1c_crc32(raw, 12u) == crc) {
+            return en;
+        }
     }
     return 0u;
 }
 
 /*
  * Parse & validate a binary LENSWB.BIN image (LWBC v1):
- *   - Strict header check: magic="LWBC", version=1, entry_size=68, count in 0..10, reserved=0.
- *   - Strict exact file size: len == 16 + count * 68.
- *   - Strict IEEE CRC-32 over body bytes [16..len) (0x00000000 when count==0).
- *   - Each entry: valid normalized ASCII LensModel (1..64 B) and r_q8/b_q8 in 180..350.
+ * - Strict header check: magic="LWBC", version=1, entry_size=68, count in 0..10, reserved=0.
+ * - Strict exact file size: len == 16 + count * 68.
+ * - Strict IEEE CRC-32 over body bytes [16..len) (0x00000000 when count==0).
+ * - Each entry: valid normalized ASCII LensModel (1..64 B) and r_q8/b_q8 in 180..350.
  * Returns 1 on valid file (out_count set to 0..10), 0 on invalid.
  */
 static int lwb_parse_table(const uint8_t *buf, size_t len,
@@ -405,7 +279,7 @@ static int lwb_parse_table(const uint8_t *buf, size_t len,
     if (len != LWB_HEADER_SIZE + body_len)
         return 0;
 
-    uint32_t calc_crc = (body_len == 0u) ? 0u : lwb_crc32(buf + LWB_HEADER_SIZE, body_len);
+    uint32_t calc_crc = (body_len == 0u) ? 0u : s1c_crc32(buf + LWB_HEADER_SIZE, body_len);
     if (calc_crc != crc)
         return 0;
 
@@ -428,7 +302,7 @@ static int lwb_parse_table(const uint8_t *buf, size_t len,
 
 /* Re-match g_lwb.lens_name against g_lwb.entries (caller MUST hold g_lwb.lock).
  * Computes match in locals and writes g_lwb.lens_matched ONCE cleanly so lock-free UI
- * readers in lwb_disabled_reason_code() never observe a transient torn NO_MATCH! */
+ * readers in lwb_disabled_reason_code never observe a transient torn NO_MATCH! */
 static void lwb_rematch_locked(void) {
     uint32_t matched = 0u;
     uint16_t r_q8    = (uint16_t)LWB_GAIN_UNITY;
@@ -459,14 +333,14 @@ static int lwb_send_query_lens(uint8_t force) {
         return 0;
     }
     ap_plt_osal_set_src(msg, LWB_IPC_AP_QUEUE);
-    lwb_memzero(msg, LWB_PKT_QUERY_LENS_SIZE);
+    s1c_memzero(msg, LWB_PKT_QUERY_LENS_SIZE);
     msg[0] = (uint8_t)LWB_IPC_TAG;
     msg[1] = (uint8_t)LWB_IPC_VER;
     msg[2] = (uint8_t)LWB_OP_QUERY_LENS;
     msg[3] = force ? 1u : 0u;
     lwb_wr32_le(msg + 4u, LWB_IPC_MAGIC);
     lwb_wr32_le(msg + 8u, 0u);
-    lwb_wr32_le(msg + 12u, lwb_pkt_fnv1a32(msg, LWB_PKT_QUERY_LENS_SIZE));
+    lwb_wr32_le(msg + 12u, s1c_fnv1a32_skip12(msg, LWB_PKT_QUERY_LENS_SIZE));
     if (ap_plt_osal_send(LWB_IPC_CP_QUEUE, msg) != 0) {
         (void)ap_plt_osal_free(LWB_IPC_CP_QUEUE, msg);
         return 0;
@@ -480,7 +354,7 @@ static int lwb_send_set_wb_raw(uint8_t active, uint32_t crc, uint16_t r_q8, uint
         return 0;
     }
     ap_plt_osal_set_src(msg, LWB_IPC_AP_QUEUE);
-    lwb_memzero(msg, LWB_PKT_SET_WB_SIZE);
+    s1c_memzero(msg, LWB_PKT_SET_WB_SIZE);
     msg[0] = (uint8_t)LWB_IPC_TAG;
     msg[1] = (uint8_t)LWB_IPC_VER;
     msg[2] = (uint8_t)LWB_OP_SET_WB;
@@ -490,7 +364,7 @@ static int lwb_send_set_wb_raw(uint8_t active, uint32_t crc, uint16_t r_q8, uint
     lwb_wr16_le(msg + 16u, active ? lwb_clamp_cp_gain(r_q8) : (uint16_t)LWB_GAIN_UNITY);
     lwb_wr16_le(msg + 18u, active ? lwb_clamp_cp_gain(b_q8) : (uint16_t)LWB_GAIN_UNITY);
     lwb_wr32_le(msg + 20u, 0u);
-    lwb_wr32_le(msg + 12u, lwb_pkt_fnv1a32(msg, LWB_PKT_SET_WB_SIZE));
+    lwb_wr32_le(msg + 12u, s1c_fnv1a32_skip12(msg, LWB_PKT_SET_WB_SIZE));
     if (ap_plt_osal_send(LWB_IPC_CP_QUEUE, msg) != 0) {
         (void)ap_plt_osal_free(LWB_IPC_CP_QUEUE, msg);
         return 0;
@@ -506,7 +380,7 @@ static int lwb_sync_wb_to_cp(void) {
 retry_send:
     if (__atomic_exchange_n(&g_lwb.send_lock, 1u, __ATOMIC_ACQ_REL) != 0u) {
         /* Active sender holds send_lock and will loop to flush our newer sync_gen
-         * (or tick_worker will flush sync_dirty==1). Zero spin / zero reordering! */
+ * (or tick_worker will flush sync_dirty==1). Zero spin / zero reordering! */
         return 0;
     }
     sent_ok = 1;
@@ -559,19 +433,10 @@ retry_send:
 
 /* =========================================================================
  * 6. Cold-Boot eMMC Load & Drive-Letter Edge-Detected SD1/SD2 Import
- *    (zero 2.8 s cold-boot timeout, live late-mount /
- *     USB-disconnect / hot-swap / Warm-Resume rescan, bounded Fsys_Open retries,
- *     Slot 1 priority over Slot 2, and zero redundant eMMC wear!)
+ * (Note: zero 2.8 s cold-boot timeout, live late-mount /
+ * USB-disconnect / hot-swap / Warm-Resume rescan, bounded Fsys_Open retries,
+ * Slot 1 priority over Slot 2, and zero redundant eMMC wear!)
  * ========================================================================= */
-static char lwb_slot_drive(unsigned slot) {
-    static const char dev_rm3[] = "/nondev/rm3"; /* Slot 1 */
-    static const char dev_rm2[] = "/nondev/rm2"; /* Slot 2 */
-    int32_t ch = me_plt_fsys_get_drive_letter(slot == 0u ? dev_rm3 : dev_rm2);
-    if (ch >= 'a' && ch <= 'z')
-        ch -= ('a' - 'A');
-    return (ch >= 'A' && ch <= 'Z') ? (char)ch : '\0';
-}
-
 /* Read <drive>:/LENSWB.BIN via Sony PrFILE2 FSYS (strictly read-only; NEVER deletes SD file).
  * Returns byte count (0..LWB_FILE_MAX_SIZE+1), or -1 if absent / open error. */
 static int lwb_read_sd_file(char drive, uint8_t *buf, size_t max_len) {
@@ -609,14 +474,14 @@ static void lwb_install_table(const lwb_ram_entry_t *entries, uint32_t count,
     g_lwb.table_count = valid ? count : 0u;
     for (uint32_t i = 0u; i < LWB_MAX_ENTRIES; i++) {
         if (i < g_lwb.table_count && entries) {
-            g_lwb.entries[i] = entries[i];
+            s1c_memcpy(&g_lwb.entries[i], &entries[i], sizeof(g_lwb.entries[i]));
         } else {
-            lwb_memzero(&g_lwb.entries[i], sizeof(g_lwb.entries[i]));
+            s1c_memzero(&g_lwb.entries[i], sizeof(g_lwb.entries[i]));
         }
     }
     if (!is_sd_update) {
         /* Cold boot: preserve persisted LENSWB_CFG.BIN preference in RAM (effective WB
-         * stays 0 whenever table_valid==0; late SD import keeps live RAM g_lwb.menu_on!). */
+ * stays 0 whenever table_valid==0; late SD import keeps live RAM g_lwb.menu_on!). */
         g_lwb.menu_on = force_cfg_zero ? 0u : (cold_cfg_on ? 1u : 0u);
     } else if (force_cfg_zero || !valid) {
         g_lwb.menu_on = 0u;
@@ -627,7 +492,7 @@ static void lwb_install_table(const lwb_ram_entry_t *entries, uint32_t count,
         }
     }
     /* Note: when is_sd_update && valid && !force_cfg_zero, keep g_lwb.menu_on untouched
-     * from live RAM under g_lwb.lock — NEVER re-read /setting/LENSWB_CFG.BIN outside lock! */
+ * from live RAM under g_lwb.lock — NEVER re-read /setting/LENSWB_CFG.BIN outside lock! */
 
     lwb_rematch_locked();
     g_lwb.cp_synced = 0u;
@@ -657,12 +522,12 @@ static void lwb_install_table(const lwb_ram_entry_t *entries, uint32_t count,
 static void lwb_cold_boot_init(void) {
     uint32_t cnt = 0u;
     uint32_t cfg_on = lwb_load_cfg();
-    int n = lwb_read_vfs_bounded(LWB_TABLE_PATH, g_lwb.io_buf, LWB_FILE_MAX_SIZE);
+    int n = s1c_read_vfs_bounded(LWB_TABLE_PATH, g_lwb.io_buf, LWB_FILE_MAX_SIZE);
     if (n >= (int)LWB_HEADER_SIZE && (size_t)n <= LWB_FILE_MAX_SIZE &&
         lwb_parse_table(g_lwb.io_buf, (size_t)n, g_lwb.parse_tmp, &cnt)) {
         g_lwb.emmc_exists  = 1u;
         g_lwb.emmc_raw_len = (uint32_t)n;
-        lwb_memcpy(g_lwb.emmc_raw, g_lwb.io_buf, (size_t)n);
+        s1c_memcpy(g_lwb.emmc_raw, g_lwb.io_buf, (size_t)n);
         if (cnt > 0u) {
             lwb_install_table(g_lwb.parse_tmp, cnt, 0, 0, cfg_on);
         } else {
@@ -688,16 +553,16 @@ static int lwb_try_import_slot(char drive) {
         /* Zero redundant eMMC wear guard: skip write/resync if already cleared! */
         if (g_lwb.emmc_exists != 0u &&
             g_lwb.emmc_raw_len == LWB_HEADER_SIZE &&
-            lwb_memeq(g_lwb.emmc_raw, empty_hdr, LWB_HEADER_SIZE) &&
+            s1c_memeq(g_lwb.emmc_raw, empty_hdr, LWB_HEADER_SIZE) &&
             __atomic_load_n(&g_lwb.table_valid, __ATOMIC_ACQUIRE) == 0u &&
             __atomic_load_n(&g_lwb.menu_on, __ATOMIC_ACQUIRE) == 0u) {
             return LWB_SD_RES_IMPORTED;
         }
-        if (lwb_write_atomic_vfs(LWB_TABLE_TMP_PATH, LWB_TABLE_PATH, LWB_SETTING_DIR,
-                                 empty_hdr, sizeof(empty_hdr))) {
+        if (s1c_write_atomic_vfs(LWB_TABLE_TMP_PATH, LWB_TABLE_PATH, LWB_SETTING_DIR,
+                                 empty_hdr, sizeof(empty_hdr), 0600L)) {
             g_lwb.emmc_exists  = 1u;
             g_lwb.emmc_raw_len = LWB_HEADER_SIZE;
-            lwb_memcpy(g_lwb.emmc_raw, empty_hdr, LWB_HEADER_SIZE);
+            s1c_memcpy(g_lwb.emmc_raw, empty_hdr, LWB_HEADER_SIZE);
             __atomic_add_fetch(&g_lwb.emmc_write_count, 1u, __ATOMIC_RELEASE);
         }
         lwb_install_table(NULL, 0u, 1, 1, 0u);
@@ -710,15 +575,15 @@ static int lwb_try_import_slot(char drive) {
             /* Zero redundant eMMC wear guard: byte-identical to already-loaded /setting/LENSWB.BIN! */
             if (g_lwb.emmc_exists != 0u &&
                 g_lwb.emmc_raw_len == (uint32_t)n &&
-                lwb_memeq(g_lwb.emmc_raw, g_lwb.io_buf, (size_t)n) &&
+                s1c_memeq(g_lwb.emmc_raw, g_lwb.io_buf, (size_t)n) &&
                 ((cnt > 0u) == (__atomic_load_n(&g_lwb.table_valid, __ATOMIC_ACQUIRE) != 0u))) {
                 return LWB_SD_RES_IMPORTED;
             }
-            if (lwb_write_atomic_vfs(LWB_TABLE_TMP_PATH, LWB_TABLE_PATH, LWB_SETTING_DIR,
-                                     g_lwb.io_buf, (size_t)n)) {
+            if (s1c_write_atomic_vfs(LWB_TABLE_TMP_PATH, LWB_TABLE_PATH, LWB_SETTING_DIR,
+                                     g_lwb.io_buf, (size_t)n, 0600L)) {
                 g_lwb.emmc_exists  = 1u;
                 g_lwb.emmc_raw_len = (uint32_t)n;
-                lwb_memcpy(g_lwb.emmc_raw, g_lwb.io_buf, (size_t)n);
+                s1c_memcpy(g_lwb.emmc_raw, g_lwb.io_buf, (size_t)n);
                 __atomic_add_fetch(&g_lwb.emmc_write_count, 1u, __ATOMIC_RELEASE);
             }
             lwb_install_table(g_lwb.parse_tmp, cnt, (cnt == 0u) ? 1 : 0, 1, 0u);
@@ -752,8 +617,8 @@ static void lwb_sd_poll_step(uint64_t now_ms) {
     g_lwb.last_sd_check_ms = now_ms;
 
     char drives[2];
-    drives[0] = lwb_slot_drive(0u);
-    drives[1] = lwb_slot_drive(1u);
+    drives[0] = s1c_slot_drive(0u);
+    drives[1] = s1c_slot_drive(1u);
     if (drives[1] == drives[0]) {
         drives[1] = '\0';
     }
@@ -769,7 +634,7 @@ static void lwb_sd_poll_step(uint64_t now_ms) {
             }
         } else if (d != g_lwb.last_d[s]) {
             /* Drive-letter rising/change edge: late cold-boot mount, USB MSC remount,
-             * card hot-swap, or Warm Resume rescan! */
+ * card hot-swap, or Warm Resume rescan! */
             g_lwb.last_d[s]        = d;
             g_lwb.retry_rem[s]     = (uint8_t)LWB_SD_MAX_RETRIES;
             g_lwb.retry_next_ms[s] = now_ms;
@@ -884,7 +749,7 @@ __attribute__((visibility("default")))
 void lenswb_power_on_run_hook(void *self) {
     prev_lenswb_power_on_run(self);
     /* Warm Resume: signal atomic rescan_req consumed exclusively by tick_worker
-     * (zero non-atomic last_d/retry_rem races!) and trigger immediate CP query + re-sync. */
+ * (zero non-atomic last_d/retry_rem races!) and trigger immediate CP query + re-sync. */
     __atomic_store_n(&g_lwb.rescan_req, 1u, __ATOMIC_RELEASE);
     __atomic_store_n(&g_lwb.cp_synced, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&g_lwb.need_query, 1u, __ATOMIC_RELEASE);
@@ -918,23 +783,23 @@ int lenswb_ap_handle_rx(const uint8_t *msg, uint32_t src) {
         return 0;
     }
     uint32_t pkt_fnv = lwb_rd32_le(msg + 12u);
-    if (lwb_pkt_fnv1a32(msg, LWB_PKT_LENS_NOTIFY_SIZE) != pkt_fnv) {
+    if (s1c_fnv1a32_skip12(msg, LWB_PKT_LENS_NOTIFY_SIZE) != pkt_fnv) {
         return 0;
     }
 
     uint32_t has_lens = (msg[3] != 0u) ? 1u : 0u;
     uint32_t pkt_crc  = lwb_rd32_le(msg + 8u);
     char norm_name[LWB_NAME_LEN];
-    lwb_memzero(norm_name, sizeof(norm_name));
+    s1c_memzero(norm_name, sizeof(norm_name));
 
     if (has_lens) {
         size_t nlen = lwb_normalize_name((const char *)(msg + 16u), norm_name);
-        uint32_t calc_crc = (nlen > 0u) ? lwb_crc32((const uint8_t *)norm_name, nlen) : 0u;
+        uint32_t calc_crc = (nlen > 0u) ? s1c_crc32((const uint8_t *)norm_name, nlen) : 0u;
         if (nlen > 0u && calc_crc == 0u) calc_crc = 1u;
         if (nlen == 0u || calc_crc != pkt_crc) {
             has_lens = 0u;
             pkt_crc = 0u;
-            lwb_memzero(norm_name, sizeof(norm_name));
+            s1c_memzero(norm_name, sizeof(norm_name));
         }
     } else {
         pkt_crc = 0u;
@@ -949,7 +814,7 @@ int lenswb_ap_handle_rx(const uint8_t *msg, uint32_t src) {
 
     g_lwb.lens_has_model = has_lens;
     g_lwb.lens_crc       = pkt_crc;
-    lwb_memcpy(g_lwb.lens_name, norm_name, LWB_NAME_LEN);
+    s1c_memcpy(g_lwb.lens_name, norm_name, LWB_NAME_LEN);
     lwb_rematch_locked();
 
     if (g_lwb.lens_has_model != prev_has ||
@@ -964,7 +829,7 @@ int lenswb_ap_handle_rx(const uint8_t *msg, uint32_t src) {
     lwb_lock_release();
 
     /* Immediately synchronize WB transmittance state to CP (clears on OEM/unmatched,
-     * auto-restores on calibrated 3rd-party lens when g_lwb.menu_on == 1!). */
+ * auto-restores on calibrated 3rd-party lens when g_lwb.menu_on == 1!). */
     (void)lwb_sync_wb_to_cp();
     return 1;
 }
@@ -1038,19 +903,6 @@ uint32_t lenswb_is_item_disabled_direct_hook(void *menu_db, uint32_t pub_id) {
     return prev_lenswb_is_item_disabled_direct(menu_db, pub_id);
 }
 
-static int lwb_trigger_inhibit_caution(uint32_t reason) {
-    void *mgr = native_caution_mgr_ptr;
-    if (!mgr || reason < LWB_CAUTION_NO_FILE || reason > LWB_CAUTION_NO_MATCH) {
-        return 0;
-    }
-    uint16_t cid = (uint16_t)LWB_INHIBIT_CAUTION_ID;
-    /* Clear downstream shared 0x0395 owners (usb + main) and reset mgr+0x18 if active */
-    prev_lenswb_inhibit_caution_clear(mgr, (uint32_t)cid);
-    __atomic_store_n(&g_lwb.caution_reason, reason, __ATOMIC_RELEASE);
-    native_inhibit_caution_set(mgr, &cid);
-    return 1;
-}
-
 __attribute__((visibility("default")))
 int lenswb_check_leaf_disabled_caution(const void *leaf) {
     if (!leaf) {
@@ -1059,8 +911,8 @@ int lenswb_check_leaf_disabled_caution(const void *leaf) {
     }
     if (leaf == (const void *)&lwb_menu_00a9_leaf_va) {
         uint32_t reason = lwb_disabled_reason_code();
-        if (reason != LWB_CAUTION_NONE) {
-            return lwb_trigger_inhibit_caution(reason);
+        if (reason >= LWB_CAUTION_NO_FILE && reason <= LWB_CAUTION_NO_MATCH) {
+            return s1c_trigger_inhibit_caution(&g_lwb.caution_reason, reason);
         }
         __atomic_store_n(&g_lwb.caution_reason, LWB_CAUTION_NONE, __ATOMIC_RELEASE);
         return 0;
@@ -1094,13 +946,13 @@ void lenswb_inhibit_caution_clear_hook(void *mgr, uint32_t id) {
 
 /* =========================================================================
  * 10. Live Menu Repaint Hooks on Lens Hot-Swap (Chained via Vtable RELAs!)
- *     - 0x059a5128 (scr7001_1004, scene 0x2d7): chains 0x019d7998 (preserving
- *       R359's 0x08fb9440 Custom Shutter Sound hook!), refreshes leaf cache
- *       [0x059f3070] via 0x01c1ec5c(ctrl, 0x0a8), and calls scr7001_1004
- *       repaint 0x0221d418(ctrl, ev_ctx) ONLY when ev_ctx != NULL and the
- *       active submenu (0x02915f1c) is 镜头补偿 (0x000000b6).
- *     - 0x059a50c0 (scr7001_1003, scene 0x2d6): chains 0x019d7310, then
- *       refreshes leaf cache [0x059f3070] via 0x01c1ec5c(ctrl, 0x0a8).
+ * - 0x059a5128 (scr7001_1004, scene 0x2d7): chains 0x019d7998 (preserving
+ * R359's 0x08fb9440 Custom Shutter Sound hook!), refreshes leaf cache
+ * [0x059f3070] via 0x01c1ec5c(ctrl, 0x0a8), and calls scr7001_1004
+ * repaint 0x0221d418(ctrl, ev_ctx) ONLY when ev_ctx != NULL and the
+ * active submenu (0x02915f1c) is 镜头补偿 (0x000000b6).
+ * - 0x059a50c0 (scr7001_1003, scene 0x2d6): chains 0x019d7310, then
+ * refreshes leaf cache [0x059f3070] via 0x01c1ec5c(ctrl, 0x0a8).
  * ========================================================================= */
 #define LWB_EV_UI_TICK        0x020f0000u
 #define LWB_SCR_1003_ID       0x02d6u
@@ -1226,11 +1078,11 @@ uint32_t lenswb_diag_get_rescan_req(void) {
  * ========================================================================= */
 __asm__(
     /* 1. AP Inbound 0x80020002 OSAL Rx hook @ 0x035ed3e8:
-     *    Entry: x19 = msg, w20 = src, w22 = qid, x29 = caller FP.
-     *    Fast path (msg[0] != 0xE7): executes original `ldrb w0, [x19]` and branches
-     *    to 0x035ed3ec with zero stack traffic.
-     *    Consumed path: branches to 0x035ed484 (which calls osal_free(w22, [x29,#0x60])
-     *    and loops back to 0x035ed380 — do NOT double-free here!). */
+ * Entry: x19 = msg, w20 = src, w22 = qid, x29 = caller FP.
+ * Fast path (msg[0] != 0xE7): executes original `ldrb w0, [x19]` and branches
+ * to 0x035ed3ec with zero stack traffic.
+ * Consumed path: branches to 0x035ed484 (which calls osal_free(w22, [x29,#0x60])
+ * and loops back to 0x035ed380 — do NOT double-free here!). */
     ".section .text.lenswb_ap_osal_rx_hook,\"ax\",%progbits\n"
     ".balign 4\n"
     ".global lenswb_ap_osal_rx_hook\n"
@@ -1254,7 +1106,7 @@ __asm__(
     ".size lenswb_ap_osal_rx_hook, .-lenswb_ap_osal_rx_hook\n"
 
     /* 2. MenuDB commit bypass (chained me_dbl -> lenswb -> usb):
-     *    Skip stock PRM 0x5a5 commit side effects when x20 == MID 169 leaf 0x0597f270. */
+ * Skip stock PRM 0x5a5 commit side effects when x20 == MID 169 leaf 0x0597f270. */
     ".section .text.lenswb_menu_commit_bypass,\"ax\",%progbits\n"
     ".balign 4\n"
     ".global lenswb_menu_commit_bypass\n"
@@ -1270,7 +1122,7 @@ __asm__(
     ".size lenswb_menu_commit_bypass, .-lenswb_menu_commit_bypass\n"
 
     /* 3. Leaf disabled caution hook (chained me_dbl -> lenswb -> usb):
-     *    x1 = clicked leaf pointer; if handled, jump to epilogue 0x01c0ec2c. */
+ * x1 = clicked leaf pointer; if handled, jump to epilogue 0x01c0ec2c. */
     ".section .text.lenswb_leaf_disabled_caution_hook,\"ax\",%progbits\n"
     ".balign 4\n"
     ".global lenswb_leaf_disabled_caution_hook\n"

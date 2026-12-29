@@ -24,6 +24,17 @@ long     ap_util_unlink(const char *path);
 int      ap_util_read_exact_file(const char *path, void *buf, size_t len);
 int      ap_util_write_atomic_file(const char *tmp_path, const char *dst_path, const char *sync_dir,
                                    const void *buf, size_t len, long mode, int do_fsync);
+int      ap_util_cp_rpc(uint32_t *seq_var, uint32_t tag24, uint8_t op, uint32_t arg,
+                        uint32_t magic, int check_hdr, uint32_t *out_val);
+__attribute__((visibility("hidden"))) long     cdng_sys2(long nr, long a0, long a1);
+__attribute__((visibility("hidden"))) long     cdng_sys3(long nr, long a0, long a1, long a2);
+__attribute__((visibility("hidden"))) long     cdng_sys4(long nr, long a0, long a1, long a2, long a3);
+__attribute__((visibility("hidden"))) long     cdng_sys6(long nr, long a0, long a1, long a2, long a3, long a4, long a5);
+__attribute__((visibility("hidden"))) uint64_t cdng_rd64(const uint8_t *p);
+__attribute__((visibility("hidden"))) void     cdng_wr64(uint8_t *p, uint64_t v);
+__attribute__((visibility("hidden"))) void     cdng_fast_bzero(void *dst, size_t n);
+__attribute__((visibility("hidden"))) void     cdng_fast_copy(void *dst_v, const void *src_v, size_t n);
+__attribute__((visibility("hidden"))) uint64_t cdng_monotonic_us(void);
 void     ap_tick_set_dt_ms(uint32_t dt_ms);
 uint32_t ap_tick_dt_ms(void);
 void     ap_tmpfs_poll_begin(int any_enabled, int suspended);
@@ -39,6 +50,8 @@ uint32_t ap_remote_app_active(void);
 #else
 
 extern int32_t fsys_get_drive_letter_plt(const char *dev_path);
+extern uintptr_t previous_cp_movie_format(uintptr_t destination, const void *input, uintptr_t input_bytes,
+                                          uintptr_t command, void *output, uintptr_t output_bytes);
 
 static inline long ap_util_sys4(long nr, long a0, long a1, long a2, long a3) {
     register long x8 __asm__("x8") = nr;
@@ -152,6 +165,31 @@ static inline int ap_util_write_atomic_file(const char *tmp_path, const char *ds
             (void)ap_util_sys4(57L, dfd, 0L, 0L, 0L);
         }
     }
+    return 1;
+}
+
+static inline int ap_util_cp_rpc(uint32_t *seq_var, uint32_t tag24, uint8_t op, uint32_t arg,
+                                 uint32_t magic, int check_hdr, uint32_t *out_val) {
+    uint8_t req[20];
+    uint8_t rep[12];
+    for (unsigned i = 0u; i < sizeof(req); i++) req[i] = 0u;
+    for (unsigned i = 0u; i < sizeof(rep); i++) rep[i] = 0u;
+    uint32_t seq = __atomic_add_fetch(seq_var, 1u, __ATOMIC_ACQ_REL);
+    req[0] = 5u;
+    ap_util_wr16_le(req + 2u, 0x4000u);
+    ap_util_wr32_le(req + 4u, 0x80000000u | (seq & 0x7FFFFFFFu));
+    req[8]  = (uint8_t)(tag24 & 0xFFu);
+    req[9]  = (uint8_t)((tag24 >> 8) & 0xFFu);
+    req[10] = (uint8_t)((tag24 >> 16) & 0xFFu);
+    req[11] = op;
+    ap_util_wr32_le(req + 12u, arg);
+    ap_util_wr32_le(req + 16u, magic);
+    (void)previous_cp_movie_format(0x90030001u, req, sizeof(req), 0x4000u, rep, sizeof(rep));
+    if (check_hdr &&
+        (ap_util_rd32_le(rep) != 0x40000001u || ap_util_rd32_le(rep + 4u) != ap_util_rd32_le(req + 4u)))
+        return 0;
+    if (out_val)
+        *out_val = ap_util_rd32_le(rep + 8u);
     return 1;
 }
 

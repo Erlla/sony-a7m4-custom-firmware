@@ -71,11 +71,11 @@ X:/SONY_RAW/
 │  ├─ F0000001.DNG            # 12-bit CinemaDNG 1.4 帧序列 (Software: "ILCE-7M4 CDNG")
 │  ├─ F0000002.DNG
 │  ├─ ...
-│  ├─ C0001.WAV               # 同步 48 kHz 16-bit 立体声 BWF WAV 音频
+│  ├─ C0001.WAV               # 同步 48 kHz 16-bit 立体声 BWF+iXML 1.52 实时时间码 WAV 音频
 │  └─ C0001.gcsv              # 2000 Hz 硬件陀螺仪数据 (Gyroflow v1.3, FAT32 下为 .GCV)
 └─ CDNG0002/                  # RDC6 .SRAW v3 模式示例
-   ├─ C0002.SRAW              # .SRAW v3 主卷 (FAT32 超 4 GiB 自动分卷 C0002_01.SRAW / .SRW)
-   ├─ C0002.WAV               # 同步 48 kHz 16-bit 立体声 BWF WAV 音频
+   ├─ C0002.SRAW              # .SRAW v3 主卷 (含实时 SMPTE 时间码, FAT32 超 4 GiB 自动分卷)
+   ├─ C0002.WAV               # 同步 48 kHz 16-bit 立体声 BWF+iXML 1.52 实时时间码 WAV 音频
    └─ C0002.gcsv              # 2000 Hz 伴生陀螺仪侧车 (同时内嵌 FRM3 陀螺仪数据)
 ```
 
@@ -103,7 +103,7 @@ python native/cinemadng-raw-video/sraw_to_cdng.py X:\SONY_RAW --bits 12 --worker
 ```
 
 - 常用选项：`--bits {12,16}`（12-bit 紧凑打包或 16-bit 零重定量）、`--workers N`（多进程并行）、`--gyro-source {auto,sidecar,inline}`（优先伴生 `.gcsv`/`.GCV` 并自动回退内联陀螺仪）、`--active-offset X,Y`（覆盖偶对齐 Bayer 有效区起点）、`--verify-hash`（校验 `FRM3` FNV-1a64 帧头哈希）、`--no-wav` / `--no-gyro`。
-- 转码输出的 DNG `Software` 标签（`0x0131`）为 `"ILCE-7M4 SRAW-to-CDNG"`，内置经过实机标定的 A7M4 双光源 `ColorMatrix1/2`、`ForwardMatrix1/2`、`AsShotNeutral = [1, 1, 1]`（BIONZ XR L1 已完成数字白平衡）与 SMPTE ST 12-2 时间码，可直接拖入 DaVinci Resolve 剪辑与调色。
+- 转码输出的 DNG `Software` 标签（`0x0131`）为 `"ILCE-7M4 SRAW-to-CDNG"`，内置经过实机标定的 A7M4 双光源 `ColorMatrix1/2`、`ForwardMatrix1/2`、`AsShotNeutral = [1, 1, 1]`（BIONZ XR L1 已完成数字白平衡）与机身实时同步的 SMPTE 12M DF / ST 12-2 时间码（配套 `.WAV` 内嵌 64-bit 48 kHz BWF `bext` + `iXML 1.52` 时间码），可直接拖入 DaVinci Resolve 音画同步剪辑与调色。
 
 ---
 

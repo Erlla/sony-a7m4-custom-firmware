@@ -4,15 +4,15 @@
  * within +/-16 MB Thumb-2 BL/B.W range, then tail-call into .stream (0x01566010+).
  *
  * All shared hooks cleanly chain to existing main CP / R356 handlers:
- *   - 0x07D50FA -> chains to 0xBA5BFF (R356/LUT copy1)
- *   - 0x0A21E3A -> chains to 0xBA5CD7 (R356/LUT copy2)
- *   - 0x044A5AE -> chains to 0x44B8D1 (og_hot_wrap_446d7c) inside k60_preflight_channels
- *   - 0x0A20550 -> chains to 0x10FD31 (R356 sink_local)
- *   - 0x0A20582 -> chains to 0x10FD3F (R356 sink_global)
- *   - 0x04456B4 -> chains to og_gate_outwh (main OG/3.5K outwh)
- *   - 0x07D9EA6 -> chains to og_gate_ddx_load
- *   - 0x07DDA94 -> chains to og_gate_ddx_upd
- *   - 0x07DA8B2 -> chains to og_gate_ddx_clr
+ * - 0x07D50FA -> chains to 0xBA5BFF (R356/LUT copy1)
+ * - 0x0A21E3A -> chains to 0xBA5CD7 (R356/LUT copy2)
+ * - 0x044A5AE -> chains to 0x44B8D1 (og_hot_wrap_446d7c) inside k60_preflight_channels
+ * - 0x0A20550 -> chains to 0x10FD31 (R356 sink_local)
+ * - 0x0A20582 -> chains to 0x10FD3F (R356 sink_global)
+ * - 0x04456B4 -> chains to og_gate_outwh (main OG/3.5K outwh)
+ * - 0x07D9EA6 -> chains to og_gate_ddx_load
+ * - 0x07DDA94 -> chains to og_gate_ddx_upd
+ * - 0x07DA8B2 -> chains to og_gate_ddx_clr
  */
 .syntax unified
 .arch armv7-a
@@ -65,12 +65,12 @@ bridge k58_ddx_clr_call_bridge,           k58_ddx_clr_bridge
 /* ---- .stream implementations (0x01566010..0x01567FC0) ---- */
 .section .text.k58_stream_asm,"ax",%progbits
 
-/* 0. Unconditional tail-call trampoline for 0x00A1E48E -> 0x0042FEB5 (v6.63 fix):
- *    When k60_stream_select_try() returns 0 (non-5.8K: 4KFF, 3.5K OG, stock 4K/HD/Still),
- *    pop {r0-r3, r12, lr} restores caller's exact SP, r7, lr=0x00a1e493, r0..r3, r12,
- *    and untouched stack args before jumping straight to stock 0x0042feb5, guaranteeing
- *    R356 Gate 8 provenance (0x00112a8e) passes even after 5.8K PAL 50p initialized
- *    k60_stream_bound != NULL. */
+/* 0. Unconditional tail-call trampoline for 0x00A1E48E -> 0x0042FEB5 ( fix):
+ * When k60_stream_select_try returns 0 (non-5.8K: 4KFF, 3.5K OG, stock 4K/HD/Still),
+ * pop {r0-r3, r12, lr} restores caller's exact SP, r7, lr=0x00a1e493, r0..r3, r12,
+ * and untouched stack args before jumping straight to stock 0x0042feb5, guaranteeing
+ * R356 Gate 8 provenance (0x00112a8e) passes even after 5.8K PAL 50p initialized
+ * k60_stream_bound != NULL. */
 .balign 4
 .global k60_stream_select
 .type k60_stream_select,%function
@@ -149,11 +149,11 @@ k60_full_format_end:
  * in dcal_cp.c). Serialized by non-recursive mutex 0x1e held across 0x007d50e6..0x007d5128.
  *
  * CRITICAL (4K FF 0x5002 N1WO binding regression fix):
- *   0x007d50fa -> 0x00ba5bff -> 0x00112e38 reads [sp + 0x108] (caller's [SP_4484bc + 0xB0]
- *   = 4K FF frame_id) plus caller's r6 & r7 to bind the 164B CMD 0x4000 N1WO owner in
- *   0x0011264c. Pushing ANY bytes onto SP before calling 0x00ba5bff shifts [sp + 0x108] off
- *   frame_id, breaking N1WO bind and forcing 4K FF fallback to 0x0b20 + GetInfo.cpp:1891.
- *   Keep SP, r0..r2, and r4..r11 100% UNCHANGED on entry to 0x00ba5bff!
+ * 0x007d50fa -> 0x00ba5bff -> 0x00112e38 reads [sp + 0x108] (caller's [SP_4484bc + 0xB0]
+ * = 4K FF frame_id) plus caller's r6 & r7 to bind the 164B CMD 0x4000 N1WO owner in
+ * 0x0011264c. Pushing ANY bytes onto SP before calling 0x00ba5bff shifts [sp + 0x108] off
+ * frame_id, breaking N1WO bind and forcing 4K FF fallback to 0x0b20 + GetInfo.cpp:1891.
+ * Keep SP, r0..r2, and r4..r11 100% UNCHANGED on entry to 0x00ba5bff!
  */
 .equ K60_COPY1_SAVE_VA, 0x015667e0
 
@@ -331,7 +331,7 @@ k60_pfr_read_group_row:
     cbnz r0,2f
     ldr r1,=0x01472adc
     ldr r1,[r1]
-    movw r2,#0x3f84          /* v6.51 Fix A: stock 0x3f0c + 0x78 (Pool 0x0b +60B, Pool 0x0c +60B) */
+    movw r2,#0x3f84          /* Fix A: stock 0x3f0c + 0x78 (Pool 0x0b +60B, Pool 0x0c +60B) */
     cmp r1,r2
     bne 2f
     ldr r3,=1f
@@ -501,40 +501,85 @@ writer k60_sink_local,  0, 0x0010fd31
 writer k60_sink_global, 1, 0x0010fd3f
 writer k60_sink_extra,  2, 0x0044670d
 
-/* 10. 0x0882 1:1 SplitEE DDX chained cleanly to existing main og_gate_ddx_*! */
+/* 10. Unified 0x0882 SplitEE + Legacy OG + 0x5002 DDX directly in .cp_ext_stream
+ * (eliminates double-bounce through .og_cp_gates3 -> .og_cp_rx while keeping
+ * exact cold-boot ready gate 0x00117f10==1 && 0x01565ef0==1 stock fallbacks!) */
 .global k58_ddx_load_bridge
 .type k58_ddx_load_bridge,%function
 .thumb_func
 k58_ddx_load_bridge:
-    /* r0=cache, r1=hw, r2=desc, r3=win, r6=info[5] */
-    push.w {r0-r3,r12,lr}
+    /* Called via bl from 0x7d9ea6: r0=cache, r1=hw, r2=desc, r3=win, r6=info[5], sb(r9)=sb */
+    push {r4,lr}
+    ldr r4,=0x00117f10
+    ldr r4,[r4]
+    cmp r4,#1
+    bne .Lk58_ddx_load_cold
+    ldr r4,=0x01565ef0
+    ldr r4,[r4]
+    cmp r4,#1
+    bne .Lk58_ddx_load_cold
+    push {r0,r1,r2,r3}
     mov r0,r2
     mov r1,r6
     mov r2,r3
     bl k58_ddx_try_select
-    pop.w {r0-r3,r12,lr}
-    ldr pc,=og_gate_ddx_load_sym
+    pop {r0,r1,r2,r3}
+    sub sp,sp,#8
+    str r6,[sp,#0]
+    str sb,[sp,#4]
+    bl og_cp_ddx_load_hook
+    add sp,sp,#8
+    pop {r4,pc}
+.Lk58_ddx_load_cold:
+    pop {r4,lr}
+    ldr pc,=0x007d9473
 
 .global k58_ddx_upd_bridge
 .type k58_ddx_upd_bridge,%function
 .thumb_func
 k58_ddx_upd_bridge:
+    /* Replaces push {r4-r7, lr}; add r7, sp, #12 at 0x7dda94 */
     push.w {r0-r5,r12,lr}
     mrs r4,apsr
+    ldr r1,=0x00117f10
+    ldr r1,[r1]
+    cmp r1,#1
+    bne 1f
+    ldr r1,=0x01565ef0
+    ldr r1,[r1]
+    cmp r1,#1
+    bne 1f
+    mov r5,r0
     bl k58_ddx_invalidate_obj
-    msr apsr_nzcvqg,r4
+    mov r0,r5
+    bl og_cp_ddx_invalidate_obj
+1:  msr apsr_nzcvqg,r4
     pop.w {r0-r5,r12,lr}
-    ldr pc,=og_gate_ddx_upd_sym
+    push {r4,r5,r6,r7,lr}
+    add r7,sp,#0xc
+    ldr pc,=0x007dda99
 
 .global k58_ddx_clr_bridge
 .type k58_ddx_clr_bridge,%function
 .thumb_func
 k58_ddx_clr_bridge:
+    /* Called via bl from 0x7da8b2 (replaces bl 0x7dc8ee) */
     push {r0-r3,r4,lr}
-    ldr r0,=0x01278394
+    ldr r1,=0x00117f10
+    ldr r1,[r1]
+    cmp r1,#1
+    bne 1f
+    ldr r1,=0x01565ef0
+    ldr r1,[r1]
+    cmp r1,#1
+    bne 1f
+    ldr r4,=0x01278394
+    mov r0,r4
     bl k58_ddx_invalidate_obj
-    pop {r0-r3,r4,lr}
-    ldr pc,=og_gate_ddx_clr_sym
+    mov r0,r4
+    bl og_cp_ddx_invalidate_obj
+1:  pop {r0-r3,r4,lr}
+    ldr pc,=0x007dc8ef
 
 .ltorg
 .section .note.GNU-stack,"",%progbits

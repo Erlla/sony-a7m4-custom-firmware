@@ -1,29 +1,29 @@
 /*
- * High-Speed Continuous Burst CP bridges & trampolines (ARM Thumb-2, v6.52 HSB v4 Lossless S/M/L + Fix A/B/C).
+ * High-Speed Continuous Burst CP bridges & trampolines (ARM Thumb-2, HSB v4 Lossless S/M/L + Fix A/B/C).
  *
  * Bridges (32 B total in .text.vfx_mlut_bridges inside .cp_ext_text 0x010457A0..0x01045B00;
- * +0 B growth over v6.50/v6.51 thanks to lr-disambiguated shared dispatcher in .cp_ext_stream!):
- *   1. 0x003042E8 -> hsb_cmd4000_main_bridge  -> hsb_cmd4000_main_tramp  -> hsb_cmd4000_main_next_sym
- *   2. 0x0030C414 -> hsb_cmd4000_pre_bridge   -> hsb_cmd4000_pre_tramp   -> hsb_cmd4000_pre_next_sym
- *   3. 0x00415EC0 -> hsb_calc_interval_bridge -> hsb_calc_interval_tramp -> 0x00415F8D (stock CalcIntervalTime_NotTD)
- *   4. Shared 8 B bridge hsb_opt_dispatch_bridge -> hsb_opt_dispatch_tramp (zero clobber on r0..r12):
- *        - 0x0041062A (lr=0x0041062F) -> hsb_capinit_tramp        (Stage_CaptureInit bl 0x0041F0AC Short-V arm/disarm)
- *        - 0x00421092 (lr=0x00421097) -> hsb_nce_margin_tramp     (NextCapExclusion_Start AfterView margin)
- *        - 0x00420B50 (lr=0x00420B55) -> hsb_nce_vd_tramp         (Timer 3 expiry bl 0x949204 VD bypass)
- *        - 0x003F2CD8 (lr=0x003F2CDD) -> hsb_bwlimit_tramp        (SetBWLimit -> native BWLimit-OFF 0x003F2D67)
- *        - 0x00772CBA (lr=0x00772CBF) -> hsb_exp_vlines_tramp     (0x007727da Short-V V_exp / SHR: 360 12b / 170 14b)
- *        - 0x003F374E (lr=0x003F3753) & 0x00A0548C (lr=0x00A05491) -> hsb_lock400k_on_tramp  (Fix B2 ON 0x400000)
- *        - 0x003F3EAA (lr=0x003F3EAF) -> hsb_prealloc_sleep_tramp (Fix B1 ARM OS_Sleep(50->2) @ 0x0055BAF4)
- *        - 0x003F19F6 (lr=0x003F19FB) -> hsb_lock80_on_tramp      (Fix B2 pre ON 0x80 missed-pulse record)
- *        - 0x00A05C96 (lr=0x00A05C9B) -> hsb_lock400k_off_tramp   (Fix B2 post OFF 0x400000 0x80 recovery)
- *        - 0x0041DF5A (lr=0x0041DF5F) & 0x0041DF9A (lr=0x0041DF9F) -> hsb_select12_tramp     (v6.52 inAsync Lossless 12-bit)
- *        - 0x00445F18 (lr=0x00445F1D) & 0x00449776 (lr=0x0044977B) -> hsb_sync_mode_tramp    (v6.52 inSync  Lossless 12-bit)
- *        - 0x00A0B356 (lr=0x00A0B35B) -> hsb_endread0_sleep_tramp  (v6.52 APS-C 30fps Stage_EndRead0 OS_Sleep(1) skip)
- *        - 0x004053F8 (lr=0x004053FD) & 0x004050CA (lr=0x004050CF) -> hsb_de_flag_tramp      (DoubleEncode bypass)
+ * +0 B growth over thanks to lr-disambiguated shared dispatcher in .cp_ext_stream!):
+ * 1. 0x003042E8 -> hsb_cmd4000_main_bridge -> hsb_cmd4000_main_tramp -> hsb_cmd4000_main_next_sym
+ * 2. 0x0030C414 -> hsb_cmd4000_pre_bridge -> hsb_cmd4000_pre_tramp -> hsb_cmd4000_pre_next_sym
+ * 3. 0x00415EC0 -> hsb_calc_interval_bridge -> hsb_calc_interval_tramp -> 0x00415F8D (stock CalcIntervalTime_NotTD)
+ * 4. Shared 8 B bridge hsb_opt_dispatch_bridge -> hsb_opt_dispatch_tramp (zero clobber on r0..r12):
+ * - 0x0041062A (lr=0x0041062F) -> hsb_capinit_tramp (Stage_CaptureInit bl 0x0041F0AC Short-V arm/disarm)
+ * - 0x00421092 (lr=0x00421097) -> hsb_nce_margin_tramp (NextCapExclusion_Start AfterView margin)
+ * - 0x00420B50 (lr=0x00420B55) -> hsb_nce_vd_tramp (Timer 3 expiry bl 0x949204 VD bypass)
+ * - 0x003F2CD8 (lr=0x003F2CDD) -> hsb_bwlimit_tramp (SetBWLimit -> native BWLimit-OFF 0x003F2D67)
+ * - 0x00772CBA (lr=0x00772CBF) -> hsb_exp_vlines_tramp (0x007727da Short-V V_exp / SHR: 360 12b / 170 14b)
+ * - 0x003F374E (lr=0x003F3753) & 0x00A0548C (lr=0x00A05491) -> hsb_lock400k_on_tramp (Fix B2 ON 0x400000)
+ * - 0x003F3EAA (lr=0x003F3EAF) -> hsb_prealloc_sleep_tramp (Fix B1 ARM OS_Sleep(50->2) @ 0x0055BAF4)
+ * - 0x003F19F6 (lr=0x003F19FB) -> hsb_lock80_on_tramp (Fix B2 pre ON 0x80 missed-pulse record)
+ * - 0x00A05C96 (lr=0x00A05C9B) -> hsb_lock400k_off_tramp (Fix B2 post OFF 0x400000 0x80 recovery)
+ * - 0x0041DF5A (lr=0x0041DF5F) & 0x0041DF9A (lr=0x0041DF9F) -> hsb_select12_tramp ( inAsync Lossless 12-bit)
+ * - 0x00445F18 (lr=0x00445F1D) & 0x00449776 (lr=0x0044977B) -> hsb_sync_mode_tramp ( inSync Lossless 12-bit)
+ * - 0x00A0B356 (lr=0x00A0B35B) -> hsb_endread0_sleep_tramp ( APS-C 30fps Stage_EndRead0 OS_Sleep(1) skip)
+ * - 0x004053F8 (lr=0x004053FD) & 0x004050CA (lr=0x004050CF) -> hsb_de_flag_tramp (DoubleEncode bypass)
  *
  * Linker-bound symbols for CMD 0x4000 chaining:
- *   - hsb_cmd4000_main_next_sym = cdng_cmd4000_main_bridge | 1 (or dcal_cmd4000_main_bridge | 1 standalone)
- *   - hsb_cmd4000_pre_next_sym  = cdng_cmd4000_pre_bridge  | 1 (or dcal_cmd4000_pre_bridge  | 1 standalone)
+ * - hsb_cmd4000_main_next_sym = cdng_cmd4000_main_bridge | 1 (or dcal_cmd4000_main_bridge | 1 standalone)
+ * - hsb_cmd4000_pre_next_sym = cdng_cmd4000_pre_bridge | 1 (or dcal_cmd4000_pre_bridge | 1 standalone)
  */
 .syntax unified
 .arch armv7-a
@@ -100,7 +100,7 @@ hsb_cmd4000_pre_tramp:
 
 /*
  * Hook 3: 0x00415EC0 (CalcIntervalTime, strictly Electronic Shutter ctx+0x1408 == 1)
- *   Original: 00 f0 64 f8  bl #0x00415F8C (CalcIntervalTime_NotTD)
+ * Original: 00 f0 64 f8 bl #0x00415F8C (CalcIntervalTime_NotTD)
  */
 .global hsb_calc_interval_tramp
 .type hsb_calc_interval_tramp,%function
@@ -119,7 +119,7 @@ hsb_calc_interval_tramp:
 1:  .word 0x00415F8D
 
 /*
- * Shared lr-disambiguated dispatcher for all 16 v6.52 optimization BL sites (+0 B in .cp_ext_text!).
+ * Shared lr-disambiguated dispatcher for all 16 optimization BL sites (+0 B in .cp_ext_text!).
  * Preserves ALL registers r0..r12 & sp intact before branching to each hook trampoline!
  */
 .global hsb_opt_dispatch_tramp
@@ -198,6 +198,25 @@ hsb_opt_dispatch_tramp:
     movw r1, #0x988D
     cmp r0, r1
     beq .Lgo_es_2c9888
+    /* Bulb Timer 6 BL hooks with unique lr16s (frees 48 B in .og_cp_gates3!) */
+    movw r1, #0x079F
+    cmp r0, r1
+    beq .Lgo_blbt_cap_start
+    movw r1, #0x7679
+    cmp r0, r1
+    beq .Lgo_blbt_split_sec
+    movw r1, #0x754F
+    cmp r0, r1
+    beq .Lgo_blbt_nonsplit_start
+    movw r1, #0xBAA9
+    cmp r0, r1
+    beq .Lgo_blbt_timer_stop
+    movw r1, #0x0ADD
+    cmp r0, r1
+    beq .Lgo_blbt_cap_reject
+    movw r1, #0x14ED
+    cmp r0, r1
+    beq .Lgo_blbt_end_raw_seq
     pop {r0, r1}
     b hsb_de_flag_tramp
 .Lgo_capinit:
@@ -260,12 +279,30 @@ hsb_opt_dispatch_tramp:
 .Lgo_es_2c9888:
     pop {r0, r1}
     b.w es_2c9888_tramp
+.Lgo_blbt_cap_start:
+    pop {r0, r1}
+    b.w blbt_cap_start_tramp
+.Lgo_blbt_split_sec:
+    pop {r0, r1}
+    b.w blbt_split_sec_tramp
+.Lgo_blbt_nonsplit_start:
+    pop {r0, r1}
+    b.w blbt_nonsplit_start_tramp
+.Lgo_blbt_timer_stop:
+    pop {r0, r1}
+    b.w blbt_timer_stop_tramp
+.Lgo_blbt_cap_reject:
+    pop {r0, r1}
+    b.w blbt_cap_reject_tramp
+.Lgo_blbt_end_raw_seq:
+    pop {r0, r1}
+    b.w blbt_end_raw_seq_tramp
 
 /*
  * Hook 8a: 0x0041062A (Stage_CaptureInit, right before 0x0041067E CalcIntervalTime)
- *   Original: 0e f0 3f fd  bl #0x0041F0AC (calls 0x00A111B4 -> 0x0079FA38 -> 0x00778B18 -> 0x007727DA)
- *   Live regs: r0 = r4 = ctx (with post-BOL_Decision [ctx+0x694], [ctx+0xB60], [ctx+0x5550], [ctx+0x208]).
- *   AAPCS: preserves r4..r11, 8-byte SP alignment at every BL/BLX, preserves r0 across post-disarm!
+ * Original: 0e f0 3f fd bl #0x0041F0AC (calls 0x00A111B4 -> 0x0079FA38 -> 0x00778B18 -> 0x007727DA)
+ * Live regs: r0 = r4 = ctx (with post-BOL_Decision [ctx+0x694], [ctx+0xB60], [ctx+0x5550], [ctx+0x208]).
+ * AAPCS: preserves r4..r11, 8-byte SP alignment at every BL/BLX, preserves r0 across post-disarm!
  */
 .global hsb_capinit_tramp
 .type hsb_capinit_tramp,%function
@@ -289,9 +326,9 @@ hsb_capinit_tramp:
 
 /*
  * Hook 4: 0x00421092 (NextCapExclusion_Start, strictly Electronic Shutter ctx+0x1408 == 1)
- *   Original: b0 f5 20 6f  cmp.w r0, #0xa00
- *   Followed by: 98 bf (it ls) + 4f f4 20 60 (movls.w r0, #0xa00) [6 bytes skipped via lr + 6 -> 0x0042109C]
- *   Live regs: r4 = ctx, r0 = margin_q8, r1 = 0x601c (preserved!), r2 = iris_q8, ip = &ctx->0x9d8 (preserved!).
+ * Original: b0 f5 20 6f cmp.w r0, #0xa00
+ * Followed by: 98 bf (it ls) + 4f f4 20 60 (movls.w r0, #0xa00) [6 bytes skipped via lr + 6 -> 0x0042109C]
+ * Live regs: r4 = ctx, r0 = margin_q8, r1 = 0x601c (preserved!), r2 = iris_q8, ip = &ctx->0x9d8 (preserved!).
  */
 .global hsb_nce_margin_tramp
 .type hsb_nce_margin_tramp,%function
@@ -307,7 +344,7 @@ hsb_nce_margin_tramp:
 
 /*
  * Hook 5: 0x00420B50 (NextCapExclusion Timer 3 expiry @ 0x00420B00)
- *   Original: 28 f1 58 f3  bl #0x00949204 (VD phase check -> returns extra VD count 0 or 1)
+ * Original: 28 f1 58 f3 bl #0x00949204 (VD phase check -> returns extra VD count 0 or 1)
  */
 .global hsb_nce_vd_tramp
 .type hsb_nce_vd_tramp,%function
@@ -327,9 +364,9 @@ hsb_nce_vd_tramp:
 
 /*
  * Hook 6: Shared DoubleEncode flag loader:
- *   - 0x004053F8 (BufferLock):    90 f8 7e 00  ldrb.w r0, [r0, #0x7e]
- *   - 0x004050CA (Stage_MainEnc): 95 f8 7e 00  ldrb.w r0, [r5, #0x7e]
- *   Live regs: r4 = ctx in BOTH; lr distinguishes Stage_MainEnc (0x004050CF) vs BufferLock (0x004053FD).
+ * - 0x004053F8 (BufferLock): 90 f8 7e 00 ldrb.w r0, [r0, #0x7e]
+ * - 0x004050CA (Stage_MainEnc): 95 f8 7e 00 ldrb.w r0, [r5, #0x7e]
+ * Live regs: r4 = ctx in BOTH; lr distinguishes Stage_MainEnc (0x004050CF) vs BufferLock (0x004053FD).
  */
 .global hsb_de_flag_tramp
 .type hsb_de_flag_tramp,%function
@@ -343,9 +380,9 @@ hsb_de_flag_tramp:
 
 /*
  * Hook 7: 0x003F2CD8 (SetBWLimit @ 0x003F2C68)
- *   Original: d7 f8 08 a0  ldr.w sl, [r7, #8]
- *   Live regs: r2 = ctx (untouched!), r4 = param_out_struct, r7 = frame ptr.
- *   When sl == 1 and HSB eligible, jump to Sony's native BWLimit-OFF return @ 0x003F2D67.
+ * Original: d7 f8 08 a0 ldr.w sl, [r7, #8]
+ * Live regs: r2 = ctx (untouched!), r4 = param_out_struct, r7 = frame ptr.
+ * When sl == 1 and HSB eligible, jump to Sony's native BWLimit-OFF return @ 0x003F2D67.
  */
 .global hsb_bwlimit_tramp
 .type hsb_bwlimit_tramp,%function
@@ -369,9 +406,9 @@ hsb_bwlimit_tramp:
 
 /*
  * Hook 8b: 0x00772CBA (0x007727da Exposure V_exp / SHR calculator)
- *   Original: c5 f8 f8 00  str.w r0, [r5, #0xf8]
- *   Live regs: r5 = ec_calc_struct, r0 = stock V_exp lines, r1 = r8+lr (MUST preserve!).
- *   Stores adjusted (or stock) V_exp lines into [r5, #0xf8] AND returns it in r0!
+ * Original: c5 f8 f8 00 str.w r0, [r5, #0xf8]
+ * Live regs: r5 = ec_calc_struct, r0 = stock V_exp lines, r1 = r8+lr (MUST preserve!).
+ * Stores adjusted (or stock) V_exp lines into [r5, #0xf8] AND returns it in r0!
  */
 .global hsb_exp_vlines_tramp
 .type hsb_exp_vlines_tramp,%function
@@ -386,8 +423,8 @@ hsb_exp_vlines_tramp:
 
 /*
  * Hook 9a (Fix B1): 0x003F3EAA (PreAlloc DMM miss retry loop)
- *   Original: 67 f1 24 ee  blx #0x0055BAF4 (ARM-mode OS_Sleep(50), bit0 MUST be 0!)
- *   AAPCS: 6-reg push (24 B) maintains strict 8-byte SP alignment across bl & blx ip!
+ * Original: 67 f1 24 ee blx #0x0055BAF4 (ARM-mode OS_Sleep(50), bit0 MUST be 0!)
+ * AAPCS: 6-reg push (24 B) maintains strict 8-byte SP alignment across bl & blx ip!
  */
 .global hsb_prealloc_sleep_tramp
 .type hsb_prealloc_sleep_tramp,%function
@@ -407,8 +444,8 @@ hsb_prealloc_sleep_tramp:
 
 /*
  * Hook 9b-1 (Fix B2): 0x003F374E & 0x00A0548C (ReleaseLock_ON(0x00400000))
- *   Original: e5 f1 88 f6 / d3 f7 e9 ff  bl #0x009D9462 (Thumb)
- *   Records atomic BIT0 (clears stale BIT1) then tail-calls stock 0x009D9463.
+ * Original: e5 f1 88 f6 / d3 f7 e9 ff bl #0x009D9462 (Thumb)
+ * Records atomic BIT0 (clears stale BIT1) then tail-calls stock 0x009D9463.
  */
 .global hsb_lock400k_on_tramp
 .type hsb_lock400k_on_tramp,%function
@@ -423,9 +460,9 @@ hsb_lock400k_on_tramp:
 
 /*
  * Hook 9b-2 (Fix B2): 0x003F19F6 (ReleaseLock_ON(0x80) right after OFF(0x80) @ 0x003F19F0)
- *   Original: e7 f1 34 f5  bl #0x009D9462 (Thumb); live r4 = ctx, r0 = 0x80.
- *   Pre-records BIT1 if 0x00400000 is held (closes 1 us race vs 0x00A05C96), then tail-calls
- *   stock 0x009D9463 so stock ON(0x80) + 0x00A00BA2 ALWAYS run!
+ * Original: e7 f1 34 f5 bl #0x009D9462 (Thumb); live r4 = ctx, r0 = 0x80.
+ * Pre-records BIT1 if 0x00400000 is held (closes 1 us race vs 0x00A05C96), then tail-calls
+ * stock 0x009D9463 so stock ON(0x80) + 0x00A00BA2 ALWAYS run!
  */
 .global hsb_lock80_on_tramp
 .type hsb_lock80_on_tramp,%function
@@ -441,8 +478,8 @@ hsb_lock80_on_tramp:
 
 /*
  * Hook 9b-3 (Fix B2): 0x00A05C96 (ONLY ReleaseLock_OFF(0x00400000) in firmware!)
- *   Original: d3 f7 10 fc  bl #0x009D94BA (Thumb); live r0 = 0x400000.
- *   Executes stock OFF(0x400000) first, then recovers missed 0x80 pulse if S2 held & 0x40000 clear.
+ * Original: d3 f7 10 fc bl #0x009D94BA (Thumb); live r0 = 0x400000.
+ * Executes stock OFF(0x400000) first, then recovers missed 0x80 pulse if S2 held & 0x40000 clear.
  */
 .global hsb_lock400k_off_tramp
 .type hsb_lock400k_off_tramp,%function
@@ -460,11 +497,11 @@ hsb_lock400k_off_tramp:
 1:  .word 0x009D94BB
 
 /*
- * Hook 10a (v6.52 Lossless S/M/L inAsync): 0x0041DF5A (APS-C) & 0x0041DF9A (FF)
- *   Original: 0c f2 e0 f4 / 0c f2 c0 f4  bl #0x00A2A91E (Select12bitCheck, Thumb)
- *   Live regs: r4 = ctx (CaptureContext*, note [ctx+0x694] is NOT written yet!),
- *              r0 = hw_12b_cap_bit (0/1 from 0x0143C738), r1 = file_fmt, r2 = raw_sub, r3 = cap_mode.
- *   AAPCS: 6-reg push (24 B) maintains strict 8-byte SP alignment across bl!
+ * Hook 10a ( Lossless S/M/L inAsync): 0x0041DF5A (APS-C) & 0x0041DF9A (FF)
+ * Original: 0c f2 e0 f4 / 0c f2 c0 f4 bl #0x00A2A91E (Select12bitCheck, Thumb)
+ * Live regs: r4 = ctx (CaptureContext*, note [ctx+0x694] is NOT written yet!),
+ * r0 = hw_12b_cap_bit (0/1 from 0x0143C738), r1 = file_fmt, r2 = raw_sub, r3 = cap_mode.
+ * AAPCS: 6-reg push (24 B) maintains strict 8-byte SP alignment across bl!
  */
 .global hsb_select12_tramp
 .type hsb_select12_tramp,%function
@@ -485,12 +522,12 @@ hsb_select12_tramp:
 1:  .word 0x00A2A91F
 
 /*
- * Hook 10b (v6.52 Lossless S/M/L inSync): 0x00445F18 & 0x00449776
- *   Original: 28 f0 18 ff / 25 f0 e9 fa  bl #0x0046ED4C (SyncTask 12-bit mode selector, Thumb)
- *   Live regs: r0 = sync_cfg (NOT r4!), r1 = is_apsc (0/1), r2 = shutter_mode (1=Elec),
- *              r3 = arg3, [sp+0] = arg4, [sp+4] = arg5.
- *   AAPCS: pushes 16 B {r4,r5,r6,lr} + 8 B forwarded stack args = 24 B (strict 8-byte SP alignment
- *          at both blx 0x0046ED4D and bl hsb_sync_promote_12bit; caller stack untouched; r4..r11 preserved!).
+ * Hook 10b ( Lossless S/M/L inSync): 0x00445F18 & 0x00449776
+ * Original: 28 f0 18 ff / 25 f0 e9 fa bl #0x0046ED4C (SyncTask 12-bit mode selector, Thumb)
+ * Live regs: r0 = sync_cfg (NOT r4!), r1 = is_apsc (0/1), r2 = shutter_mode (1=Elec),
+ * r3 = arg3, [sp+0] = arg4, [sp+4] = arg5.
+ * AAPCS: pushes 16 B {r4,r5,r6,lr} + 8 B forwarded stack args = 24 B (strict 8-byte SP alignment
+ * at both blx 0x0046ED4D and bl hsb_sync_promote_12bit; caller stack untouched; r4..r11 preserved!).
  */
 .global hsb_sync_mode_tramp
 .type hsb_sync_mode_tramp,%function
@@ -517,11 +554,11 @@ hsb_sync_mode_tramp:
 1:  .word 0x0046ED4D
 
 /*
- * Hook 11 (v6.52 APS-C 30fps): 0x00A0B356 (Stage_EndRead0 OS_Sleep(1))
- *   Original: 50 f7 ce e3  blx #0x0055BAF4 (ARM-mode OS_Sleep(1), bit0 MUST be 0!)
- *   Live regs: r4 = ctx (CaptureContext*), r0 = 1 (ms). Return r0 is dead (overwritten @ 0x00A0B35A).
- *   AAPCS: 6-reg push (24 B) maintains strict 8-byte SP alignment across bl & blx ip;
- *          preserves r4..r11 and restores exact r0=1 on passthrough to ARM 0x0055BAF4!
+ * Hook 11 ( APS-C 30fps): 0x00A0B356 (Stage_EndRead0 OS_Sleep(1))
+ * Original: 50 f7 ce e3 blx #0x0055BAF4 (ARM-mode OS_Sleep(1), bit0 MUST be 0!)
+ * Live regs: r4 = ctx (CaptureContext*), r0 = 1 (ms). Return r0 is dead (overwritten @ 0x00A0B35A).
+ * AAPCS: 6-reg push (24 B) maintains strict 8-byte SP alignment across bl & blx ip;
+ * preserves r4..r11 and restores exact r0=1 on passthrough to ARM 0x0055BAF4!
  */
 .global hsb_endread0_sleep_tramp
 .type hsb_endread0_sleep_tramp,%function

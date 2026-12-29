@@ -2,26 +2,27 @@
  * Unified CP Defect-Pixel Correction (DDX) for Sony A7M4 (ILCE-7M4 6.02):
  *
  * 1) Legacy Open Gate (4K 3:2 OG & 5.7K 3:2 OG, drive modes 0x08c0/0x28c0/0x0880/0x2880):
- *    Ref: ArcaneLantern/a7iv-open-gate-test #18 & PR #20 (ddxbase_a7iv_v1).
- *    Stock Backup DDX entries for 0x08c0/0x0880 store slice-local 16:9 cropped coords
- *    (rect_h=3958, y_off=366, attr&2==0). In Open Gate (rect_h=4688, y_off=0), 0x7d9472
- *    enters its mismatch path and shifts Left up by 366 rows / drops Right.
- *    Redirecting to Sony's own full-sensor BASE list (drive_mode=0x8000, hwid2=(info[4]&0x60)|0x10,
- *    attr&2!=0) via 0x7d9fda fixes both halves across factory + user Pixel Mapping tables.
+ * Ref: ArcaneLantern/a7iv-open-gate-test #18 & PR #20 (ddxbase_a7iv_v1).
+ * Stock Backup DDX entries for 0x08c0/0x0880 store slice-local 16:9 cropped coords
+ * (rect_h=3958, y_off=366, attr&2==0). In Open Gate (rect_h=4688, y_off=0), 0x7d9472
+ * enters its mismatch path and shifts Left up by 366 rows / drops Right.
+ * Redirecting to Sony's own full-sensor BASE list (drive_mode=0x8000, hwid2=(info[4]&0x60)|0x10,
+ * attr&2!=0) via 0x7d9fda fixes both halves across factory + user Pixel Mapping tables.
  *
  * 2) 0x5002 Single-Channel Movie Modes (4K Full, 3.5K OG, 3.5K HD):
- *    Ref: xcsilent/a7iv-video-extensions (hs4k_ddx.c), adapted to R356 single-channel 0x5002
- *    (3516x2344 full-width 2x2-binned readout vs stock Still 0x5002 1758x2344).
- *    Dynamically reads the camera's own idx0 (7032x4688) factory (0x012762a4) & user (0x01278394)
- *    defect tables, projects with 2x2 Bayer phase-preserving mapping phase(p)=(p/4)*2+(p&1)
- *    onto (0, 0, 3516, 2344), O(1)-stack heapsorts & merges 4-pixel masks, allocates permanent
- *    16B-aligned DMA memory via native ARM 0x580498, flushes L1+L2 D-cache via native ARM
- *    0x56ded8, and invalidates on calibration reload / Pixel Mapping clear (0x7dda94 / 0x7da8b2).
+ * Ref: xcsilent/a7iv-video-extensions (hs4k_ddx.c), adapted to R356 single-channel 0x5002
+ * (3516x2344 full-width 2x2-binned readout vs stock Still 0x5002 1758x2344).
+ * Dynamically reads the camera's own idx0 (7032x4688) factory (0x012762a4) & user (0x01278394)
+ * defect tables, projects with 2x2 Bayer phase-preserving mapping phase(p)=(p/4)*2+(p&1)
+ * onto (0, 0, 3516, 2344), O(1)-stack heapsorts & merges 4-pixel masks, allocates permanent
+ * 16B-aligned DMA memory via native ARM 0x580498, flushes L1+L2 D-cache via native ARM
+ * 0x56ded8, and invalidates on calibration reload / Pixel Mapping clear (0x7dda94 / 0x7da8b2).
  *
  * Pure freestanding Thumb-2 C: zero .bss, zero .data, state stored in boot-zeroed RW 0x00115b00.
  */
 #include <stddef.h>
 #include <stdint.h>
+#include "hs58k_splitee.h"
 
 #define OG_DDX_RT_ADDR       0x00117140u /* 60 B inside boot-zeroed 0x00117140..0x0011717c (zero R356 N1WO overlap) */
 #define OG_DDX_MAGIC         0x44525831u /* 'DRX1' */
@@ -157,55 +158,10 @@ static void ddx_heapsort(uint32_t *a, uint32_t n)
     }
 }
 
-static uint32_t ddx_dma_upper(uint32_t points)
-{
-    uint32_t logical = ((points + 1u) * 4u + 7u) & ~7u;
-    return (logical + 15u) & ~15u;
-}
-
-__attribute__((noinline))
-static int ddx_span_in_dma(uint32_t addr, uint32_t len)
-{
-    return (len <= 2u * OG_DDX_MAX_BYTES &&
-            addr >= OG_DDX_DMA_LO &&
-            addr <= OG_DDX_DMA_HI - len) ? 1 : 0;
-}
-
 __attribute__((noinline))
 static int ddx_spans_separate(uint32_t a, uint32_t na, uint32_t b, uint32_t nb)
 {
     return (!na || !nb || a + na <= b || b + nb <= a) ? 1 : 0;
-}
-
-__attribute__((noinline))
-static int ddx_object_ready(uint32_t obj_addr)
-{
-    const volatile uint32_t *o = (const volatile uint32_t *)(uintptr_t)obj_addr;
-    return (o[0x20e8u / 4u] == 0u &&
-            o[4] > 0u && o[4] <= 25u &&
-            o[5] > 0u && o[5] <= 300u) ? 1 : 0;
-}
-
-static int ddx_read_idx0(uint32_t obj_addr, int allow_empty, uint32_t *out_ptr, uint32_t *out_len)
-{
-    const volatile uint32_t *o = (const volatile uint32_t *)(uintptr_t)obj_addr;
-    uint32_t ptr = o[2];          /* +0x008: pool base (idx0 offset == 0 per 0x7dd994) */
-    uint32_t off = o[2424u / 4u]; /* +0x978: dir[0].offset */
-    uint32_t len = o[2428u / 4u]; /* +0x97c: dir[0].length */
-    if (off != 0u || (len & 7u) || len > OG_DDX_MAX_BYTES)
-        return 0;
-    if (len == 0u) {
-        if (!allow_empty)
-            return 0;
-        *out_ptr = 0u;
-        *out_len = 0u;
-        return 1;
-    }
-    if ((ptr & 3u) || !ddx_span_in_dma(ptr, len))
-        return 0;
-    *out_ptr = ptr;
-    *out_len = len;
-    return 1;
 }
 
 __attribute__((noinline))
@@ -328,12 +284,12 @@ static void ddx_build_once(og_ddx_runtime_t *rt)
     void *out_mem = 0;
 
     uint32_t fptr = 0u, flen = 0u, uptr = 0u, ulen = 0u;
-    if (!ddx_object_ready(OG_DDX_FACTORY_OBJ) || !ddx_object_ready(OG_DDX_USER_OBJ)) {
+    if (!cp_ddx_object_ready(OG_DDX_FACTORY_OBJ) || !cp_ddx_object_ready(OG_DDX_USER_OBJ)) {
         err = 1u;
         goto fail;
     }
-    if (!ddx_read_idx0(OG_DDX_FACTORY_OBJ, 0, &fptr, &flen) ||
-        !ddx_read_idx0(OG_DDX_USER_OBJ, 1, &uptr, &ulen)) {
+    if (!cp_ddx_read_idx0(OG_DDX_FACTORY_OBJ, 0, &fptr, &flen) ||
+        !cp_ddx_read_idx0(OG_DDX_USER_OBJ, 1, &uptr, &ulen)) {
         err = 2u;
         goto fail;
     }
@@ -345,8 +301,8 @@ static void ddx_build_once(og_ddx_runtime_t *rt)
         goto fail;
     }
 
-    uint32_t cap_f = ddx_dma_upper(f_cnt);
-    uint32_t cap_u = ddx_dma_upper(u_cnt);
+    uint32_t cap_f = cp_ddx_dma_upper(f_cnt);
+    uint32_t cap_u = cp_ddx_dma_upper(u_cnt);
     uint32_t total_cap = cap_f + cap_u;
     if (total_cap > OG_DDX_MAX_BYTES) {
         err = 4u;
@@ -363,7 +319,7 @@ static void ddx_build_once(og_ddx_runtime_t *rt)
     }
 
     uint32_t out_base = ((uint32_t)(uintptr_t)out_mem + 15u) & ~15u;
-    if (!ddx_span_in_dma(out_base, total_cap) ||
+    if (!cp_ddx_span_in_dma(out_base, total_cap) ||
         !ddx_spans_separate(out_base, total_cap, fptr, flen) ||
         !ddx_spans_separate(out_base, total_cap, uptr, ulen)) {
         err = 6u;
@@ -391,9 +347,9 @@ static void ddx_build_once(og_ddx_runtime_t *rt)
 
     uint32_t fptr2 = 0u, flen2 = 0u, uptr2 = 0u, ulen2 = 0u;
     if (__atomic_load_n(&rt->inval_epoch, __ATOMIC_ACQUIRE) != epoch0 ||
-        !ddx_object_ready(OG_DDX_FACTORY_OBJ) || !ddx_object_ready(OG_DDX_USER_OBJ) ||
-        !ddx_read_idx0(OG_DDX_FACTORY_OBJ, 0, &fptr2, &flen2) ||
-        !ddx_read_idx0(OG_DDX_USER_OBJ, 1, &uptr2, &ulen2) ||
+        !cp_ddx_object_ready(OG_DDX_FACTORY_OBJ) || !cp_ddx_object_ready(OG_DDX_USER_OBJ) ||
+        !cp_ddx_read_idx0(OG_DDX_FACTORY_OBJ, 0, &fptr2, &flen2) ||
+        !cp_ddx_read_idx0(OG_DDX_USER_OBJ, 1, &uptr2, &ulen2) ||
         fptr2 != fptr || flen2 != flen || uptr2 != uptr || ulen2 != ulen) {
         err = 7u;
         goto fail;
@@ -495,7 +451,7 @@ uint32_t og_cp_ddx_load_hook(uint32_t cache, uint32_t hw, og_ddx_desc_t *d,
         }
         /* Case 2: 0x5002 single-channel Movie (4K Full / 3.5K OG / 3.5K HD) -> 2x2 phase-preserving DDX */
         else if (dm == 0x5002u && ddx_matches_5002_movie(d, info, w) &&
-                 ddx_object_ready(OG_DDX_FACTORY_OBJ) && ddx_object_ready(OG_DDX_USER_OBJ)) {
+                 cp_ddx_object_ready(OG_DDX_FACTORY_OBJ) && cp_ddx_object_ready(OG_DDX_USER_OBJ)) {
             og_ddx_runtime_t *rt = og_ddx_rt();
             uint32_t st = __atomic_load_n(&rt->build_state, __ATOMIC_ACQUIRE);
             if (st == OG_DDX_STATE_UNINIT) {

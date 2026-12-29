@@ -1,24 +1,25 @@
 /*
- * CinemaDNG 2000 Hz Hardware Gyroscope Logger -> Gyroflow .gcsv v1.3 (v6.54, AP-only).
+ * CinemaDNG 2000 Hz Hardware Gyroscope Logger -> Gyroflow .gcsv v1.3 (AP-only).
  *
  * Strictly compiled with -mcpu=generic-neon-fp_armv8 -mgeneral-regs-only -fpie:
- *   - ZERO FP/SIMD instructions, ZERO LSE atomics, ZERO .data, ZERO dynamic relocations.
- *   - Verified against real A7M4 live silicon Mlog dump (#277 / #281):
- *       * wr_idx @ 0x0140D5A8 (read 64 B @ 0x0140D580, offset +0x28, value 0..9)
- *       * 10 slots @ 0x01A6167C + slot * 0x824 (read first 832 B = 0x340 B)
- *       * slot+0x00 (u32): vfc | +0x12 (u16): orient_code (0x0420 normal, 0x0431 180-deg flip)
- *       * slot+0x16 (u16): sample_rate (2000 Hz) | +0x34 (u8): gyro_invalid
- *       * slot+0x4a..+0x4f (3x s16): live gyro_bias[3]
- *       * slot+0x64 + b*0xB4 (b=0..3): sub-block count = (blk[2] >> 4) & 0x0F (UNSIGNED, <= 11)
- *       * sample k @ blk + 3 + k*16:
- *           [0]=flags ((flags & 0x0C) == 0x0C -> hardware VSYNC edge; sync_delta_us @ [14..15]!)
- *           [7..12]=int16 gx, gy, gz (LE); ignore [14..15] on non-VSYNC samples (mod-40 index!)
- *       * Timestamp anchor: Frame 0 VSYNC sample gets t = (int64_t)sync_delta_us - 800 us,
- *         subsequent samples step by exact 500 us (2000.0 Hz).
+ * - ZERO FP/SIMD instructions, ZERO LSE atomics, ZERO .data, ZERO dynamic relocations.
+ * - Verified against real A7M4 live silicon Mlog dump :
+ * * wr_idx @ 0x0140D5A8 (read 64 B @ 0x0140D580, offset +0x28, value 0..9)
+ * * 10 slots @ 0x01A6167C + slot * 0x824 (read first 832 B = 0x340 B)
+ * * slot+0x00 (u32): vfc | +0x12 (u16): orient_code (0x0420 normal, 0x0431 180-deg flip)
+ * * slot+0x16 (u16): sample_rate (2000 Hz) | +0x34 (u8): gyro_invalid
+ * * slot+0x4a..+0x4f (3x s16): live gyro_bias[3]
+ * * slot+0x64 + b*0xB4 (b=0..3): sub-block count = (blk[2] >> 4) & 0x0F (UNSIGNED, <= 11)
+ * * sample k @ blk + 3 + k*16:
+ * [0]=flags ((flags & 0x0C) == 0x0C -> hardware VSYNC edge; sync_delta_us @ [14..15]!)
+ * [7..12]=int16 gx, gy, gz (LE); ignore [14..15] on non-VSYNC samples (mod-40 index!)
+ * * Timestamp anchor: Frame 0 VSYNC sample gets t = (int64_t)sync_delta_us - 800 us,
+ * subsequent samples step by exact 500 us (2000.0 Hz).
  */
 #include "cdng_gyro.h"
 #include "cdng_format.h"
 #include "cdng_proto.h"
+#include "ap_common_util.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -35,6 +36,12 @@
 #define CDNG_GYR_NR_MUNMAP        215L
 #define CDNG_GYR_NR_MMAP          222L
 
+#ifdef AP_MAINLINE_SHARED_UTIL
+#define cdng_gyr_sys3 cdng_sys3
+#define cdng_gyr_sys6 cdng_sys6
+__attribute__((visibility("hidden")))
+extern int cdng_fsys_write_all(const cdng_prfile_ctx_t *pctx, void *h, const uint8_t *buf, uint32_t len);
+#else
 static inline long cdng_gyr_sys3(long nr, long a0, long a1, long a2) {
     register long x0 __asm__("x0") = a0;
     register long x1 __asm__("x1") = a1;
@@ -55,6 +62,7 @@ static inline long cdng_gyr_sys6(long nr, long a0, long a1, long a2, long a3, lo
     __asm__ volatile ("svc #0" : "+r"(x0) : "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x5), "r"(x8) : "memory");
     return x0;
 }
+#endif
 
 #define gyr_rd16(p)      cdng_rd16((p))
 #define gyr_rd32(p)      cdng_rd32((p))
@@ -242,7 +250,7 @@ uint32_t cdng_gyro_process_slot(const uint8_t *slot, size_t slot_len) {
             }
 
             /* Emit Gyroflow v1.3 ASCII header into ring[0..hlen) exactly once right before
-             * pushing sample #0 (uses live orient_code & res_id; enables zero-copy 2 MiB RU flushes!). */
+ * pushing sample #0 (uses live orient_code & res_id; enables zero-copy 2 MiB RU flushes!). */
             if (!cdng_gyr_hdr_emitted) {
                 char hdr[256];
                 uint16_t cur_oc = __atomic_load_n(&cdng_gyr_orient_code, __ATOMIC_ACQUIRE);
@@ -290,10 +298,10 @@ uint32_t cdng_gyro_drain_cp(cdng_gyro_pcidma_fn read_fn, const uint8_t *ctrl_va,
     if (wr_idx >= CDNG_CP_MLOG_SLOT_COUNT)
         return 0u;
 
-    /* CP Mlog semantics (cpapp-b 0x009b732e/0x009b7386 + #281 silicon):
-     *   wr_idx increments immediately at sub_slot==0, so active_slot = (wr_idx - 1) % 10 is
-     *   CURRENTLY BEING WRITTEN (half-filled with stale tail sub-blocks!), and (wr_idx - 2) % 10
-     *   is the newest FINALIZED slot! Never read active_slot until wr_idx advances past it. */
+    /* CP Mlog semantics (cpapp-b 0x009b732e/0x009b7386 + ):
+ * wr_idx increments immediately at sub_slot==0, so active_slot = (wr_idx - 1) % 10 is
+ * CURRENTLY BEING WRITTEN (half-filled with stale tail sub-blocks!), and (wr_idx - 2) % 10
+ * is the newest FINALIZED slot! Never read active_slot until wr_idx advances past it. */
     uint32_t active_slot = (wr_idx + CDNG_CP_MLOG_SLOT_COUNT - 1u) % CDNG_CP_MLOG_SLOT_COUNT;
     if (!cdng_gyr_inited) {
         uint32_t s = (active_slot + CDNG_CP_MLOG_SLOT_COUNT - 1u) % CDNG_CP_MLOG_SLOT_COUNT;
@@ -367,6 +375,9 @@ size_t cdng_gyro_build_gcsv_header(char *out, size_t cap, uint32_t res_id, uint1
     return p;
 }
 
+#ifdef AP_MAINLINE_SHARED_UTIL
+#define gyr_fsys_write_all cdng_fsys_write_all
+#else
 static int gyr_fsys_write_all(const cdng_prfile_ctx_t *pctx, void *h, const uint8_t *buf, uint32_t len) {
     uint32_t off = 0u;
     while (off < len) {
@@ -376,6 +387,7 @@ static int gyr_fsys_write_all(const cdng_prfile_ctx_t *pctx, void *h, const uint
     }
     return 1;
 }
+#endif
 
 void cdng_gyro_writer_init(cdng_gyro_writer_t *w, const char *gcsv_path, uint32_t res_id) {
     if (!w) return;
@@ -420,11 +432,11 @@ void cdng_gyro_writer_drain(cdng_gyro_writer_t *w, const cdng_prfile_ctx_t *pctx
         uint32_t avail = head - tail;
 
         if (w->ru_align_2m) {
-            /* v6.67 USB-SSD exact 2 MiB (2,097,152 B) 4 KiB-aligned double-half-ring mode:
-             *   - Header is already at ring[0..hlen); tail starts at 0 and advances strictly in
-             *     2 MiB steps mid-clip so pos is always 0 or 0x200000 (0 wrap split, 0 header split!).
-             *   - Clips <= ~66 s never open/write .gcsv mid-clip; longer clips emit ONE single
-             *     2,097,152 B 4 KiB-aligned Fsys_Write per ~66 s (LCN % 4 == 0 forever!). */
+            /* USB-SSD exact 2 MiB (2,097,152 B) 4 KiB-aligned double-half-ring mode:
+ * - Header is already at ring[0..hlen); tail starts at 0 and advances strictly in
+ * 2 MiB steps mid-clip so pos is always 0 or 0x200000 (0 wrap split, 0 header split!).
+ * - Clips <= ~66 s never open/write .gcsv mid-clip; longer clips emit ONE single
+ * 2,097,152 B 4 KiB-aligned Fsys_Write per ~66 s (LCN % 4 == 0 forever!). */
             while (avail >= CDNG_GYRO_RU_CHUNK && !w->disabled) {
                 uint32_t pos = tail & CDNG_GYRO_RING_MASK;
                 if (cdng_gyr_writer_lazy_open(w, pctx)) {

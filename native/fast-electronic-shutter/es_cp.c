@@ -3,17 +3,17 @@
  * for Sony ILCE-7M4 (6.02, cpapp-b.bin, ARMv7-A Thumb-2, placed in .cp_ext_stream).
  *
  * 100% Stateless (0 B RW RAM, 0 .data, 0 .bss, 0 libgcc helpers):
- *   - [0x0148a4ce + 0x04] STAYS 0 IN RAM ALWAYS (NEVER triggers TD stacked-sensor mode!).
- *   - Dynamic max-Tv policy via 10 CP hooks (8 reusing hsb_opt_dispatch_bridge + 2 leaf bridges
- *     in .og_cp_gates3):
- *       * Mechanical / EFCS (!es_is_elec_shutter()) or Movie / S&Q (([ae_ctx+0x314]-1u) < 3u):
- *           strictly locked at stock 1/8000 (0x1D00).
- *       * Electronic / Silent + Uncompressed RAW (pure, RAW+J/H, or dual-slot mixed Uncomp):
- *           conservatively capped at 1/10000 (0x1D55), ALWAYS 14-bit (never 12-bit!).
- *       * Electronic / Silent + JPEG / HEIF / cRAW / Lossless RAW (S/M/L):
- *           unlocked up to 1/25600 (0x1EAA).
- *   - 12-bit Auto-Promotion (> 1/12800 = 0x1DAA -> 0xA100 FF / 0xA130 APS-C) lives in src/hsb_cp.c
- *     at existing hooks 0x0041DF5A/9A (inAsync [ctx+0x149A]) and 0x00445F18/0x00449776 (inSync 0x010FC0E4).
+ * - [0x0148a4ce + 0x04] STAYS 0 IN RAM ALWAYS (NEVER triggers TD stacked-sensor mode!).
+ * - Dynamic max-Tv policy via 10 CP hooks (8 reusing hsb_opt_dispatch_bridge + 2 leaf bridges
+ * in .og_cp_gates3):
+ * * Mechanical / EFCS (!es_is_elec_shutter) or Movie / S&Q (([ae_ctx+0x314]-1u) < 3u):
+ * strictly locked at stock 1/8000 (0x1D00).
+ * * Electronic / Silent + Uncompressed RAW (pure, RAW+J/H, or dual-slot mixed Uncomp):
+ * conservatively capped at 1/10000 (0x1D55), ALWAYS 14-bit (never 12-bit!).
+ * * Electronic / Silent + JPEG / HEIF / cRAW / Lossless RAW (S/M/L):
+ * unlocked up to 1/25600 (0x1EAA).
+ * - 12-bit Auto-Promotion (> 1/12800 = 0x1DAA -> 0xA100 FF / 0xA130 APS-C) lives in src/hsb_cp.c
+ * at existing hooks 0x0041DF5A/9A (inAsync [ctx+0x149A]) and 0x00445F18/0x00449776 (inSync 0x010FC0E4).
  */
 #include <stdint.h>
 
@@ -33,9 +33,9 @@
 #define ES_SYNC_OFF_FILE_FMT    0x00B8u     /* u32 stl_file_fmt (bit1 = RAW) */
 #define ES_SYNC_OFF_RAW_SUB     0x00BCu     /* u32 collapsed fallback */
 #define ES_SYNC_OFF_SLOT1_FMT   0x00C8u     /* u32 Slot1 stream fmt (2=RAW) */
-#define ES_SYNC_OFF_SLOT1_RAW   0x00D3u     /* u8  Slot1 uncollapsed raw_sub (0=cRAW, 1=Uncomp, 2=LLC, 3=none) */
+#define ES_SYNC_OFF_SLOT1_RAW   0x00D3u     /* u8 Slot1 uncollapsed raw_sub (0=cRAW, 1=Uncomp, 2=LLC, 3=none) */
 #define ES_SYNC_OFF_SLOT2_FMT   0x00D8u     /* u32 Slot2 stream fmt (2=RAW) */
-#define ES_SYNC_OFF_SLOT2_RAW   0x00E3u     /* u8  Slot2 uncollapsed raw_sub */
+#define ES_SYNC_OFF_SLOT2_RAW   0x00E3u     /* u8 Slot2 uncollapsed raw_sub */
 
 #define ES_CTX_OFF_RAW_SUB      0x0038u
 #define ES_CTX_OFF_FILE_FMT     0x003Cu
@@ -64,9 +64,9 @@ static inline uint32_t es_mode314_is_movie(uint32_t m) {
 
 /*
  * Live Movie/S&Q detector using BOTH:
- *   1. Live LiroSeq sources ([0x010FE5D0+0x1A8] & [0x010FE5D0+0x06]) evaluated via Sony's
- *      pure 0x002e8f4c helper (identical to 0x007ae0d8 -> 0x002e8ea4, BEFORE 0x002e2408 runs!),
- *   2. [ae_ctx+0x314] (and [ae_ctx+0x00] if non-zero) whenever ae_ctx_ptr != NULL.
+ * 1. Live LiroSeq sources ([0x010FE5D0+0x1A8] & [0x010FE5D0+0x06]) evaluated via Sony's
+ * pure 0x002e8f4c helper (identical to 0x007ae0d8 -> 0x002e8ea4, BEFORE 0x002e2408 runs!),
+ * 2. [ae_ctx+0x314] (and [ae_ctx+0x00] if non-zero) whenever ae_ctx_ptr != NULL.
  * Guarantees Still(Silent ON) -> Movie/S&Q NEVER leaks 0x1EAA on tick 1!
  */
 static uint32_t es_is_movie_or_sq_live(const void *ae_ctx_ptr) {
@@ -94,12 +94,8 @@ static uint32_t es_is_movie_or_sq_live(const void *ae_ctx_ptr) {
     return 0u;
 }
 
-static inline uint32_t es_raw_sub_prio(uint32_t v) {
-    if (v == 1u) return 3u; /* Uncompressed RAW (highest priority) */
-    if (v == 2u) return 2u; /* Lossless Compressed RAW */
-    if (v == 0u) return 1u; /* Compressed RAW */
-    return 0u;
-}
+/* Shared uncollapsed raw_sub resolver defined in hsb_cp.c (same .cp_ext_stream ELF). */
+extern uint32_t hsb_resolve_raw_sub(const uint8_t *base, uint32_t is_sync);
 
 /*
  * Authoritative Non-TD Electronic Shutter predicate (shared with bulb_timer_cp.c).
@@ -113,7 +109,7 @@ uint32_t es_is_elec_shutter(void) {
 }
 
 /*
- * Uncompressed RAW detector matching Sony 0x003041ea..0x00304238 & hsb_resolve_raw_sub priority:
+ * Uncompressed RAW detector reusing hsb_resolve_raw_sub priority:
  * Uncomp(1)[3] > LLC(2)[2] > cRAW(0)[1] > none(3)[0].
  * Covers pure Uncomp RAW, Uncomp RAW+JPEG, Uncomp RAW+HEIF, and Dual-Slot mixed Uncomp+LLC/cRAW.
  */
@@ -122,42 +118,21 @@ uint32_t es_is_uncompressed_raw(const void *base_ptr, uint32_t is_sync) {
         return 0u;
     }
     const uint8_t *b = (const uint8_t *)base_ptr;
-    uint32_t fmt, s1_fmt, s1_raw, s2_fmt, s2_raw, fallback;
-    if (is_sync != 0u) {
-        fmt      = *(const volatile uint32_t *)(b + ES_SYNC_OFF_FILE_FMT);
-        s1_fmt   = *(const volatile uint32_t *)(b + ES_SYNC_OFF_SLOT1_FMT);
-        s1_raw   = (uint32_t)(*(const volatile uint8_t *)(b + ES_SYNC_OFF_SLOT1_RAW));
-        s2_fmt   = *(const volatile uint32_t *)(b + ES_SYNC_OFF_SLOT2_FMT);
-        s2_raw   = (uint32_t)(*(const volatile uint8_t *)(b + ES_SYNC_OFF_SLOT2_RAW));
-        fallback = *(const volatile uint32_t *)(b + ES_SYNC_OFF_RAW_SUB);
-    } else {
-        fmt      = (uint32_t)(*(const volatile uint8_t *)(b + ES_CTX_OFF_FILE_FMT));
-        s1_fmt   = *(const volatile uint32_t *)(b + ES_CTX_OFF_SLOT1_FMT);
-        s1_raw   = (uint32_t)(*(const volatile uint8_t *)(b + ES_CTX_OFF_SLOT1_RAW));
-        s2_fmt   = *(const volatile uint32_t *)(b + ES_CTX_OFF_SLOT2_FMT);
-        s2_raw   = (uint32_t)(*(const volatile uint8_t *)(b + ES_CTX_OFF_SLOT2_RAW));
-        fallback = *(const volatile uint32_t *)(b + ES_CTX_OFF_RAW_SUB);
-    }
+    uint32_t fmt = (is_sync != 0u)
+        ? *(const volatile uint32_t *)(b + ES_SYNC_OFF_FILE_FMT)
+        : (uint32_t)(*(const volatile uint8_t *)(b + ES_CTX_OFF_FILE_FMT));
     if ((fmt & 2u) == 0u) {
         return 0u; /* Pure JPEG / Pure HEIF */
     }
-    uint32_t resolved;
-    if (s1_fmt == 0u && s2_fmt == 0u) {
-        resolved = fallback;
-    } else {
-        uint32_t r1 = (s1_fmt == 2u) ? s1_raw : 3u;
-        uint32_t r2 = (s2_fmt == 2u) ? s2_raw : 3u;
-        resolved = (es_raw_sub_prio(r1) > es_raw_sub_prio(r2)) ? r1 : r2;
-    }
-    return (resolved == 1u) ? 1u : 0u;
+    return (hsb_resolve_raw_sub(b, is_sync) == 1u) ? 1u : 0u;
 }
 
 /*
  * Dynamic max-Tv ceiling:
- *   - 0      : boot not ready, Mechanical / EFCS, OR Movie / S&Q (100% stock 1/8000 = 0x1D00!)
- *   - 0x1D00 : Electronic + Uncompressed RAW in 1/2-stop step mode ([0x014b70a5] == 2, on-grid 1/8000!)
- *   - 0x1D55 : Electronic + Uncompressed RAW in 1/3-stop step mode (1/10000, 14-bit only)
- *   - 0x1EAA : Electronic + JPEG / HEIF / cRAW / Lossless RAW (1/25600; snaps to 1/24000 in 1/2-stop)
+ * - 0 : boot not ready, Mechanical / EFCS, OR Movie / S&Q (100% stock 1/8000 = 0x1D00!)
+ * - 0x1D00 : Electronic + Uncompressed RAW in 1/2-stop step mode ([0x014b70a5] == 2, on-grid 1/8000!)
+ * - 0x1D55 : Electronic + Uncompressed RAW in 1/3-stop step mode (1/10000, 14-bit only)
+ * - 0x1EAA : Electronic + JPEG / HEIF / cRAW / Lossless RAW (1/25600; snaps to 1/24000 in 1/2-stop)
  */
 uint32_t es_dynamic_max_tv(void) {
     if (!es_cp_boot_ready() || !es_is_elec_shutter() || es_is_movie_or_sq_live(0)) {
@@ -191,7 +166,7 @@ uint32_t es_gate_d6a_eval(const void *ae_ctx_ptr) {
 }
 
 /* Hook 2 (0x002cc00a): cap Still LV AE [sp, #0x9c] / [sl, #0x364] / [sl, #0x28] ceiling r8 to
- * es_dynamic_max_tv() across ALL Still modes (NEVER leaking stock TD 0x1F00 = 1/32000!), and
+ * es_dynamic_max_tv across ALL Still modes (NEVER leaking stock TD 0x1F00 = 1/32000!), and
  * fall back cleanly to stock 0x1E80 when lim==0 (Mech / Movie / transition race). */
 uint32_t es_ae_9c_eval(const void *ae_ctx_ptr, uint32_t cur_r8) {
     uint32_t lim = es_ae_d6a_active(ae_ctx_ptr) ? es_dynamic_max_tv() : 0u;
@@ -210,7 +185,7 @@ uint32_t es_ae_ceiling1_eval(const void *ae_ctx_ptr, uint32_t cur_r4) {
     return (lim != 0u) ? lim : cur_r4;
 }
 
-/* Hook 4 (0x002cc72e): set r6 = min(es_dynamic_max_tv(), sp94_r0) when [fp+0xd6a]!=0 */
+/* Hook 4 (0x002cc72e): set r6 = min(es_dynamic_max_tv, sp94_r0) when [fp+0xd6a]!=0 */
 uint32_t es_ae_ceiling2_eval(const void *ae_ctx_ptr, uint32_t cur_r6, uint32_t sp94_r0) {
     if (!es_ae_d6a_active(ae_ctx_ptr)) {
         return cur_r6;
@@ -239,7 +214,7 @@ uint32_t es_manual_max_tv_eval(const void *ae_ctx_ptr, uint32_t cur_r5) {
     return cur_r5;
 }
 
-/* Hook 6 (0x002c9138): supply es_dynamic_max_tv() to r8[] clamp loop when [ae_ctx+0xd6a]!=0 */
+/* Hook 6 (0x002c9138): supply es_dynamic_max_tv to r8[] clamp loop when [ae_ctx+0xd6a]!=0 */
 uint32_t es_2c9138_eval(const void *ae_ctx_ptr, uint32_t cur_r0) {
     if (!es_ae_d6a_active(ae_ctx_ptr)) {
         return cur_r0;
@@ -258,8 +233,8 @@ uint32_t es_should_skip_ae_clamp(const void *ae_ctx_ptr) {
 
 /* Hooks 9 & 10 (0x0077de54, 0x0077de7e): leaf max-Tv getters (return 0 -> stock path).
  * Preserves exact stock r0 ([ae_ctx+0x4b0]) handling when r3_ovr != 0 (flash sync):
- *   - (orig_r0 | 1u) == 1u -> return 0 so trampoline tail-calls stock 0x00976486 / 0x0097655a!
- *   - otherwise -> return min(r3_ovr, lim) if Elec active & r3_ovr > lim, else 0 (-> returns r3_ovr).
+ * - (orig_r0 | 1u) == 1u -> return 0 so trampoline tail-calls stock 0x00976486 / 0x0097655a!
+ * - otherwise -> return min(r3_ovr, lim) if Elec active & r3_ovr > lim, else 0 (-> returns r3_ovr).
  * When r3_ovr == 0 && sp0_ovr == 0 && lim == 0, trampoline ALWAYS tail-calls stock 0x00976486/0x0097655a
  * (NEVER reads [0x0148a4ce + 4] == 0)! */
 uint32_t es_maxtv_leaf_eval(uint32_t orig_r0, uint32_t allow_elec, uint32_t r3_ovr, uint32_t sp0_ovr) {

@@ -1383,6 +1383,18 @@ typedef struct me_dbl_huff_enc {
     uint8_t  len[256];
 } me_dbl_huff_enc_t;
 
+#if defined(__GNUC__) || defined(__clang__)
+#define ME_DBL_NOINLINE __attribute__((noinline))
+#else
+#define ME_DBL_NOINLINE
+#endif
+
+typedef struct me_dbl_qrecip {
+    uint16_t corr[64];      /* 4 * qt[i] == (8 * qt[i]) >> 1 */
+    int16_t  recip[64];     /* ceil(2^(15 + sh) / (2 * qt[i])) in [16384..32514] */
+    int16_t  neg_shift[64]; /* -sh in [-8..0] for ARM64 NEON vshlq_s16 */
+} me_dbl_qrecip_t;
+
 typedef struct me_dbl_jenc {
     FILE     *fp;           /* File sink (if non-NULL) */
     uint8_t  *mem_dst;      /* Memory sink (if fp == NULL) */
@@ -1399,6 +1411,8 @@ typedef struct me_dbl_jenc {
 
     uint8_t   qt_lum[64];   /* Natural 8x8 order */
     uint8_t   qt_chr[64];
+    me_dbl_qrecip_t qr_lum; /* Precomputed exact 16-bit fixed-point reciprocals */
+    me_dbl_qrecip_t qr_chr;
     me_dbl_huff_enc_t dc_lum;
     me_dbl_huff_enc_t dc_chr;
     me_dbl_huff_enc_t ac_lum;
@@ -1408,6 +1422,26 @@ typedef struct me_dbl_jenc {
     uint64_t  bitbuf;
     int       bitcnt;
 } me_dbl_jenc_t;
+
+static ME_DBL_NOINLINE void jenc_init_qrecip(me_dbl_qrecip_t *qr, const uint8_t qt[64]) {
+#if defined(__clang__)
+    #pragma clang loop unroll(disable)
+#endif
+    for (int i = 0; i < 64; ++i) {
+        uint32_t q = qt[i] ? (uint32_t)qt[i] : 1u;
+        uint32_t d2 = q << 1; /* 2 * q in [2..510] */
+        uint32_t sh = 0u;
+        while ((1u << (sh + 1u)) < d2) {
+            sh++;
+        }
+        /* Exact IJG-style 16-bit reciprocal: ceil(2^(15 + sh) / (2 * q)) in [16384..32514].
+ * Proven 0-LSB bit-exact vs (av + 4*q) / (8*q) for all av in [0..32767] & q in [1..255]. */
+        uint32_t recip = ((1u << (15u + sh)) + d2 - 1u) / d2;
+        qr->corr[i] = (uint16_t)(q << 2);
+        qr->recip[i] = (int16_t)recip;
+        qr->neg_shift[i] = (int16_t)(-(int)sh);
+    }
+}
 
 static void build_huff_enc(me_dbl_huff_enc_t *he, const uint8_t bits[16], const uint8_t *vals) {
     memset(he, 0, sizeof(*he));
@@ -1490,39 +1524,59 @@ static void jenc_flush_bits(me_dbl_jenc_t *enc) {
 
 static inline int bit_size_cat(int32_t v) {
     uint32_t av = (uint32_t)(v < 0 ? -v : v);
+#if defined(__GNUC__) || defined(__clang__)
+    return av ? (32 - __builtin_clz(av)) : 0;
+#else
     int n = 0;
     while (av) {
         n++;
         av >>= 1;
     }
     return n;
+#endif
 }
 
-static void jenc_encode_block(me_dbl_jenc_t *enc, const int16_t in[64], int comp_idx,
-                              const uint8_t qt[64], const me_dbl_huff_enc_t *dc_ht,
-                              const me_dbl_huff_enc_t *ac_ht) {
+static ME_DBL_NOINLINE void jenc_encode_block(me_dbl_jenc_t *enc, const int16_t in[64], int comp_idx,
+                                              const me_dbl_qrecip_t *qr,
+                                              const me_dbl_huff_enc_t *dc_ht,
+                                              const me_dbl_huff_enc_t *ac_ht) {
     int32_t dct[64];
     fdct_8x8(in, dct);
 
-    int32_t qcoef[64];
+    int16_t qcoef[64];
+#if defined(__aarch64__)
+    const int16x8_t v_max = vdupq_n_s16(1023);
+    for (int i = 0; i < 64; i += 8) {
+        int32x4_t d_lo = vld1q_s32(dct + i);
+        int32x4_t d_hi = vld1q_s32(dct + i + 4);
+        int16x8_t v = vcombine_s16(vqmovn_s32(d_lo), vqmovn_s32(d_hi));
+        int16x8_t sign = vshrq_n_s16(v, 15);
+        uint16x8_t av = vreinterpretq_u16_s16(vabsq_s16(v));
+        uint16x8_t corr = vld1q_u16(qr->corr + i);
+        int16x8_t recip = vld1q_s16(qr->recip + i);
+        int16x8_t nsh = vld1q_s16(qr->neg_shift + i);
+
+        int16x8_t y2 = vreinterpretq_s16_u16(vshrq_n_u16(vaddq_u16(av, corr), 2));
+        int16x8_t prod = vqdmulhq_s16(y2, recip);
+        int16x8_t mag = vminq_s16(vshlq_s16(prod, nsh), v_max);
+        int16x8_t qv = vsubq_s16(veorq_s16(mag, sign), sign);
+        vst1q_s16(qcoef + i, qv);
+    }
+#else
     for (int i = 0; i < 64; ++i) {
         int32_t v = dct[i];
-        int32_t q8 = (int32_t)qt[i] * 8;
-        int32_t half = q8 >> 1;
-        int32_t qv = (v >= 0) ? ((v + half) / q8) : (-((-v + half) / q8));
-        if (i == 0) {
-            if (qv > 1023) qv = 1023;
-            else if (qv < -1023) qv = -1023;
-        } else {
-            if (qv > 1023) qv = 1023;
-            else if (qv < -1023) qv = -1023;
-        }
-        qcoef[i] = qv;
+        uint32_t av = (uint32_t)(v < 0 ? -v : v);
+        uint32_t y2 = (av + (uint32_t)qr->corr[i]) >> 2;
+        uint32_t prod = (y2 * (uint32_t)(uint16_t)qr->recip[i]) >> 15;
+        uint32_t mag = prod >> (uint32_t)(-(int)qr->neg_shift[i]);
+        if (mag > 1023u) mag = 1023u;
+        qcoef[i] = (int16_t)(v < 0 ? -(int32_t)mag : (int32_t)mag);
     }
+#endif
 
     /* DC differential */
-    int32_t diff = qcoef[0] - enc->dc_pred[comp_idx];
-    enc->dc_pred[comp_idx] = qcoef[0];
+    int32_t diff = (int32_t)qcoef[0] - enc->dc_pred[comp_idx];
+    enc->dc_pred[comp_idx] = (int32_t)qcoef[0];
     if (diff > 2047) diff = 2047;
     else if (diff < -2047) diff = -2047;
 
@@ -1536,7 +1590,7 @@ static void jenc_encode_block(me_dbl_jenc_t *enc, const int16_t in[64], int comp
     /* AC RLE in zigzag order */
     int zero_run = 0;
     for (int k = 1; k < 64; ++k) {
-        int32_t ac = qcoef[k_zigzag[k]];
+        int32_t ac = (int32_t)qcoef[k_zigzag[k]];
         if (ac == 0) {
             zero_run++;
             continue;
@@ -1569,6 +1623,8 @@ static void jenc_init_tables(me_dbl_jenc_t *enc, int quality) {
         enc->qt_lum[i] = (uint8_t)ql;
         enc->qt_chr[i] = (uint8_t)qc;
     }
+    jenc_init_qrecip(&enc->qr_lum, enc->qt_lum);
+    jenc_init_qrecip(&enc->qr_chr, enc->qt_chr);
     build_huff_enc(&enc->dc_lum, k_bits_dc_lum, k_val_dc_lum);
     build_huff_enc(&enc->dc_chr, k_bits_dc_chr, k_val_dc_chr);
     build_huff_enc(&enc->ac_lum, k_bits_ac_lum, k_val_ac_lum);
@@ -1657,27 +1713,87 @@ static inline void rgb_px_to_ycbcr_s16(uint8_t r, uint8_t g, uint8_t b,
     *cr = (int16_t)((( 32768 * rv - 27440 * gv -  5328 * bv + 32768) >> 16));
 }
 
-static void jenc_encode_8rows(me_dbl_jenc_t *enc, const uint8_t *rgb, uint32_t rgb_stride,
-                              uint32_t valid_rows) {
+#if defined(__aarch64__)
+static inline void rgb8_to_ycbcr_s16_neon(uint8x8_t r8, uint8x8_t g8, uint8x8_t b8,
+                                          int16x8_t *out_y, int16x8_t *out_cb, int16x8_t *out_cr) {
+    uint16x8_t ru = vmovl_u8(r8);
+    uint16x8_t gu = vmovl_u8(g8);
+    uint16x8_t bu = vmovl_u8(b8);
+
+    uint16x4_t ru_lo = vget_low_u16(ru), ru_hi = vget_high_u16(ru);
+    uint16x4_t gu_lo = vget_low_u16(gu), gu_hi = vget_high_u16(gu);
+    uint16x4_t bu_lo = vget_low_u16(bu), bu_hi = vget_high_u16(bu);
+
+    /* Y = ((19595*r + 38470*g + 7471*b + 32768) >> 16) - 128 (0-LSB bit-exact) */
+    uint32x4_t y_lo = vmull_n_u16(ru_lo, 19595u);
+    y_lo = vmlal_n_u16(y_lo, gu_lo, 38470u);
+    y_lo = vmlal_n_u16(y_lo, bu_lo, 7471u);
+    uint32x4_t y_hi = vmull_n_u16(ru_hi, 19595u);
+    y_hi = vmlal_n_u16(y_hi, gu_hi, 38470u);
+    y_hi = vmlal_n_u16(y_hi, bu_hi, 7471u);
+    uint16x8_t y_u16 = vcombine_u16(vrshrn_n_u32(y_lo, 16), vrshrn_n_u32(y_hi, 16));
+    *out_y = vsubq_s16(vreinterpretq_s16_u16(y_u16), vdupq_n_s16(128));
+
+    int16x4_t rs_lo = vreinterpret_s16_u16(ru_lo), rs_hi = vreinterpret_s16_u16(ru_hi);
+    int16x4_t gs_lo = vreinterpret_s16_u16(gu_lo), gs_hi = vreinterpret_s16_u16(gu_hi);
+    int16x4_t bs_lo = vreinterpret_s16_u16(bu_lo), bs_hi = vreinterpret_s16_u16(bu_hi);
+
+    /* Cb = ((-11056*r - 21712*g + 32768*b + 32768) >> 16) (0-LSB bit-exact) */
+    int32x4_t cb_lo = vshll_n_s16(bs_lo, 15);
+    cb_lo = vmlsl_n_s16(cb_lo, rs_lo, 11056);
+    cb_lo = vmlsl_n_s16(cb_lo, gs_lo, 21712);
+    int32x4_t cb_hi = vshll_n_s16(bs_hi, 15);
+    cb_hi = vmlsl_n_s16(cb_hi, rs_hi, 11056);
+    cb_hi = vmlsl_n_s16(cb_hi, gs_hi, 21712);
+    *out_cb = vcombine_s16(vrshrn_n_s32(cb_lo, 16), vrshrn_n_s32(cb_hi, 16));
+
+    /* Cr = ((32768*r - 27440*g - 5328*b + 32768) >> 16) (0-LSB bit-exact) */
+    int32x4_t cr_lo = vshll_n_s16(rs_lo, 15);
+    cr_lo = vmlsl_n_s16(cr_lo, gs_lo, 27440);
+    cr_lo = vmlsl_n_s16(cr_lo, bs_lo, 5328);
+    int32x4_t cr_hi = vshll_n_s16(rs_hi, 15);
+    cr_hi = vmlsl_n_s16(cr_hi, gs_hi, 27440);
+    cr_hi = vmlsl_n_s16(cr_hi, bs_hi, 5328);
+    *out_cr = vcombine_s16(vrshrn_n_s32(cr_lo, 16), vrshrn_n_s32(cr_hi, 16));
+}
+#endif
+
+static ME_DBL_NOINLINE void jenc_encode_8rows(me_dbl_jenc_t *enc, const uint8_t *rgb,
+                                              uint32_t rgb_stride, uint32_t valid_rows) {
     uint32_t w = enc->width;
     if (enc->is_444) {
         uint32_t mcus = (w + 7u) / 8u;
         for (uint32_t mx = 0; mx < mcus; ++mx) {
             int16_t yb[64], cbb[64], crb[64];
             uint32_t x0 = mx * 8u;
-            for (uint32_t ry = 0; ry < 8u; ++ry) {
-                uint32_t sr = ry < valid_rows ? ry : (valid_rows - 1u);
-                const uint8_t *row = rgb + sr * rgb_stride;
-                for (uint32_t rx = 0; rx < 8u; ++rx) {
-                    uint32_t sx = (x0 + rx) < w ? (x0 + rx) : (w - 1u);
-                    const uint8_t *p = row + sx * 3u;
-                    rgb_px_to_ycbcr_s16(p[0], p[1], p[2],
-                                        &yb[ry * 8u + rx], &cbb[ry * 8u + rx], &crb[ry * 8u + rx]);
+#if defined(__aarch64__)
+            if (x0 + 8u <= w && valid_rows == 8u) {
+                for (uint32_t ry = 0; ry < 8u; ++ry) {
+                    const uint8_t *row = rgb + (size_t)ry * rgb_stride + (size_t)x0 * 3u;
+                    uint8x8x3_t px = vld3_u8(row);
+                    int16x8_t yv, cbv, crv;
+                    rgb8_to_ycbcr_s16_neon(px.val[0], px.val[1], px.val[2], &yv, &cbv, &crv);
+                    vst1q_s16(yb  + ry * 8u, yv);
+                    vst1q_s16(cbb + ry * 8u, cbv);
+                    vst1q_s16(crb + ry * 8u, crv);
+                }
+            } else
+#endif
+            {
+                for (uint32_t ry = 0; ry < 8u; ++ry) {
+                    uint32_t sr = ry < valid_rows ? ry : (valid_rows - 1u);
+                    const uint8_t *row = rgb + (size_t)sr * rgb_stride;
+                    for (uint32_t rx = 0; rx < 8u; ++rx) {
+                        uint32_t sx = (x0 + rx) < w ? (x0 + rx) : (w - 1u);
+                        const uint8_t *p = row + (size_t)sx * 3u;
+                        rgb_px_to_ycbcr_s16(p[0], p[1], p[2],
+                                            &yb[ry * 8u + rx], &cbb[ry * 8u + rx], &crb[ry * 8u + rx]);
+                    }
                 }
             }
-            jenc_encode_block(enc, yb,  0, enc->qt_lum, &enc->dc_lum, &enc->ac_lum);
-            jenc_encode_block(enc, cbb, 1, enc->qt_chr, &enc->dc_chr, &enc->ac_chr);
-            jenc_encode_block(enc, crb, 2, enc->qt_chr, &enc->dc_chr, &enc->ac_chr);
+            jenc_encode_block(enc, yb,  0, &enc->qr_lum, &enc->dc_lum, &enc->ac_lum);
+            jenc_encode_block(enc, cbb, 1, &enc->qr_chr, &enc->dc_chr, &enc->ac_chr);
+            jenc_encode_block(enc, crb, 2, &enc->qr_chr, &enc->dc_chr, &enc->ac_chr);
         }
     } else {
         /* 4:2:2 (16x8 MCU, exact Sony A7M4 native format) */
@@ -1685,33 +1801,56 @@ static void jenc_encode_8rows(me_dbl_jenc_t *enc, const uint8_t *rgb, uint32_t r
         for (uint32_t mx = 0; mx < mcus; ++mx) {
             int16_t y0b[64], y1b[64], cbb[64], crb[64];
             uint32_t x0 = mx * 16u;
-            for (uint32_t ry = 0; ry < 8u; ++ry) {
-                uint32_t sr = ry < valid_rows ? ry : (valid_rows - 1u);
-                const uint8_t *row = rgb + sr * rgb_stride;
-                for (uint32_t cx = 0; cx < 8u; ++cx) {
-                    uint32_t sx0 = (x0 + 2u * cx) < w ? (x0 + 2u * cx) : (w - 1u);
-                    uint32_t sx1 = (x0 + 2u * cx + 1u) < w ? (x0 + 2u * cx + 1u) : (w - 1u);
-                    const uint8_t *p0 = row + sx0 * 3u;
-                    const uint8_t *p1 = row + sx1 * 3u;
-                    int16_t y_a, cb_a, cr_a, y_b, cb_b, cr_b;
-                    rgb_px_to_ycbcr_s16(p0[0], p0[1], p0[2], &y_a, &cb_a, &cr_a);
-                    rgb_px_to_ycbcr_s16(p1[0], p1[1], p1[2], &y_b, &cb_b, &cr_b);
+#if defined(__aarch64__)
+            if (x0 + 16u <= w && valid_rows == 8u) {
+                for (uint32_t ry = 0; ry < 8u; ++ry) {
+                    const uint8_t *row = rgb + (size_t)ry * rgb_stride + (size_t)x0 * 3u;
+                    uint8x16x3_t px = vld3q_u8(row);
+                    int16x8_t y0, cb0, cr0, y1, cb1, cr1;
+                    rgb8_to_ycbcr_s16_neon(vget_low_u8(px.val[0]),
+                                           vget_low_u8(px.val[1]),
+                                           vget_low_u8(px.val[2]),
+                                           &y0, &cb0, &cr0);
+                    rgb8_to_ycbcr_s16_neon(vget_high_u8(px.val[0]),
+                                           vget_high_u8(px.val[1]),
+                                           vget_high_u8(px.val[2]),
+                                           &y1, &cb1, &cr1);
+                    vst1q_s16(y0b + ry * 8u, y0);
+                    vst1q_s16(y1b + ry * 8u, y1);
+                    vst1q_s16(cbb + ry * 8u, vshrq_n_s16(vpaddq_s16(cb0, cb1), 1));
+                    vst1q_s16(crb + ry * 8u, vshrq_n_s16(vpaddq_s16(cr0, cr1), 1));
+                }
+            } else
+#endif
+            {
+                for (uint32_t ry = 0; ry < 8u; ++ry) {
+                    uint32_t sr = ry < valid_rows ? ry : (valid_rows - 1u);
+                    const uint8_t *row = rgb + (size_t)sr * rgb_stride;
+                    for (uint32_t cx = 0; cx < 8u; ++cx) {
+                        uint32_t sx0 = (x0 + 2u * cx) < w ? (x0 + 2u * cx) : (w - 1u);
+                        uint32_t sx1 = (x0 + 2u * cx + 1u) < w ? (x0 + 2u * cx + 1u) : (w - 1u);
+                        const uint8_t *p0 = row + (size_t)sx0 * 3u;
+                        const uint8_t *p1 = row + (size_t)sx1 * 3u;
+                        int16_t y_a, cb_a, cr_a, y_b, cb_b, cr_b;
+                        rgb_px_to_ycbcr_s16(p0[0], p0[1], p0[2], &y_a, &cb_a, &cr_a);
+                        rgb_px_to_ycbcr_s16(p1[0], p1[1], p1[2], &y_b, &cb_b, &cr_b);
 
-                    if (cx < 4u) {
-                        y0b[ry * 8u + 2u * cx]      = y_a;
-                        y0b[ry * 8u + 2u * cx + 1u] = y_b;
-                    } else {
-                        y1b[ry * 8u + 2u * (cx - 4u)]      = y_a;
-                        y1b[ry * 8u + 2u * (cx - 4u) + 1u] = y_b;
+                        if (cx < 4u) {
+                            y0b[ry * 8u + 2u * cx]      = y_a;
+                            y0b[ry * 8u + 2u * cx + 1u] = y_b;
+                        } else {
+                            y1b[ry * 8u + 2u * (cx - 4u)]      = y_a;
+                            y1b[ry * 8u + 2u * (cx - 4u) + 1u] = y_b;
+                        }
+                        cbb[ry * 8u + cx] = (int16_t)((cb_a + cb_b) >> 1);
+                        crb[ry * 8u + cx] = (int16_t)((cr_a + cr_b) >> 1);
                     }
-                    cbb[ry * 8u + cx] = (int16_t)((cb_a + cb_b) >> 1);
-                    crb[ry * 8u + cx] = (int16_t)((cr_a + cr_b) >> 1);
                 }
             }
-            jenc_encode_block(enc, y0b, 0, enc->qt_lum, &enc->dc_lum, &enc->ac_lum);
-            jenc_encode_block(enc, y1b, 0, enc->qt_lum, &enc->dc_lum, &enc->ac_lum);
-            jenc_encode_block(enc, cbb, 1, enc->qt_chr, &enc->dc_chr, &enc->ac_chr);
-            jenc_encode_block(enc, crb, 2, enc->qt_chr, &enc->dc_chr, &enc->ac_chr);
+            jenc_encode_block(enc, y0b, 0, &enc->qr_lum, &enc->dc_lum, &enc->ac_lum);
+            jenc_encode_block(enc, y1b, 0, &enc->qr_lum, &enc->dc_lum, &enc->ac_lum);
+            jenc_encode_block(enc, cbb, 1, &enc->qr_chr, &enc->dc_chr, &enc->ac_chr);
+            jenc_encode_block(enc, crb, 2, &enc->qr_chr, &enc->dc_chr, &enc->ac_chr);
         }
     }
 }
@@ -1758,52 +1897,133 @@ typedef struct thumb_accum {
     uint32_t cnt[ME_DBL_THUMB_H * ME_DBL_THUMB_W];
 } thumb_accum_t;
 
-static void thumb_accum_rows(thumb_accum_t *ta, const uint8_t *rgb,
-                             uint32_t stride, uint32_t y_start, uint32_t n_rows) {
+static ME_DBL_NOINLINE void thumb_accum_rows(thumb_accum_t *ta, const uint8_t *rgb,
+                                             uint32_t stride, uint32_t y_start, uint32_t n_rows) {
     uint32_t sw = ta->src_w;
     uint32_t sh = ta->src_h;
+    if (sw == 0u || sh == 0u || n_rows == 0u) return;
+
     if (sw < ME_DBL_THUMB_W || sh < ME_DBL_THUMB_H) {
-        /* Upscale/small-image path: cover every destination bin overlapped by these source rows */
-        for (uint32_t ty = 0; ty < ME_DBL_THUMB_H; ++ty) {
-            uint32_t sy = (uint32_t)(((uint64_t)ty * sh) / ME_DBL_THUMB_H);
-            if (sy < y_start || sy >= y_start + n_rows) continue;
-            const uint8_t *row = rgb + (sy - y_start) * stride;
-            uint32_t *sum_row = ta->sum + (size_t)ty * ME_DBL_THUMB_W * 3u;
-            uint32_t *cnt_row = ta->cnt + (size_t)ty * ME_DBL_THUMB_W;
-            for (uint32_t tx = 0; tx < ME_DBL_THUMB_W; ++tx) {
-                uint32_t sx = (uint32_t)(((uint64_t)tx * sw) / ME_DBL_THUMB_W);
-                const uint8_t *p = row + sx * 3u;
-                sum_row[tx * 3u + 0u] += p[0];
-                sum_row[tx * 3u + 1u] += p[1];
-                sum_row[tx * 3u + 2u] += p[2];
-                cnt_row[tx]++;
+        /* Upscale/small-image path: exact integer DDA (0 udiv; 120/160 are compile-time constants) */
+        const uint32_t sy_q = sh / ME_DBL_THUMB_H;
+        const uint32_t sy_r = sh % ME_DBL_THUMB_H;
+        const uint32_t sx_q = sw / ME_DBL_THUMB_W;
+        const uint32_t sx_r = sw % ME_DBL_THUMB_W;
+        uint32_t sy = 0u;
+        uint32_t sy_rem = 0u;
+        for (uint32_t ty = 0u; ty < ME_DBL_THUMB_H; ++ty) {
+            if (sy >= y_start && sy < y_start + n_rows) {
+                const uint8_t *row = rgb + (size_t)(sy - y_start) * stride;
+                uint32_t *sum_row = ta->sum + (size_t)ty * ME_DBL_THUMB_W * 3u;
+                uint32_t *cnt_row = ta->cnt + (size_t)ty * ME_DBL_THUMB_W;
+                uint32_t sx = 0u;
+                uint32_t sx_rem = 0u;
+                for (uint32_t tx = 0u; tx < ME_DBL_THUMB_W; ++tx) {
+                    const uint8_t *p = row + (size_t)sx * 3u;
+                    sum_row[tx * 3u + 0u] += p[0];
+                    sum_row[tx * 3u + 1u] += p[1];
+                    sum_row[tx * 3u + 2u] += p[2];
+                    cnt_row[tx]++;
+                    sx += sx_q;
+                    sx_rem += sx_r;
+                    if (sx_rem >= ME_DBL_THUMB_W) {
+                        sx_rem -= ME_DBL_THUMB_W;
+                        sx++;
+                    }
+                }
+            }
+            sy += sy_q;
+            sy_rem += sy_r;
+            if (sy_rem >= ME_DBL_THUMB_H) {
+                sy_rem -= ME_DBL_THUMB_H;
+                sy++;
             }
         }
         return;
     }
 
-    /* Downsample into 160x120 box bins with subsampling step for fast 33MP streaming */
+    /* Downsample into 160x120 box bins via exact integer DDA/Bresenham (0 udiv!) */
     uint32_t xstep = (sw >= 640u) ? (sw / 320u) : 1u;
     uint32_t ystep = (sh >= 480u) ? (sh / 240u) : 1u;
     if (xstep == 0u) xstep = 1u;
     if (ystep == 0u) ystep = 1u;
 
-    for (uint32_t r = 0; r < n_rows; ++r) {
+    /* Since sw >= 160: xstep == 1 -> tx_step == 160 <= sw; xstep == sw/320 -> tx_step <= sw/2 < sw. */
+    const uint32_t tx_step = xstep * ME_DBL_THUMB_W;
+    const size_t xstep3 = (size_t)xstep * 3u;
+    const size_t row_bytes = (size_t)sw * 3u;
+
+    /* Initialize y_mod = y_start % ystep without udiv (y_start < sh => y_start / ystep < 512). */
+    uint32_t y_mod = 0u;
+    if (ystep > 1u && y_start > 0u) {
+        uint64_t rem = y_start;
+#if defined(__clang__)
+        #pragma clang loop unroll(disable)
+#endif
+        for (uint32_t bit = 512u; bit != 0u; bit >>= 1) {
+            uint64_t sub = (uint64_t)ystep * bit;
+            if (rem >= sub) rem -= sub;
+        }
+        y_mod = (uint32_t)rem;
+    }
+
+    /* Initialize ty = (y_start * 120) / sh & remainder ty_acc without udiv (ty < 120 < 128). */
+    uint32_t ty = 0u;
+    uint32_t ty_acc = 0u;
+    if (y_start > 0u) {
+        uint64_t num = (uint64_t)y_start * ME_DBL_THUMB_H;
+#if defined(__clang__)
+        #pragma clang loop unroll(disable)
+#endif
+        for (uint32_t bit = 64u; bit != 0u; bit >>= 1) {
+            if ((uint64_t)(ty + bit) * sh <= num) ty += bit;
+        }
+        ty_acc = (uint32_t)(num - (uint64_t)ty * sh);
+    }
+
+#if defined(__clang__)
+    #pragma clang loop unroll(disable)
+#endif
+    for (uint32_t r = 0u; r < n_rows; ++r) {
         uint32_t sy = y_start + r;
-        if ((sy % ystep) != 0u && sy != sh - 1u) continue;
-        uint32_t ty = (uint32_t)(((uint64_t)sy * ME_DBL_THUMB_H) / sh);
-        if (ty >= ME_DBL_THUMB_H) ty = ME_DBL_THUMB_H - 1u;
-        const uint8_t *row = rgb + r * stride;
-        uint32_t *sum_row = ta->sum + (size_t)ty * ME_DBL_THUMB_W * 3u;
-        uint32_t *cnt_row = ta->cnt + (size_t)ty * ME_DBL_THUMB_W;
-        for (uint32_t sx = 0; sx < sw; sx += xstep) {
-            uint32_t tx = (uint32_t)(((uint64_t)sx * ME_DBL_THUMB_W) / sw);
-            if (tx >= ME_DBL_THUMB_W) tx = ME_DBL_THUMB_W - 1u;
-            const uint8_t *p = row + sx * 3u;
-            sum_row[tx * 3u + 0u] += p[0];
-            sum_row[tx * 3u + 1u] += p[1];
-            sum_row[tx * 3u + 2u] += p[2];
-            cnt_row[tx]++;
+        if (y_mod == 0u || sy == sh - 1u) {
+            uint32_t ty_c = (ty < ME_DBL_THUMB_H) ? ty : (ME_DBL_THUMB_H - 1u);
+            const uint8_t *p = rgb + (size_t)r * stride;
+            const uint8_t *p_end = p + row_bytes;
+            uint32_t *sp = ta->sum + (size_t)ty_c * ME_DBL_THUMB_W * 3u;
+            uint32_t *cp = ta->cnt + (size_t)ty_c * ME_DBL_THUMB_W;
+            uint32_t tx_acc = 0u;
+            uint32_t sr = 0u, sg = 0u, sb = 0u, sc = 0u;
+            for (; p < p_end; p += xstep3) {
+                sr += p[0];
+                sg += p[1];
+                sb += p[2];
+                sc++;
+                tx_acc += tx_step;
+                if (tx_acc >= sw) {
+                    sp[0] += sr;
+                    sp[1] += sg;
+                    sp[2] += sb;
+                    *cp += sc;
+                    sr = sg = sb = sc = 0u;
+                    tx_acc -= sw;
+                    sp += 3;
+                    cp++;
+                }
+            }
+            if (sc != 0u) {
+                sp[0] += sr;
+                sp[1] += sg;
+                sp[2] += sb;
+                *cp += sc;
+            }
+        }
+        y_mod++;
+        if (y_mod >= ystep) y_mod = 0u;
+        ty_acc += ME_DBL_THUMB_H;
+        if (ty_acc >= sh) {
+            ty_acc -= sh;
+            ty++;
         }
     }
 }
@@ -2063,7 +2283,7 @@ int me_dbl_blend_2shot_files(const char *path1, const char *path2,
     if (quality == 0u) quality = ME_DBL_DEFAULT_QUALITY;
     if (quality > 100u) quality = 100u;
 
-    /* Pin blend/encode coordinator thread to CPU 2 (CPUs 0..1 for decoders, never CPU 3) */
+    /* Pin blend/encode main blend/encode thread to CPU 2 (CPUs 0..1 for decoders, never CPU 3) */
     pin_current_thread_cpu(2);
 
     /* 1. Scan EXIF/ICC/MPF metadata of Shot #1 & Shot #2 */
@@ -2106,7 +2326,7 @@ int me_dbl_blend_2shot_files(const char *path1, const char *path2,
     uint32_t height = dec1.height;
     uint32_t stride = width * 3u;
     /* Strip height MUST be exact LCM of both MCU heights (e.g. 24 & 16 -> 48)
-     * so neither decoder can ever overflow a strip slot. */
+ * so neither decoder can ever overflow a strip slot. */
     uint32_t strip_h = lcm_u32(dec1.mcu_h, dec2.mcu_h);
     if (strip_h < 8u) strip_h = 8u;
 

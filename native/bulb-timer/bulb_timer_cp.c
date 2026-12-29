@@ -3,22 +3,22 @@
  * for Sony ILCE-7M4 (6.02, cpapp-b.bin, ARMv7-A Thumb-2, placed in .cp_ext_stream).
  *
  * Hardware & Firmware Proof:
- *   - HW Timer ch=0 (hw_id=12, 0xf104e000, intno=0x1a9) @ exact 31,000 ticks/s (31 ticks/ms).
- *   - Strict Mechanical / EFCS gate: [r4 + 0x988] == 0 AND !es_is_elec_shutter().
- *   - Strict Bulb-mode gate at CaptureStart (0x003f079a): live shooting Tv *(u16*)0x010FC0E4
- *     in [0x0A00, 0x0B00) (covers 0x0AAA stock, 0x0AAB 1/3-stop wheel round-trip, 0x0A80 1/2-stop;
- *     strictly rejects 0x0000 uninit and ALL timed shutters >= 0x0B00 [30s..1/25600] & Movie/S&Q!).
- *   - Supports BOTH exposure paths in Stage_ExpStart:
- *       Path A (Split Bulb, [r4+0x984]==1): 0x00407674 sets r5 = sec; inline 0x00407740 nop saves [r4+0x974].
- *       Path B (Non-Split,  [r4+0x984]==0 && [r4+0x997]==1): 0x0040754a sets r1=r5=sec*31000, r2=0x00a0bd57.
- *   - Exact EXIF ExposureTime & Long Exposure NR ([r4+0x5574]==1):
- *       0x00a0baa4 post-pblTimerStop sets [r4+0x5948]=1 on normal expiry (keeps exact target ticks in [r4+0x974])
- *       vs [r4+0x5948]=0 on early abort/PowerOff (lets 0x00a0baba save live HW elapsed ticks).
- *   - IPC 0xE6 "BLBT" (16 B on AP->CP queue 0x90030001, dispatched in wfm2_cp_orient_rx_hook):
- *       [0]=0xE6, [1]=1 (ver), [2]=op (1=SET, 2=CANCEL), [3]=en (0/1),
- *       [4..7]="BLBT" (0x54424C42 LE), [8..9]=u16 sec (2..900), [10..11]=u16 flags (0),
- *       [12..15]=fnv1a32(bytes[0..11]).
- *   - Boot-zeroed RW state strictly inside 0x00117040..0x0011705F (32 B, zeroed in k60_mlut_boot_init).
+ * - HW Timer ch=0 (hw_id=12, 0xf104e000, intno=0x1a9) @ exact 31,000 ticks/s (31 ticks/ms).
+ * - Strict Mechanical / EFCS gate: [r4 + 0x988] == 0 AND !es_is_elec_shutter.
+ * - Strict Bulb-mode gate at CaptureStart (0x003f079a): live shooting Tv *(u16*)0x010FC0E4
+ * in [0x0A00, 0x0B00) (covers 0x0AAA stock, 0x0AAB 1/3-stop wheel round-trip, 0x0A80 1/2-stop;
+ * strictly rejects 0x0000 uninit and ALL timed shutters >= 0x0B00 [30s..1/25600] & Movie/S&Q!).
+ * - Supports BOTH exposure paths in Stage_ExpStart:
+ * Path A (Split Bulb, [r4+0x984]==1): 0x00407674 sets r5 = sec; inline 0x00407740 nop saves [r4+0x974].
+ * Path B (Non-Split, [r4+0x984]==0 && [r4+0x997]==1): 0x0040754a sets r1=r5=sec*31000, r2=0x00a0bd57.
+ * - Exact EXIF ExposureTime & Long Exposure NR ([r4+0x5574]==1):
+ * 0x00a0baa4 post-pblTimerStop sets [r4+0x5948]=1 on normal expiry (keeps exact target ticks in [r4+0x974])
+ * vs [r4+0x5948]=0 on early abort/PowerOff (lets 0x00a0baba save live HW elapsed ticks).
+ * - IPC 0xE6 "BLBT" (16 B on AP->CP queue 0x90030001, dispatched in wfm2_cp_orient_rx_hook):
+ * [0]=0xE6, [1]=1 (ver), [2]=op (1=SET, 2=CANCEL), [3]=en (0/1),
+ * [4..7]="BLBT" (0x54424C42 LE), [8..9]=u16 sec (2..900), [10..11]=u16 flags (0),
+ * [12..15]=fnv1a32(bytes[0..11]).
+ * - Boot-zeroed RW state strictly inside 0x00117040..0x0011705F (32 B, zeroed in k60_mlut_boot_init).
  *
  * Freestanding Thumb-2 C: ZERO .data, ZERO .bss, ZERO libgcc helpers.
  */
@@ -52,7 +52,7 @@
 #define CP_LIVE_TV_VA           0x010FC0E4u /* u16 live shooting Tv published by 0x007b0982 */
 #define CP_OSAL_MSG_SIZE_FN     0x00ACC73Du /* u32 (const void *msg) */
 #define CP_BULB_S2_OFF_CB_FN    0x00413ECDu /* void CaifCom_Cb_BulbS2Off(void) — ISR/task safe */
-#define CP_BULB_S2_CLEAR_FN     0x00A06701u /* u32  BulbS2Clear(void *s2_obj) — clears [0x0142c33c] & refcnt */
+#define CP_BULB_S2_CLEAR_FN     0x00A06701u /* u32 BulbS2Clear(void *s2_obj) — clears [0x0142c33c] & refcnt */
 
 /* Intermediate split callers of 0x00a0ba98 (even Thumb PCs of return addresses) */
 #define BLBT_SPLIT_RET_1        0x00407862u /* bl #0xa0ba98 @ 0x0040785e -> lr 0x00407863 */
@@ -61,19 +61,19 @@
 extern uint32_t es_is_elec_shutter(void);
 
 struct blbt_cp_state {
-    uint32_t magic;       /* +0x00: BLBT_MAGIC ('BLBT') once configured via IPC */
-    uint8_t  en;          /* +0x04: 0 = OFF (stock passthrough), 1 = ON */
-    uint8_t  state;       /* +0x05: 0=IDLE, 1=PRESS1_HOLD, 2=TIMING_RELEASED, 3=DONE_ABORT */
-    uint8_t  aborted;     /* +0x06: 1 if early abort (OP_CANCEL / 2nd press / PowerOff) */
-    uint8_t  path;        /* +0x07: 0=none, 1=Path A Split, 2=Path B Non-Split */
-    uint16_t sec;         /* +0x08: target duration in seconds (2..900) */
-    uint8_t  s2_dirty;    /* +0x0A: sticky 1 while [0x0142c33c] latch may lack a trailing 0x00a06700 */
-    uint8_t  pad;         /* +0x0B: reserved / alignment */
-    uint32_t active_r4;   /* +0x0C: active CaptureContext r4 during light-frame Bulb exposure */
-    uint32_t final_ticks; /* +0x10: last armed target/final ticks */
-    uint32_t seq;         /* +0x14: monotonic update/arm sequence counter */
-    uint32_t diag_rx_ok;  /* +0x18: valid 0xE6 BLBT IPC frames accepted */
-    uint32_t diag_err;    /* +0x1C: rejected/malformed 0xE6 BLBT frames */
+    uint32_t magic;       /* 0x00: BLBT_MAGIC ('BLBT') once configured via IPC */
+    uint8_t  en;          /* 0x04: 0 = OFF (stock passthrough), 1 = ON */
+    uint8_t  state;       /* 0x05: 0=IDLE, 1=PRESS1_HOLD, 2=TIMING_RELEASED, 3=DONE_ABORT */
+    uint8_t  aborted;     /* 0x06: 1 if early abort (OP_CANCEL / 2nd press / PowerOff) */
+    uint8_t  path;        /* 0x07: 0=none, 1=Path A Split, 2=Path B Non-Split */
+    uint16_t sec;         /* 0x08: target duration in seconds (2..900) */
+    uint8_t  s2_dirty;    /* 0x0A: sticky 1 while [0x0142c33c] latch may lack a trailing 0x00a06700 */
+    uint8_t  pad;         /* 0x0B: reserved / alignment */
+    uint32_t active_r4;   /* 0x0C: active CaptureContext r4 during light-frame Bulb exposure */
+    uint32_t final_ticks; /* 0x10: last armed target/final ticks */
+    uint32_t seq;         /* 0x14: monotonic update/arm sequence counter */
+    uint32_t diag_rx_ok;  /* 0x18: valid 0xE6 BLBT IPC frames accepted */
+    uint32_t diag_err;    /* 0x1C: rejected/malformed 0xE6 BLBT frames */
 };
 
 _Static_assert(sizeof(struct blbt_cp_state) == 32u,
@@ -103,23 +103,16 @@ static uint32_t blbt_get32(const uint8_t *p) {
          | ((uint32_t)p[3] << 24);
 }
 
-/* FNV-1a-32 over wire packet header bytes [0..11] */
-static uint32_t blbt_fnv1a32_12(const uint8_t *p) {
-    uint32_t h = 2166136261u;
-    for (uint32_t i = 0u; i < 12u; ++i) {
-        h ^= (uint32_t)p[i];
-        h *= 16777619u;
-    }
-    return h;
-}
+/* Shared FNV-1a-32 over wire packet bytes[0..n) (for n=12, bytes[0..11]; defined in lenswb_cp.c). */
+extern uint32_t cp_wire_fnv1a32(const uint8_t *p, uint32_t n);
 
 /*
  * Active Bulb-mode predicate for CaptureStart (0x003f079a):
- *   - Must be Mechanical / EFCS (!es_is_elec_shutter()).
- *   - Live shooting Tv (*(u16*)0x010FC0E4) must lie in [0x0A00, 0x0B00):
- *       0x0AAA (stock Bulb), 0x0AAB (1/3-stop wheel round-trip), 0x0A80 (1/2-stop).
- *     Strictly rejects 0x0000 (boot/uninit), ALL timed shutters >= 0x0B00 (30s..1/25600),
- *     and Movie/S&Q (>= 0x1200) so normal timed shots NEVER enter PRESS1_HOLD!
+ * - Must be Mechanical / EFCS (!es_is_elec_shutter).
+ * - Live shooting Tv (*(u16*)0x010FC0E4) must lie in [0x0A00, 0x0B00):
+ * 0x0AAA (stock Bulb), 0x0AAB (1/3-stop wheel round-trip), 0x0A80 (1/2-stop).
+ * Strictly rejects 0x0000 (boot/uninit), ALL timed shutters >= 0x0B00 (30s..1/25600),
+ * and Movie/S&Q (>= 0x1200) so normal timed shots NEVER enter PRESS1_HOLD!
  */
 static uint32_t blbt_is_bulb_mode(void) {
     if (!blbt_cp_boot_ready()) {
@@ -139,7 +132,7 @@ static inline uint32_t blbt_is_armed_config(const struct blbt_cp_state *st) {
             st->sec <= BLBT_SEC_MAX) ? 1u : 0u;
 }
 
-/* Explicitly zero CP Bulb Timer RW state at cold boot (called from k60_mlut_boot_init()). */
+/* Explicitly zero CP Bulb Timer RW state at cold boot (called from k60_mlut_boot_init). */
 void blbt_cp_boot_init(void) {
     volatile uint32_t *w = (volatile uint32_t *)(uintptr_t)BLBT_CP_STATE_VA;
     for (uint32_t i = 0u; i < (sizeof(struct blbt_cp_state) / 4u); ++i) {
@@ -172,7 +165,7 @@ uint32_t blbt_cp_handle_rx(const uint8_t *msg, uint32_t src) {
     uint8_t  op    = msg[2];
     uint8_t  en    = msg[3];
     uint16_t sec   = blbt_get16(msg + 8u);
-    uint32_t f_exp = blbt_fnv1a32_12(msg);
+    uint32_t f_exp = cp_wire_fnv1a32(msg, 12u);
     uint32_t f_got = blbt_get32(msg + 12u);
 
     if (ver != BLBT_IPC_VER || f_got != f_exp) {
@@ -242,10 +235,10 @@ uint32_t blbt_on_capture_start(void *s2_obj) {
     }
 
     /* Duplicate 2nd S2 press while a timed Bulb exposure is actively in-flight
-     * (active_r4 != 0, covering BOTH CP-suppressed quick-tap [TIMING_RELEASED] AND
-     * AP-suppressed >100ms release [PRESS1_HOLD], REGARDLESS of st->en in case OP_SET(en=0)
-     * arrived mid-exposure): abort active Bulb immediately and discard duplicate CaptureStart!
-     * Strictly requires active_r4 != 0 so a rejected/stale shot NEVER swallows a real shutter press! */
+ * (active_r4 != 0, covering BOTH CP-suppressed quick-tap [TIMING_RELEASED] AND
+ * AP-suppressed >100ms release [PRESS1_HOLD], REGARDLESS of st->en in case OP_SET(en=0)
+ * arrived mid-exposure): abort active Bulb immediately and discard duplicate CaptureStart!
+ * Strictly requires active_r4 != 0 so a rejected/stale shot NEVER swallows a real shutter press! */
     if (st->active_r4 != 0u &&
         (st->state == BLBT_STATE_TIMING_RELEASED || st->state == BLBT_STATE_PRESS1_HOLD)) {
         st->aborted = 1u;
@@ -257,8 +250,8 @@ uint32_t blbt_on_capture_start(void *s2_obj) {
     }
 
     /* Sticky self-healing S2 latch cleanup (runs BEFORE st->en / Bulb-mode checks on CapMgr task):
-     * even if OP_SET(en=0) or idle OP_CANCEL reset state->IDLE after a suppressed-release Bulb
-     * Timer shot, clear any lingering [0x0142c33c]==1 via stock 0x00a06700 BEFORE 0x00a066d6 runs! */
+ * even if OP_SET(en=0) or idle OP_CANCEL reset state->IDLE after a suppressed-release Bulb
+ * Timer shot, clear any lingering [0x0142c33c]==1 via stock 0x00a06700 BEFORE 0x00a066d6 runs! */
     if (st->s2_dirty != 0u && st->active_r4 == 0u && s2_obj != 0) {
         if (*(const volatile uint8_t *)s2_obj != 0u) {
             ((uint32_t (*)(void *))(uintptr_t)CP_BULB_S2_CLEAR_FN)(s2_obj);
@@ -271,7 +264,7 @@ uint32_t blbt_on_capture_start(void *s2_obj) {
     }
 
     /* Arm PRESS1_HOLD strictly when Bulb Timer ON AND in Mechanical/EFCS Bulb mode (never clobber active_r4)!
-     * Normal timed shutters (1/8000..30s) & Electronic Shutter NEVER enter PRESS1_HOLD. */
+ * Normal timed shutters (1/8000..30s) & Electronic Shutter NEVER enter PRESS1_HOLD. */
     if (st->active_r4 == 0u && blbt_is_armed_config(st) && blbt_is_bulb_mode()) {
         st->state       = BLBT_STATE_PRESS1_HOLD;
         st->aborted     = 0u;
@@ -318,8 +311,8 @@ uint32_t blbt_on_capture_end(void) {
     }
 
     /* Passthrough (long-hold late release, 2nd-press abort release, en==0, or normal timed shot):
-     * stock 0x00a06700 is about to clear [0x0142c33c]=0 -> clear s2_dirty.
-     * Never clear st->aborted while active_r4 != 0! */
+ * stock 0x00a06700 is about to clear [0x0142c33c]=0 -> clear s2_dirty.
+ * Never clear st->aborted while active_r4 != 0! */
     st->s2_dirty = 0u;
     if (st->state == BLBT_STATE_TIMING_RELEASED) {
         st->aborted = 1u;
@@ -400,8 +393,8 @@ uint32_t blbt_on_nonsplit_start(void *cap_ctx_ptr) {
  * Hook 6: 0x00a0ba98 timer stop / EXIF save @ 0x00a0baa4 (runs RIGHT AFTER pblTimerStop).
  * Only acts on final light-frame stop (never on intermediate split stops 0x0040785e/0x00407c26
  * and never on LENR dark frame [r4+0x5574]==1).
- *   - Normal expiry -> sets [r4+0x5948]=1 so [r4+0x974] keeps exact target ticks.
- *   - Early abort / PowerOff -> sets [r4+0x5948]=0 so 0x00a0baba saves live HW elapsed ticks.
+ * - Normal expiry -> sets [r4+0x5948]=1 so [r4+0x974] keeps exact target ticks.
+ * - Early abort / PowerOff -> sets [r4+0x5948]=0 so 0x00a0baba saves live HW elapsed ticks.
  */
 void blbt_on_timer_stop_post(void *cap_ctx_ptr, uint32_t caller_lr) {
     if (!blbt_cp_boot_ready() || cap_ctx_ptr == 0) {
@@ -460,8 +453,8 @@ void blbt_on_capture_reject(void) {
  * Hook 8: EndRawSequence post-S2RefDec @ 0x003f14e8 (runs RIGHT AFTER stock 0x003f4e00(0x0142c33c)).
  * When a Bulb Timer shot finishes (s2_dirty == 1 && active_r4 == 0), immediately invokes stock
  * 0x00a06700(0x0142c33c) so s2_on drops 1->0, refcnt drops 1->0 (firing Slot 4 ReleaseLock_OFF(0x200)
- * immediately), and BulbS2Get() (0x00432d48) returns 0 right after the shot completes!
- * Belt-and-suspenders fallback cleanup in blbt_on_capture_start() is also retained.
+ * immediately), and BulbS2Get (0x00432d48) returns 0 right after the shot completes!
+ * Belt-and-suspenders fallback cleanup in blbt_on_capture_start is also retained.
  */
 void blbt_on_end_raw_seq_post(void *s2_obj) {
     if (!blbt_cp_boot_ready() || s2_obj == 0) {

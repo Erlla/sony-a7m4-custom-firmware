@@ -1,14 +1,14 @@
 /*
- * CinemaDNG 1.4 / TIFF-EP 12-bit Packed Bayer Encoder for Sony ILCE-7M4 (v6.64).
+ * CinemaDNG 1.4 / TIFF-EP 12-bit Packed Bayer Encoder for Sony ILCE-7M4 .
  *
  * Calibrated directly against real A7M4 binaries, ARW captures, & live BIONZ XR L1
  * ENC_TYPE=16 DNG frames (which are ALREADY white-balanced by BIONZ XR L1 digital AWB!):
- *   - Bayer CFA Pattern: RGGB {0, 1, 1, 2}
- *   - 12-bit BlackLevel: {128, 128, 128, 128} (512 >> 2 from 14-bit A7M4 black pedestal)
- *   - 12-bit WhiteLevel: 4095 (16383 >> 2)
- *   - AsShotNeutral (pre-WB L1 RAW): [1.0000, 1.0000, 1.0000]
- *   - ColorMatrix1 (StdA, CalibIllum1=17) & ColorMatrix2 (D65, CalibIllum2=21)
- *   - ForwardMatrix1 (StdA -> D50) & ForwardMatrix2 (D65 -> D50)
+ * - Bayer CFA Pattern: RGGB {0, 1, 1, 2}
+ * - 12-bit BlackLevel: {128, 128, 128, 128} (512 >> 2 from 14-bit A7M4 black pedestal)
+ * - 12-bit WhiteLevel: 4095 (16383 >> 2)
+ * - AsShotNeutral (pre-WB L1 RAW): [1.0000, 1.0000, 1.0000]
+ * - ColorMatrix1 (StdA, CalibIllum1=17) & ColorMatrix2 (D65, CalibIllum2=21)
+ * - ForwardMatrix1 (StdA -> D50) & ForwardMatrix2 (D65 -> D50)
  *
  * Produces CinemaDNG 1.4 files with 4096-byte 4 KiB-aligned header (IFD0 [8..640) +
  * ExifIFD [640..1024) + shared data pool [1024..4096)), strict ascending TIFF tag order,
@@ -82,6 +82,9 @@ typedef struct {
     char     reel_name[32];    /* e.g. "CDNG_0001" */
     uint64_t frame_mono_us;    /* CLOCK_MONOTONIC us for this frame (used with exif->mono_anchor_us) */
     const cdng_exif_meta_t *exif; /* Optional per-frame EXIF/Lens/Body/Exposure/RTC snapshot */
+    uint32_t tc_start_frames;  /* Frame #0 SMPTE TC offset in frames since 00:00:00:00 (0 = 00:00:00:00) */
+    uint8_t  tc_drop_frame;    /* 1 = SMPTE 12M Drop-Frame (29.97/59.94 DF), 0 = Non-Drop-Frame */
+    uint8_t  tc_pad[3];
 } cdng_frame_params_t;
 
 /* Shared minimal freestanding byte/LE helpers defined once in cdng_format.c (-328 B RX across TUs). */
@@ -109,6 +112,10 @@ void cdng_rtc_add_seconds(uint16_t y, uint8_t mo, uint8_t d,
 
 void cdng_format_bwf_datetime(const cdng_exif_meta_t *exif, uint64_t frame_mono_us,
                               char out_date[11], char out_time[9]);
+
+/* Shared SMPTE 12M / ST 12-2 / ST 12-3 BCD TimeCode packer (used by DNG Tag 51043 & SRAW v3 hdr+100). */
+uint32_t cdng_pack_smpte_bcd_u32(uint32_t start_frames, uint32_t frame_index,
+                                 uint32_t fps_num, uint32_t fps_den, uint8_t drop_frame);
 
 /* Initialize params with verified A7M4 12-bit defaults. */
 void cdng_params_init_a7m4_12bit(cdng_frame_params_t *p,
@@ -156,9 +163,9 @@ size_t cdng_pack_b2r_u16_crop_to_12bit(uint8_t *dst,
                                        uint64_t *line_scratch);
 
 /* ARM64 NEON SIMD B2R 12-bit packer (isolated in cdng_pack_neon.c):
- *   - MUST ONLY be called from normal userspace pthread(s) (NEVER from a -mgeneral-regs-only
- *     AP hook trampoline that does not preserve q0..q31!).
- *   - Produces 100% bit-identical output to cdng_pack_b2r_u16_crop_to_12bit(). */
+ * - MUST ONLY be called from normal userspace pthread(s) (NEVER from a -mgeneral-regs-only
+ * AP hook trampoline that does not preserve q0..q31!).
+ * - Produces 100% bit-identical output to cdng_pack_b2r_u16_crop_to_12bit. */
 size_t cdng_pack_b2r_u16_crop_to_12bit_neon(uint8_t *dst,
                                             const uint64_t *src_b2r,
                                             uint32_t src_stride_px,
@@ -170,7 +177,7 @@ size_t cdng_pack_b2r_u16_crop_to_12bit_neon(uint8_t *dst,
 
 /* ARM64 NEON non-temporal streaming memcpy (prfm pldl1strm + 64B ldp/stnp q when dst is
  * 16B-aligned, with safe arbitrary unaligned head/tail handling; portable fallback on host).
- *   - MUST ONLY be called from normal userspace pthread(s). */
+ * - MUST ONLY be called from normal userspace pthread(s). */
 void cdng_memcpy_nt_neon(void *dst, const void *src, uint32_t nbytes);
 
 #endif /* CDNG_FORMAT_H */

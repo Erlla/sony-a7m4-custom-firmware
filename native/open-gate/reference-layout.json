@@ -418,6 +418,7 @@
       "native_proxy_get": "0x28f5218",
       "native_proxy_setting_get": "0x28f5268",
       "native_movie_rec_media_get": "0x28f54c0",
+      "native_tc_df_get": "0x28f6500",
       "native_fn_grid_mid_ptr": "0x28f18f0",
       "native_apsc_get": "0x28f5290",
       "native_apsc_disabled_get": "0x28fc254",
@@ -536,6 +537,13 @@
       "H22_nrt_gamma": "0x107f64",
       "H23_klv_gamma": "0x19df24"
     },
+    "zero_va_shift_compaction": {
+      "removed_phdr_index": 10,
+      "removed_va_range": "0x4b0000..0x505aa0",
+      "removed_file_range": "0x3a0000..0x400000",
+      "flash_saved_bytes": 393216,
+      "vm_saved_bytes": 350880
+    },
     "builder": "native/open-gate/build_og_mpr.py"
   },
   "cp": {
@@ -577,6 +585,7 @@
         "native/open-gate/hs58k_splitee.h",
         "native/open-gate/hs58k_pipeline.c",
         "native/open-gate/hs58k_pipeline_hooks.S",
+        "native/open-gate/og_cp_ddx.c",
         "native/display-color-calibration/dcal_cp.c",
         "native/display-color-calibration/dcal_cp_hooks.S",
         "native/open-gate/autoreview_cl.c",
@@ -670,7 +679,7 @@
       },
       "cmd4000_chain": {
         "hooks": ["0x003042e8", "0x0030c414"],
-        "order": ["hsb_cmd4000_*_bridge", "cdng_cmd4000_*_bridge", "custom_log_cmd4000_*_tramp", "dcal_cmd4000_*_tramp", "og_gate_cmd4000_*"]
+        "order": ["hsb_cmd4000_*_bridge", "cdng_cmd4000_*_tramp", "custom_log_cmd4000_*_tramp", "dcal_cmd4000_*_tramp", "og_gate_cmd4000_*"]
       }
     },
     "rw_shadow_pool": {
@@ -698,9 +707,9 @@
     "ddx_bad_pixel_correction": {
       "source": "native/open-gate/og_cp_ddx.c",
       "hooks": {
-        "0x7d9ea6": {"original": "fff7e4fa", "gate": "og_gate_ddx_load", "stock_target": "0x7d9472"},
-        "0x7dda94": {"original": "f0b503af", "gate": "og_gate_ddx_update"},
-        "0x7da8b2": {"original": "02f01cf8", "gate": "og_gate_ddx_clear_user", "stock_target": "0x7dc8ee"}
+        "0x7d9ea6": {"original": "fff7e4fa", "gate": "k58_ddx_load_call_bridge", "stock_target": "0x7d9472"},
+        "0x7dda94": {"original": "f0b503af", "gate": "k58_ddx_upd_call_bridge"},
+        "0x7da8b2": {"original": "02f01cf8", "gate": "k58_ddx_clr_call_bridge", "stock_target": "0x7dc8ee"}
       }
     },
     "native_src2_proxy_and_imyco1_hooks": {

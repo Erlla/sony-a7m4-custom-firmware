@@ -2,15 +2,15 @@
  * me_dbl_daemon.c — Standalone AP Linux Daemon & Host CLI for A7M4 Double Exposure
  *
  * AP Linux Daemon Mode (default on Linux/AArch64):
- *   - Unix domain socket `/tmp_wbshd/me_dbl.sock` (overridable via `--sock <path>`)
- *   - `poll()` + `accept()` => 0 Hz idle CPU
- *   - `nice(+10)` + `sched_setaffinity` pinned to CPUs 0..2 (never touches RT CPU 3!)
- *   - Clean `SIGTERM`/`SIGINT`/`SIGPIPE` handling & stale socket unlink on startup
+ * - Unix domain socket `/tmp_wbshd/me_dbl.sock` (overridable via `--sock <path>`)
+ * - `poll` + `accept` => 0 Hz idle CPU
+ * - `nice(+10)` + `sched_setaffinity` pinned to CPUs 0..2 (never touches RT CPU 3!)
+ * - Clean `SIGTERM`/`SIGINT`/`SIGPIPE` handling & stale socket unlink on startup
  *
  * CLI Mode (works on BOTH Linux & Windows host binary for deterministic testing):
- *   me_dbl_daemon ping
- *   me_dbl_daemon ghost <in.jpg> <out.bin> [alpha] [flags]
- *   me_dbl_daemon blend <in1.jpg> <in2.jpg> <out.jpg> <mode:1..4> [quality] [flags]
+ * me_dbl_daemon ping
+ * me_dbl_daemon ghost <in.jpg> <out.bin> [alpha] [flags]
+ * me_dbl_daemon blend <in1.jpg> <in2.jpg> <out.jpg> <mode:1..4> [quality] [flags]
  */
 #if !defined(_WIN32)
 #define _GNU_SOURCE
@@ -21,9 +21,12 @@
 #include "me_dbl_jpeg.h"
 
 #include <stdarg.h>
-#include <stdio.h>
-#include <stdlib.h>
+#include <stddef.h>
+#include <stdint.h>
 #include <string.h>
+#if defined(_WIN32)
+#include <stdio.h>
+#endif
 
 #if !defined(_WIN32)
 #include <errno.h>
@@ -59,35 +62,180 @@ static uint64_t monotonic_ms(void) {
 #endif
 }
 
+#if !defined(_WIN32)
+static int write_full_fd(int fd, const void *buf, size_t n);
+#endif
+
+typedef struct {
+    char *p;
+    size_t len;
+    size_t cap;
+} me_buf_t;
+
+static void mb_putc(me_buf_t *b, char c) {
+    if (b->len + 1u < b->cap) {
+        b->p[b->len++] = c;
+    }
+}
+
+static void mb_puts(me_buf_t *b, const char *s) {
+    if (!s) return;
+    while (*s) {
+        mb_putc(b, *s++);
+    }
+}
+
+static void mb_put_u64(me_buf_t *b, uint64_t v) {
+    char tmp[24];
+    size_t n = 0u;
+    do {
+        tmp[n++] = (char)('0' + (v % 10ULL));
+        v /= 10ULL;
+    } while (v != 0ULL);
+    while (n > 0u) {
+        mb_putc(b, tmp[--n]);
+    }
+}
+
+static void mb_put_i64(me_buf_t *b, int64_t v) {
+    uint64_t mag;
+    if (v < 0) {
+        mb_putc(b, '-');
+        mag = 0ULL - (uint64_t)v;
+    } else {
+        mag = (uint64_t)v;
+    }
+    mb_put_u64(b, mag);
+}
+
+static void write_stream_all(int is_err, const char *buf, size_t len) {
+    if (!buf || len == 0u) return;
+#if !defined(_WIN32)
+    (void)write_full_fd(is_err ? STDERR_FILENO : STDOUT_FILENO, buf, len);
+#else
+    FILE *fp = is_err ? stderr : stdout;
+    (void)fwrite(buf, 1u, len, fp);
+    (void)fflush(fp);
+#endif
+}
+
+static uint32_t parse_u32(const char *s) {
+    if (!s) return 0u;
+    while (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r' || *s == '\f' || *s == '\v') {
+        s++;
+    }
+    int neg = 0;
+    if (*s == '+') {
+        s++;
+    } else if (*s == '-') {
+        neg = 1;
+        s++;
+    }
+    uint32_t base = 10u;
+    if (s[0] == '0') {
+        if (s[1] == 'x' || s[1] == 'X') {
+            base = 16u;
+            s += 2;
+        } else {
+            base = 8u;
+        }
+    }
+    uint64_t val = 0ULL;
+    int overflow = 0;
+    for (; *s != '\0'; s++) {
+        unsigned c = (unsigned char)*s;
+        uint32_t d;
+        if (c >= '0' && c <= '9') d = c - '0';
+        else if (c >= 'a' && c <= 'f') d = 10u + (c - 'a');
+        else if (c >= 'A' && c <= 'F') d = 10u + (c - 'A');
+        else break;
+        if (d >= base) break;
+        if (!overflow) {
+            if (val > (0xFFFFFFFFULL - (uint64_t)d) / (uint64_t)base) {
+                overflow = 1;
+                val = 0xFFFFFFFFULL;
+            } else {
+                val = val * (uint64_t)base + (uint64_t)d;
+            }
+        }
+    }
+    if (overflow) return 0xFFFFFFFFu;
+    return neg ? (uint32_t)(0u - (uint32_t)val) : (uint32_t)val;
+}
+
 #ifdef ME_DBL_NO_LOG
 #define log_msg(...) ((void)0)
 #elif !defined(_WIN32)
 #define ME_DBL_LOG_MAX_BYTES (128u * 1024u)
 
-static void log_cap_stderr_if_regular(void) {
-    int fd = fileno(stderr);
-    if (fd >= 0) {
-        struct stat sb;
-        if (fstat(fd, &sb) == 0 && S_ISREG(sb.st_mode) &&
-            sb.st_size >= (off_t)ME_DBL_LOG_MAX_BYTES) {
-            fflush(stderr);
-            if (ftruncate(fd, 0) == 0) {
-                (void)lseek(fd, 0, SEEK_SET);
+static void mb_vfmt(me_buf_t *b, const char *fmt, va_list ap) {
+    for (const char *p = fmt; *p != '\0'; p++) {
+        if (*p != '%') {
+            mb_putc(b, *p);
+            continue;
+        }
+        p++;
+        if (*p == '\0') break;
+        int lmod = 0;
+        if (*p == 'l') {
+            p++;
+            lmod = 1;
+            if (*p == 'l') {
+                p++;
+                lmod = 2;
             }
+        }
+        switch (*p) {
+            case '%':
+                mb_putc(b, '%');
+                break;
+            case 's':
+                mb_puts(b, va_arg(ap, const char *));
+                break;
+            case 'd':
+                if (lmod == 2) mb_put_i64(b, (int64_t)va_arg(ap, long long));
+                else if (lmod == 1) mb_put_i64(b, (int64_t)va_arg(ap, long));
+                else mb_put_i64(b, (int64_t)va_arg(ap, int));
+                break;
+            case 'u':
+                if (lmod == 2) mb_put_u64(b, (uint64_t)va_arg(ap, unsigned long long));
+                else if (lmod == 1) mb_put_u64(b, (uint64_t)va_arg(ap, unsigned long));
+                else mb_put_u64(b, (uint64_t)va_arg(ap, unsigned int));
+                break;
+            default:
+                mb_putc(b, '%');
+                mb_putc(b, *p);
+                break;
         }
     }
 }
 
+static void log_cap_stderr_if_regular(void) {
+    int fd = STDERR_FILENO;
+    struct stat sb;
+    if (fstat(fd, &sb) == 0 && S_ISREG(sb.st_mode) &&
+        sb.st_size >= (off_t)ME_DBL_LOG_MAX_BYTES) {
+        if (ftruncate(fd, 0) == 0) {
+            (void)lseek(fd, 0, SEEK_SET);
+        }
+    }
+}
+
+__attribute__((format(printf, 1, 2)))
 static void log_msg(const char *fmt, ...) {
     if (g_no_log) return;
     log_cap_stderr_if_regular();
+    char buf[512];
+    me_buf_t b = { buf, 0u, sizeof(buf) };
+    mb_puts(&b, "[me_dbl ");
+    mb_put_u64(&b, (uint64_t)(monotonic_ms() / 1000ULL));
+    mb_puts(&b, "] ");
     va_list ap;
-    fprintf(stderr, "[me_dbl %llu] ", (unsigned long long)(monotonic_ms() / 1000ULL));
     va_start(ap, fmt);
-    vfprintf(stderr, fmt, ap);
+    mb_vfmt(&b, fmt, ap);
     va_end(ap);
-    fputc('\n', stderr);
-    fflush(stderr);
+    mb_putc(&b, '\n');
+    write_stream_all(1, b.p, b.len);
 }
 #else
 #define log_msg(...) ((void)0)
@@ -185,7 +333,7 @@ static char g_active_tmp_path[ME_DBL_PATH_MAX + 8u];
 static void on_stop_signal(int sig) {
     (void)sig;
     g_stop_flag = 1;
-    /* unlink() is POSIX async-signal-safe: ensure no stale 15-25 MiB .tmp survives SIGTERM/SIGINT */
+    /* unlink is POSIX async-signal-safe: ensure no stale 15-25 MiB .tmp survives SIGTERM/SIGINT */
     (void)unlink(ME_DBL_STAGE_OUT_TMP);
     if (g_active_tmp_valid) {
         (void)unlink(g_active_tmp_path);
@@ -391,7 +539,7 @@ static int run_unix_daemon(const char *sock_path) {
             int wrc = write_full_fd(cli, &resp, sizeof(resp));
             if (wrc != 0 && req.opcode == ME_DBL_OP_BLEND_2SHOT &&
                 resp.status == ME_DBL_OK && path_is_safe(req.out_path)) {
-                /* Client disconnected between rename() and response write: remove orphan output */
+                /* Client disconnected between rename and response write: remove orphan output */
                 (void)unlink(req.out_path);
             }
         }
@@ -419,13 +567,20 @@ static int run_unix_daemon(const char *sock_path) {
  * CLI Runner (shared between host test binary and on-camera diagnostics)
  * ========================================================================= */
 static void print_resp_json(const me_dbl_resp_t *r) {
-    printf("{\"status\":%d,\"opcode\":%u,\"elapsed_ms\":%u,\"out_bytes\":%u,"
-           "\"out_width\":%u,\"out_height\":%u,\"tier_used\":%u,"
-           "\"exif_orient\":%u,\"flags\":%u,\"peak_mem_kb\":%u}\n",
-           r->status, (unsigned)r->opcode, r->elapsed_ms, r->out_bytes,
-           (unsigned)r->out_width, (unsigned)r->out_height,
-           (unsigned)r->tier_used, (unsigned)r->exif_orient,
-           (unsigned)r->flags, r->peak_mem_kb);
+    char buf[512];
+    me_buf_t b = { buf, 0u, sizeof(buf) };
+    mb_puts(&b, "{\"status\":");       mb_put_i64(&b, (int64_t)r->status);
+    mb_puts(&b, ",\"opcode\":");        mb_put_u64(&b, (uint64_t)r->opcode);
+    mb_puts(&b, ",\"elapsed_ms\":");    mb_put_u64(&b, (uint64_t)r->elapsed_ms);
+    mb_puts(&b, ",\"out_bytes\":");     mb_put_u64(&b, (uint64_t)r->out_bytes);
+    mb_puts(&b, ",\"out_width\":");     mb_put_u64(&b, (uint64_t)r->out_width);
+    mb_puts(&b, ",\"out_height\":");    mb_put_u64(&b, (uint64_t)r->out_height);
+    mb_puts(&b, ",\"tier_used\":");     mb_put_u64(&b, (uint64_t)r->tier_used);
+    mb_puts(&b, ",\"exif_orient\":");   mb_put_u64(&b, (uint64_t)r->exif_orient);
+    mb_puts(&b, ",\"flags\":");         mb_put_u64(&b, (uint64_t)r->flags);
+    mb_puts(&b, ",\"peak_mem_kb\":");   mb_put_u64(&b, (uint64_t)r->peak_mem_kb);
+    mb_puts(&b, "}\n");
+    write_stream_all(0, b.p, b.len);
 }
 
 static void copy_path(char dst[ME_DBL_PATH_MAX], const char *src) {
@@ -441,12 +596,19 @@ static void print_usage(const char *prog) {
     (void)prog;
 #else
     if (g_no_log) return;
-    fprintf(stderr, "Usage:\n"
-                    "  %s [--no-log] [daemon [--no-log] [--sock PATH]]\n"
-                    "  %s [--no-log] ping\n"
-                    "  %s [--no-log] ghost <in.jpg> <out.bin> [alpha] [flags]\n"
-                    "  %s [--no-log] blend <in1.jpg> <in2.jpg> <out.jpg> <mode:1..4> [quality] [flags]\n",
-            prog, prog, prog, prog);
+    if (!prog) prog = "me_dbl_daemon";
+    char buf[1536];
+    me_buf_t b = { buf, 0u, sizeof(buf) };
+    mb_puts(&b, "Usage:\n  ");
+    mb_puts(&b, prog);
+    mb_puts(&b, " [--no-log] [daemon [--no-log] [--sock PATH]]\n  ");
+    mb_puts(&b, prog);
+    mb_puts(&b, " [--no-log] ping\n  ");
+    mb_puts(&b, prog);
+    mb_puts(&b, " [--no-log] ghost <in.jpg> <out.bin> [alpha] [flags]\n  ");
+    mb_puts(&b, prog);
+    mb_puts(&b, " [--no-log] blend <in1.jpg> <in2.jpg> <out.jpg> <mode:1..4> [quality] [flags]\n");
+    write_stream_all(1, b.p, b.len);
 #endif
 }
 
@@ -519,8 +681,8 @@ int main(int argc, char **argv) {
         req.opcode = ME_DBL_OP_RENDER_GHOST;
         copy_path(req.path1, cargv[1]);
         copy_path(req.out_path, cargv[2]);
-        req.alpha = (rem >= 4) ? (uint8_t)strtoul(cargv[3], NULL, 0) : ME_DBL_GHOST_ALPHA_DEFAULT;
-        req.flags = (rem >= 5) ? (uint32_t)strtoul(cargv[4], NULL, 0) : 0u;
+        req.alpha = (rem >= 4) ? (uint8_t)parse_u32(cargv[3]) : ME_DBL_GHOST_ALPHA_DEFAULT;
+        req.flags = (rem >= 5) ? parse_u32(cargv[4]) : 0u;
         handle_rpc_req(&req, &resp);
         print_resp_json(&resp);
         return resp.status == ME_DBL_OK ? 0 : 1;
@@ -531,9 +693,9 @@ int main(int argc, char **argv) {
         copy_path(req.path1, cargv[1]);
         copy_path(req.path2, cargv[2]);
         copy_path(req.out_path, cargv[3]);
-        req.mode = (uint8_t)strtoul(cargv[4], NULL, 0);
-        req.quality = (rem >= 6) ? (uint8_t)strtoul(cargv[5], NULL, 0) : ME_DBL_DEFAULT_QUALITY;
-        req.flags = (rem >= 7) ? (uint32_t)strtoul(cargv[6], NULL, 0) : 0u;
+        req.mode = (uint8_t)parse_u32(cargv[4]);
+        req.quality = (rem >= 6) ? (uint8_t)parse_u32(cargv[5]) : ME_DBL_DEFAULT_QUALITY;
+        req.flags = (rem >= 7) ? parse_u32(cargv[6]) : 0u;
         handle_rpc_req(&req, &resp);
         print_resp_json(&resp);
         return resp.status == ME_DBL_OK ? 0 : 1;

@@ -8,17 +8,17 @@
 #include "me_dbl_ap.h"
 #include "me_dbl_banner.h"
 #include "me_dbl_ghost.h"
+#include "stage1c_util.h"
 #include <stddef.h>
 #include <stdint.h>
 
 /* =========================================================================
- * 1. External Bindings (resolved via build_stage1c.py linker script; zero GOT)
+ * 1. External Bindings (resolved via build_usb_ssd_ap_uxc.py linker script; zero GOT)
  * ========================================================================= */
 #pragma GCC visibility push(hidden)
 
 /* Stock appFw.so PLTs */
 extern void    *me_plt_dlsym(void *handle, const char *symbol);                      /* 0x017166a0 */
-extern int32_t  me_plt_fsys_get_drive_letter(const char *dev_path);                  /* 0x01715450 */
 extern int32_t  me_plt_fsys_open(const char *path, void **out_handle, uint32_t mode);/* 0x01716260 */
 extern int32_t  me_plt_fsys_read(void *handle, void *buf, uint32_t len);             /* 0x01715ae0 */
 extern int32_t  me_plt_fsys_write(void *handle, const void *buf, uint32_t len);      /* 0x01715930 */
@@ -32,20 +32,17 @@ extern int      me_plt_mpr_read_still_image(const void *in_param);              
 extern int      me_plt_mpr_pb_stop(const void *param);                               /* 0x01717270 */
 
 /* Stock appFw.so model getters, globals & caution helpers */
-extern const volatile uint32_t *me_stock_jpeg_heif_switch_get(void);/* 0x028f3b9c (MID 7)   */
-extern const volatile uint32_t *me_stock_still_fmt_get(void);       /* 0x028f3bec (MID 9)   */
-extern const volatile uint32_t *me_stock_sort_slot1_fmt_get(void);  /* 0x028f3cdc (MID 15)  */
-extern const volatile uint32_t *me_stock_sort_slot2_fmt_get(void);  /* 0x028f3dc8 (MID 21)  */
+extern const volatile uint32_t *me_stock_jpeg_heif_switch_get(void);/* 0x028f3b9c (MID 7) */
+extern const volatile uint32_t *me_stock_still_fmt_get(void);       /* 0x028f3bec (MID 9) */
+extern const volatile uint32_t *me_stock_sort_slot1_fmt_get(void);  /* 0x028f3cdc (MID 15) */
+extern const volatile uint32_t *me_stock_sort_slot2_fmt_get(void);  /* 0x028f3dc8 (MID 21) */
 extern const volatile uint32_t *me_stock_rec_media_get(void);       /* 0x028f5498 (MID 190) */
 extern const volatile uint32_t *me_stock_drive_mode_get(void);      /* 0x028f5b78 (PRM 0x05e3 -> *0x07fed138) */
 extern volatile uint32_t        me_stock_system_mode_val;           /* 0x07FDB4B8: true system_mode (4=PLAY_STILL) */
 
-extern void     native_inhibit_caution_set(void *mgr, const uint16_t *cid); /* 0x019225e4 */
-extern void     stock_inhibit_caution_clear(void *mgr, uint32_t id);        /* 0x01922274 */
-extern void    *native_caution_mgr_ptr;                                     /* 0x075aabb8 */
 extern uint8_t  me_dbl_menu_01f3_leaf_va;                                   /* 0x05910f28 */
 
-/* Chained Stage 1C / Stage 2 targets (bound in build_stage1c.py) */
+/* Chained Stage 1C / Stage 2 targets (bound in build_usb_ssd_ap_uxc.py) */
 extern uint32_t prev_me_is_item_disabled_direct(void *menu_db, uint32_t pub_id);
 extern void     prev_me_inhibit_caution_get_data(void *mgr, void *arg1, void *out_buf);
 extern void     prev_me_inhibit_caution_clear(void *mgr, uint32_t id);
@@ -161,14 +158,6 @@ static inline long me_sys1(long nr, long a0) {
     return x0;
 }
 
-static inline long me_sys2(long nr, long a0, long a1) {
-    register long x8 __asm__("x8") = nr;
-    register long x0 __asm__("x0") = a0;
-    register long x1 __asm__("x1") = a1;
-    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1) : "memory");
-    return x0;
-}
-
 static inline long me_sys3(long nr, long a0, long a1, long a2) {
     register long x8 __asm__("x8") = nr;
     register long x0 __asm__("x0") = a0;
@@ -211,16 +200,9 @@ static inline long me_sys6(long nr, long a0, long a1, long a2, long a3, long a4,
     return x0;
 }
 
-static void me_memzero(void *dst, size_t n) {
-    uint8_t *p = (uint8_t *)dst;
-    for (size_t i = 0u; i < n; i++) p[i] = 0u;
-}
-
-static void me_memcpy(void *dst, const void *src, size_t n) {
-    uint8_t *d = (uint8_t *)dst;
-    const uint8_t *s = (const uint8_t *)src;
-    for (size_t i = 0u; i < n; i++) d[i] = s[i];
-}
+#define me_memzero    s1c_memzero
+#define me_memcpy     s1c_memcpy
+#define me_unlink_vfs s1c_unlink_vfs
 
 static size_t me_strlen(const char *s) {
     size_t n = 0u;
@@ -265,26 +247,12 @@ static int me_path_is_jpg(const char *p) {
 }
 
 static uint64_t me_now_ms(void) {
-    struct {
-        int64_t tv_sec;
-        int64_t tv_nsec;
-    } ts;
-    ts.tv_sec = 0;
-    ts.tv_nsec = 0;
-    if (me_sys2(ME_NR_CLOCK_GETTIME, ME_CLOCK_MONOTONIC, (long)&ts) != 0L)
-        return 0ULL;
-    if (ts.tv_sec < 0) return 0ULL;
-    return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)ts.tv_nsec / 1000000ULL;
+    uint64_t us = 0ULL;
+    return s1c_monotonic_us(&us) ? (us / 1000ULL) : 0ULL;
 }
 
 static void me_sleep_ms(uint32_t ms) {
-    struct {
-        int64_t tv_sec;
-        int64_t tv_nsec;
-    } req;
-    req.tv_sec = (int64_t)(ms / 1000u);
-    req.tv_nsec = (int64_t)(ms % 1000u) * 1000000LL;
-    (void)me_sys2(ME_NR_NANOSLEEP, (long)&req, 0L);
+    s1c_sleep_us(ms * 1000u);
 }
 
 static int me_file_exists_vfs(const char *path) {
@@ -292,43 +260,9 @@ static int me_file_exists_vfs(const char *path) {
     return me_sys4(ME_NR_NEWFSTATAT, ME_AT_FDCWD, (long)path, (long)st, 0L) == 0L;
 }
 
-static void me_unlink_vfs(const char *path) {
-    (void)me_sys3(ME_NR_UNLINKAT, ME_AT_FDCWD, (long)path, 0L);
-}
-
 static int me_write_atomic_vfs(const char *tmp_path, const char *dst_path,
                                const char *sync_dir, const void *buf, size_t len) {
-    long fd = me_sys4(ME_NR_OPENAT, ME_AT_FDCWD, (long)tmp_path,
-                      ME_O_WRONLY | ME_O_CREAT | ME_O_TRUNC | ME_O_CLOEXEC, 0644L);
-    if (fd < 0L) return 0;
-    const uint8_t *src = (const uint8_t *)buf;
-    size_t sent = 0u;
-    while (sent < len) {
-        long w = me_sys3(ME_NR_WRITE, fd, (long)(src + sent), (long)(len - sent));
-        if (w == -4L) continue; /* EINTR retry */
-        if (w <= 0L) {
-            (void)me_sys1(ME_NR_CLOSE, fd);
-            me_unlink_vfs(tmp_path);
-            return 0;
-        }
-        sent += (size_t)w;
-    }
-    long sy = me_sys1(ME_NR_FSYNC, fd);
-    long cl = me_sys1(ME_NR_CLOSE, fd);
-    if (sy != 0L || cl != 0L ||
-        me_sys4(ME_NR_RENAMEAT, ME_AT_FDCWD, (long)tmp_path, ME_AT_FDCWD, (long)dst_path) < 0L) {
-        me_unlink_vfs(tmp_path);
-        return 0;
-    }
-    if (sync_dir) {
-        long dfd = me_sys4(ME_NR_OPENAT, ME_AT_FDCWD, (long)sync_dir,
-                           ME_O_RDONLY | ME_O_CLOEXEC, 0L);
-        if (dfd >= 0L) {
-            (void)me_sys1(ME_NR_FSYNC, dfd);
-            (void)me_sys1(ME_NR_CLOSE, dfd);
-        }
-    }
-    return 1;
+    return s1c_write_atomic_vfs(tmp_path, dst_path, sync_dir, buf, len, 0644L);
 }
 
 /* =========================================================================
@@ -479,7 +413,7 @@ int me_dbl_is_cont_burst_mode(void) {
 __attribute__((visibility("default")))
 int me_dbl_is_still_format_jpeg_capable(void) {
     /* Match Sony's own JPEG-active predicate (0x01911300):
-     * MID 7 JPEG/HEIF Switch (0x028f3b9c): 0=JPEG, 1=HEIF(4:2:0), 2=HEIF(4:2:2). */
+ * MID 7 JPEG/HEIF Switch (0x028f3b9c): 0=JPEG, 1=HEIF(4:2:0), 2=HEIF(4:2:2). */
     const volatile uint32_t *jh_p = me_stock_jpeg_heif_switch_get();
     if (jh_p && *jh_p != 0u) return 0;
 
@@ -510,16 +444,9 @@ static uint32_t me_dbl_disabled_reason(void) {
 }
 
 static uint32_t me_dbl_read_cfg_file(void) {
-    long fd = me_sys4(ME_NR_OPENAT, ME_AT_FDCWD, (long)ME_DBL_CFG_PATH,
-                      ME_O_RDONLY | ME_O_CLOEXEC, 0L);
-    if (fd < 0L) return (uint32_t)ME_DBL_MODE_OFF;
     uint8_t buf[16];
-    long r;
-    do {
-        r = me_sys3(ME_NR_READ, fd, (long)buf, (long)sizeof(buf));
-    } while (r == -4L); /* EINTR retry */
-    (void)me_sys1(ME_NR_CLOSE, fd);
-    if (r <= 0L) return (uint32_t)ME_DBL_MODE_OFF;
+    int r = s1c_read_vfs_bounded(ME_DBL_CFG_PATH, buf, sizeof(buf) - 1u);
+    if (r <= 0) return (uint32_t)ME_DBL_MODE_OFF;
     uint8_t b = buf[0];
     /* Accept both ASCII '0'..'4' and raw binary 0..4 */
     if (b >= (uint8_t)'0' && b <= (uint8_t)'4') return (uint32_t)(b - (uint8_t)'0');
@@ -573,7 +500,7 @@ static int me_ring_pop(me_work_item_t *out) {
     uint32_t tail = g_me.ring_tail;
     uint32_t head = __atomic_load_n(&g_me.ring_head, __ATOMIC_ACQUIRE);
     if (tail == head) return 0;
-    *out = g_me.ring[tail & (ME_RING_CAP - 1u)];
+    s1c_memcpy(out, &g_me.ring[tail & (ME_RING_CAP - 1u)], sizeof(*out));
     __atomic_store_n(&g_me.ring_tail, tail + 1u, __ATOMIC_RELEASE);
     return 1;
 }
@@ -655,10 +582,8 @@ static void me_ensure_cfg_loaded(void) {
  * 6. Dual-Slot Slot Filter, DCF Path Parser, MemInfo & JPEG EOI Guards
  * ========================================================================= */
 static uint32_t me_primary_slot_for_simult(void) {
-    int32_t d1 = me_plt_fsys_get_drive_letter("/nondev/rm3");
-    if (d1 >= 'A' && d1 <= 'Z') return ME_MEDIA_SLOT1;
-    int32_t d2 = me_plt_fsys_get_drive_letter("/nondev/rm2");
-    if (d2 >= 'A' && d2 <= 'Z') return ME_MEDIA_SLOT2;
+    if (s1c_slot_drive(0u) != '\0') return ME_MEDIA_SLOT1;
+    if (s1c_slot_drive(1u) != '\0') return ME_MEDIA_SLOT2;
     return ME_MEDIA_SLOT1;
 }
 
@@ -669,7 +594,7 @@ static int me_slot_should_accept_capture(uint32_t media_id) {
     uint32_t rec_media = rm_p ? *rm_p : 0u;
     if (rec_media == 2u) {
         /* Simultaneous Recording: deduplicate so Slot 1 + Slot 2 of the SAME
-         * shutter press never pair with each other! */
+ * shutter press never pair with each other! */
         return (media_id == me_primary_slot_for_simult()) ? 1 : 0;
     }
     if (rec_media == 3u) {
@@ -759,7 +684,7 @@ static int me_parse_dcf_path(const char *path, me_dcf_info_t *out) {
     if (blen < 9u || blen > 12u || !me_path_is_jpg(base)) return 0;
     size_t stem_len = blen - 4u; /* exclude ".JPG" */
     /* Sony DCF always uses 8-char stem: 4-char prefix + 4-digit num (e.g. DSC00042 -> "DSC0"+"0042"
-     * or "DSC"+"00042" when stem is "DSC00042"). Keep last 4 digits as file_num (1..9999)! */
+ * or "DSC"+"00042" when stem is "DSC00042"). Keep last 4 digits as file_num (1..9999)! */
     if (stem_len < 5u || stem_len > 8u) return 0;
     size_t num_start = stem_len - 4u;
     size_t flen = 0u;
@@ -1012,16 +937,9 @@ static void me_save_ghost_on_file(uint32_t file_num, uint32_t media_id,
 static int me_load_ghost_on_file(uint32_t *out_file_num, uint32_t *out_media_id,
                                  uint32_t *out_folder, uint32_t *out_uid,
                                  char *out_path, size_t path_cap) {
-    long fd = me_sys4(ME_NR_OPENAT, ME_AT_FDCWD, (long)ME_DBL_GHOST_ON_PATH,
-                      ME_O_RDONLY | ME_O_CLOEXEC, 0L);
-    if (fd < 0L) return 0;
     char buf[384];
-    long r;
-    do {
-        r = me_sys3(ME_NR_READ, fd, (long)buf, (long)(sizeof(buf) - 1u));
-    } while (r == -4L); /* EINTR retry */
-    (void)me_sys1(ME_NR_CLOSE, fd);
-    if (r <= 0L) return 0;
+    int r = s1c_read_vfs_bounded(ME_DBL_GHOST_ON_PATH, buf, sizeof(buf) - 2u);
+    if (r <= 0) return 0;
     buf[r] = '\0';
 
     const char *p = buf;
@@ -1356,7 +1274,7 @@ static int me_run_blend_pair(uint32_t media_id, const char *path1, const char *p
     }
 
     /* Allocate next unused consecutive DCF file number in Shot #2's folder;
-     * if current folder reached 9999 (or has no free slot), roll over to next DCF folder (100..999). */
+ * if current folder reached 9999 (or has no free slot), roll over to next DCF folder (100..999). */
     uint32_t out_num = 0u;
     char final_base[32];
     char final_path[ME_DBL_PATH_MAX];
@@ -1430,8 +1348,8 @@ static int me_run_blend_pair(uint32_t media_id, const char *path1, const char *p
 
 static void me_clear_shot1_worker(void) {
     /* Clear armed Shot #1 base frame & ghost buffers WITHOUT altering g_me.mode,
-     * /setting/me_dbl.dat, or disarming g_ghost.armed (so returning to Single Shooting
-     * restores Double Exposure cleanly without pairing a stale pre-burst Shot #1). */
+ * /setting/me_dbl.dat, or disarming g_ghost.armed (so returning to Single Shooting
+ * restores Double Exposure cleanly without pairing a stale pre-burst Shot #1). */
     me_dbl_ghost_request_hide();
     me_dbl_ghost_release_buffers();
     me_unlink_vfs(ME_DBL_GHOST_BIN);
@@ -1659,8 +1577,8 @@ static void me_handle_recover_ghost_on(void) {
 
 __attribute__((visibility("default")))
 int me_dbl_worker_process_one(void) {
-    /* Dekker SEQ_CST handshake with me_dbl_quiesce_for_power_off():
-     * never start a new PrFILE2 / sidb::Flush / RPC job while Warm Suspend is active! */
+    /* Dekker SEQ_CST handshake with me_dbl_quiesce_for_power_off:
+ * never start a new PrFILE2 / sidb::Flush / RPC job while Warm Suspend is active! */
     if (__atomic_load_n(&g_me.suspending, __ATOMIC_SEQ_CST) != 0u)
         return 0;
     __atomic_store_n(&g_me.worker_busy, 1u, __ATOMIC_SEQ_CST);
@@ -1685,7 +1603,7 @@ int me_dbl_worker_process_one(void) {
         break;
     case ME_EVT_DISARM:
         /* Always tear down stale ghost/Shot #1 from before OFF, but do NOT clobber
-         * armed=1 if the user toggled Double Exposure back ON before we drained this event. */
+ * armed=1 if the user toggled Double Exposure back ON before we drained this event. */
         me_dbl_ghost_request_hide();
         me_dbl_ghost_release_buffers();
         me_unlink_vfs(ME_DBL_GHOST_BIN);
@@ -1699,7 +1617,7 @@ int me_dbl_worker_process_one(void) {
         break;
     case ME_EVT_CLEAR_SHOT1:
         /* Transition into Continuous Shooting or non-JPEG format: clear stale Shot #1 & ghost
-         * buffers while preserving g_me.mode, /setting/me_dbl.dat, and g_ghost.armed. */
+ * buffers while preserving g_me.mode, /setting/me_dbl.dat, and g_ghost.armed. */
         me_clear_shot1_worker();
         break;
     default:
@@ -1758,8 +1676,8 @@ static void me_dbl_still_write_finished_impl(void *param) {
     if (__atomic_load_n(&g_me.mode, __ATOMIC_ACQUIRE) == (uint32_t)ME_DBL_MODE_OFF) return;
 
     /* Continuous Burst runtime guard: ignore ALL burst shots (0 STILL_WRITE queued,
-     * 0 daemon IPC) and cleanly discard any armed Shot #1 so stale base frame never
-     * blends later after returning to Single Shooting. */
+ * 0 daemon IPC) and cleanly discard any armed Shot #1 so stale base frame never
+ * blends later after returning to Single Shooting. */
     if (me_dbl_is_cont_burst_mode()) {
         me_suppress_for_burst_async();
         return;
@@ -1772,8 +1690,8 @@ static void me_dbl_still_write_finished_impl(void *param) {
     }
 
     /* Instant lock-free ghost hide as soon as Shot #2 lands!
-     * Strictly ZERO Fsys_* / PrFILE2 / blocking calls on Sony's MPR callback thread;
-     * full Simult/Sort slot filtering runs safely in me_handle_still_write() on worker. */
+ * Strictly ZERO Fsys_* / PrFILE2 / blocking calls on Sony's MPR callback thread;
+ * full Simult/Sort slot filtering runs safely in me_handle_still_write on worker. */
     if (__atomic_load_n(&g_me.sm_state, __ATOMIC_ACQUIRE) == (uint32_t)ME_DBL_SM_SHOT1_GHOST) {
         const volatile uint32_t *rm_p = me_stock_rec_media_get();
         uint32_t rec_media = rm_p ? *rm_p : 0u;
@@ -1785,11 +1703,6 @@ static void me_dbl_still_write_finished_impl(void *param) {
         }
     }
     me_ring_push((uint32_t)ME_EVT_STILL_WRITE, media_id, uid, 0u, 0u);
-}
-
-__attribute__((visibility("default")))
-void me_dbl_still_write_finished_cb(void *param) {
-    me_dbl_still_write_finished_impl(param);
 }
 
 /* =========================================================================
@@ -1851,19 +1764,6 @@ uint32_t me_dbl_is_item_disabled_direct_hook(void *menu_db, uint32_t pub_id) {
     return prev_me_is_item_disabled_direct(menu_db, pub_id);
 }
 
-static int me_trigger_inhibit_caution(uint32_t reason) {
-    void *mgr = native_caution_mgr_ptr;
-    if (!mgr || reason == ME_DBL_CAUTION_NONE) return 0;
-    uint16_t cid = (uint16_t)ME_DBL_INHIBIT_CAUTION_ID;
-    /* Clear downstream shared 0x0395 flags (usb + main) and reset mgr+0x18 if already 0x0395
-     * so native_inhibit_caution_set() always latches pending=1 cleanly (cdng already cleared
-     * g_cdng_caution_kind=0 upstream before chaining to me_dbl on 0x01c0ec78). */
-    prev_me_inhibit_caution_clear(mgr, (uint32_t)cid);
-    __atomic_store_n(&g_me.caution_active, reason, __ATOMIC_RELEASE);
-    native_inhibit_caution_set(mgr, &cid);
-    return 1;
-}
-
 __attribute__((visibility("default")))
 int me_dbl_check_leaf_disabled_caution(const void *leaf) {
     if (!leaf) {
@@ -1874,7 +1774,7 @@ int me_dbl_check_leaf_disabled_caution(const void *leaf) {
         me_ensure_cfg_loaded();
         uint32_t reason = me_dbl_disabled_reason();
         if (reason != ME_DBL_CAUTION_NONE) {
-            return me_trigger_inhibit_caution(reason);
+            return s1c_trigger_inhibit_caution(&g_me.caution_active, reason);
         }
         __atomic_store_n(&g_me.caution_active, ME_DBL_CAUTION_NONE, __ATOMIC_RELEASE);
         return 0;
@@ -1998,7 +1898,7 @@ uint32_t me_dbl_dispatch_event_hook(void *screen_mgr, void *ev, uint32_t w2, uin
     uint32_t sys_mode = me_stock_system_mode_val;
     if (sys_mode != 4u || !screen_mgr || me_ap_screen_mgr_top_sid(screen_mgr) != 0x0f5u) {
         /* Outside single-image Still Playback (scr0201_0001): never intercept Menu ? Help,
-         * Playback Index, Delete Confirm dialog, or Fn menu — forward 100% stock! */
+ * Playback Index, Delete Confirm dialog, or Fn menu — forward 100% stock! */
         g_me.del_held = 0u;
         g_me.del_triggered = 0u;
         return main_dcal_ui_dispatch_event(screen_mgr, ev, w2, w3);
@@ -2031,7 +1931,7 @@ uint32_t me_dbl_dispatch_event_hook(void *screen_mgr, void *ev, uint32_t w2, uin
                         me_dbl_banner_show_error((int32_t)ME_DBL_ERR_INTERNAL, me_now_ms());
                     } else {
                         /* Show SYNTHESIZING strictly before enqueue so a fast worker cannot
-                         * report DONE/ERROR before UI thread sets SYNTHESIZING. */
+ * report DONE/ERROR before UI thread sets SYNTHESIZING. */
                         me_dbl_banner_show_synthesizing();
                         if (me_ring_push((uint32_t)ME_EVT_MANUAL_BLEND, mid, prev, cur, m)) {
                             __atomic_add_fetch(&g_me.manual_trigger_count, 1u, __ATOMIC_RELAXED);
@@ -2162,11 +2062,6 @@ uint32_t me_dbl_ap_get_blend_success_count(void) {
 __attribute__((visibility("default")))
 uint32_t me_dbl_ap_get_ghost_success_count(void) {
     return __atomic_load_n(&g_me.ghost_success_count, __ATOMIC_ACQUIRE);
-}
-
-__attribute__((visibility("default")))
-uint32_t me_dbl_ap_get_dcf_update_count(void) {
-    return __atomic_load_n(&g_me.dcf_update_count, __ATOMIC_ACQUIRE);
 }
 
 __attribute__((visibility("default")))

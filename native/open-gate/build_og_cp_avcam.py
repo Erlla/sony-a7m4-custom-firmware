@@ -760,9 +760,39 @@ def build_cp(
         runs.extend(struct.pack("<H", 0xFFFF))
         return bytes(runs)
 
-    sgc_delta_4k = encode_sgc_delta(*m_4k_pal[0xBF5EC8])
-    sgc_delta_57k_l = encode_sgc_delta(*m_57_pal[0xBF5EC8])
-    sgc_delta_57k_r = encode_sgc_delta(*m_57_pal[0xBF6A80])
+    def apply_sgc_delta(base_b: bytes, delta_b: bytes) -> bytes:
+        out = bytearray(base_b)
+        p = 0
+        while True:
+            off = struct.unpack_from("<H", delta_b, p)[0]
+            p += 2
+            if off == 0xFFFF:
+                break
+            ln = delta_b[p]
+            p += 1
+            out[off:off + ln] = delta_b[p:p + ln]
+            p += ln
+        return bytes(out)
+
+    # 3-tier layered RLE SGC deltas (1,730 B vs 3,588 B; 8/8 bit-exact 3000 B reconstruction)
+    sgc_delta_4k = encode_sgc_delta(m_4k_pal[0xBF5EC8][0], m_4k_pal[0xBF5EC8][1])
+    sgc_delta_57k_l = encode_sgc_delta(m_4k_pal[0xBF5EC8][1], m_57_pal[0xBF5EC8][1])
+    mid_57k_r = apply_sgc_delta(apply_sgc_delta(m_57_pal[0xBF6A80][0], sgc_delta_4k), sgc_delta_57k_l)
+    sgc_delta_57k_r = encode_sgc_delta(mid_57k_r, m_57_pal[0xBF6A80][1])
+    for label, pair, chain in (
+        ("4k_880_l",  m_4k_pal[0xBF5EC8],  (sgc_delta_4k,)),
+        ("4k_880_r",  m_4k_pal[0xBF6A80],  (sgc_delta_4k,)),
+        ("4k_8c0_l",  m_4k_ntsc[0xBF7638], (sgc_delta_4k,)),
+        ("4k_8c0_r",  m_4k_ntsc[0xBF81F0], (sgc_delta_4k,)),
+        ("57k_880_l", m_57_pal[0xBF5EC8],  (sgc_delta_4k, sgc_delta_57k_l)),
+        ("57k_880_r", m_57_pal[0xBF6A80],  (sgc_delta_4k, sgc_delta_57k_l, sgc_delta_57k_r)),
+        ("57k_8c0_l", m_57_ntsc[0xBF7638], (sgc_delta_4k, sgc_delta_57k_l)),
+        ("57k_8c0_r", m_57_ntsc[0xBF81F0], (sgc_delta_4k, sgc_delta_57k_l, sgc_delta_57k_r)),
+    ):
+        cur = pair[0]
+        for d in chain:
+            cur = apply_sgc_delta(cur, d)
+        assert cur == pair[1], f"SGC layered delta mismatch: {label}"
 
     combined = {**m_4k_ntsc, **m_4k_pal}
 
@@ -780,12 +810,16 @@ def build_cp(
     og_s10 = build_rom_table(0xD95F20, 30 * 38, [0xD96090, 0xD960B6])
     og_s7 = build_rom_table(0xD96394, 30 * 14, [0xD9641A, 0xD9641E, 0xD96428, 0xD9642C])
     og_s9 = build_rom_table(0xD96538, 30 * 18, [0xD965E2, 0xD965EA, 0xD965F4, 0xD965FC])
-    # Extract only the 2 modified rows (row 9=PAL 0x880, row 10=NTSC 0x8c0) per table: 256 B vs 3840 B
-    og_s2_rows = og_s2[9 * 20:11 * 20]
-    og_s5_rows = og_s5[9 * 38:11 * 38]
-    og_s10_rows = og_s10[9 * 38:11 * 38]
-    og_s7_rows = og_s7[9 * 14:11 * 14]
-    og_s9_rows = og_s9[9 * 18:11 * 18]
+    # Deduplicated single modified row (row 9 == row 10 across all 5 tables: 128 B vs 256 B)
+    for tbl_name, tbl_b, stride in (
+        ("s2", og_s2, 20), ("s5", og_s5, 38), ("s10", og_s10, 38), ("s7", og_s7, 14), ("s9", og_s9, 18),
+    ):
+        assert tbl_b[9 * stride:10 * stride] == tbl_b[10 * stride:11 * stride], f"row9 != row10 in {tbl_name}"
+    og_s2_rows = og_s2[9 * 20:10 * 20]
+    og_s5_rows = og_s5[9 * 38:10 * 38]
+    og_s10_rows = og_s10[9 * 38:10 * 38]
+    og_s7_rows = og_s7[9 * 14:10 * 14]
+    og_s9_rows = og_s9[9 * 18:10 * 18]
 
     # S4 (0xc3dc4c, 384 B) & lcdfill (3x120 B) are materialized dynamically into boot-zeroed RW
     assert m_4k_pal[0xC3DC86] == (bytes.fromhex("6e01"), bytes.fromhex("0000"))
@@ -819,7 +853,24 @@ def build_cp(
         0x0A, 0x40, 0x1F, 0xD2, 0x07, 0xD2, 0x07, 0x2B, 0x76, 0x51, 0xDB, 0x14,
         0x2D, 0x81, 0x2D, 0x81,
     ])
-    drec_5002_24p_offs_bytes = struct.pack("<52H", *drec_5002_24p_offs)
+    # RLE-encode 0x5002 24p delta in exact (u16 off, u8 len, u8 data[len])..., 0xffff format (123 B vs 156 B)
+    _rle = bytearray()
+    _i = 0
+    while _i < len(drec_5002_24p_offs):
+        _j = _i + 1
+        while _j < len(drec_5002_24p_offs) and drec_5002_24p_offs[_j] == drec_5002_24p_offs[_j - 1] + 1:
+            _j += 1
+        _rle.extend(struct.pack("<HB", drec_5002_24p_offs[_i], _j - _i))
+        _rle.extend(drec_5002_24p_new[_i:_j])
+        _i = _j
+    _rle.extend(struct.pack("<H", 0xFFFF))
+    drec_5002_24p_delta = bytes(_rle)
+    assert len(drec_5002_24p_delta) == 123, len(drec_5002_24p_delta)
+    _base348 = bytes((k * 37 + 13) & 0xFF for k in range(348))
+    _exp348 = bytearray(_base348)
+    for _o, _v in zip(drec_5002_24p_offs, drec_5002_24p_new):
+        _exp348[_o] = _v
+    assert apply_sgc_delta(_base348, drec_5002_24p_delta) == bytes(_exp348)
 
     with tempfile.TemporaryDirectory(prefix="og_cp_") as tmp:
         work = Path(tmp)
@@ -837,8 +888,7 @@ def build_cp(
             ("og_stored_offsets", offs_bytes, 2),
             ("og_stored_ntsc_new", ntsc_new, 1),
             ("og_stored_pal_new", pal_new, 1),
-            ("og_5002_24p_offsets", drec_5002_24p_offs_bytes, 2),
-            ("og_5002_24p_new", drec_5002_24p_new, 1),
+            ("og_5002_24p_delta", drec_5002_24p_delta, 2),
         ):
             emit_asm_bytes(ro_lines, sym, blob, align=align)
         cp_ro_S = work / "og_cp_tables.S"
@@ -865,8 +915,7 @@ def build_cp(
             "cp_ret_445e76": 0x00445E77, "cp_ret_a1e49e": 0x00A1E49F,
             "cp_ret_a1e522": 0x00A1E523, "cp_ret_9ffce2": 0x009FFCE3,
             "cp_fn_a1b8d8": 0x00A1B8D9, "cp_fn_42f000": 0x0042F001,
-            "cp_fn_7d9472": 0x007D9473, "cp_ret_7dda98": 0x007DDA99,
-            "cp_fn_7dc8ee": 0x007DC8EF, "cp_fn_10d272": 0x0010D273,
+            "cp_fn_10d272": 0x0010D273,
             "cp_fn_11b680": 0x0011B681, "cp_fn_113138": 0x00113139,
             "cp_fn_a21354": 0x00A21355,
         }
@@ -892,12 +941,13 @@ def build_cp(
             "og_gate_vdf_fit", "og_gate_af0", "og_gate_af1", "og_gate_af2",
             "og_gate_split", "og_gate_memid", "og_gate_outwh",
             "og_gate_lut_pre", "og_gate_lut_dedup",
+            "og_lut_grid_pre_6db656", "og_lut_grid_dedup_6db6ea",
             "og_gate_lv_mode", "og_gate_rec24_mode", "og_gate_rec30_mode",
             "og_gate_rec60_mode", "og_gate_time_get",
             "og_gate_aspect_55a4", "og_gate_aspect_a38a", "og_gate_aspect_a38b",
             "og_gate_is_same_mode", "og_gate_is_sensor_compat", "og_gate_commit_24p",
             "og_gate_vdf_rect", "og_gate_track_box", "og_gate_clk_guard", "og_gate_clk_ctl",
-            "og_gate_ddx_load", "og_gate_ddx_update", "og_gate_ddx_clear_user", "og_gate_proxy_tcalc",
+            "og_gate_proxy_tcalc",
             "og_hot_wrap_446d7c", "og_hot_wrap_464ce8",
             "og_cp_is_ff_or_35k_movie",
             "og_cp_r353_mode_5002", "og_cp_r349_sgc_5002", "og_cp_r348_post_4455a4",
@@ -909,26 +959,20 @@ def build_cp(
             "og_cp_r356_4slot_proxy", "og_cp_r356_tcalc_proxy",
             "og_cp_apply_4slot_proxy_target", "og_cp_r356_tcalc_proxy_target",
             "lenswb_wb_bridge", "lenswb_wb_bridge_target",
-            "blbt_cap_start_bridge", "blbt_cap_start_bridge_target",
             "blbt_cap_end_bridge", "blbt_cap_end_bridge_target",
-            "blbt_split_sec_bridge", "blbt_split_sec_bridge_target",
-            "blbt_nonsplit_start_bridge", "blbt_nonsplit_start_bridge_target",
-            "blbt_timer_stop_bridge", "blbt_timer_stop_bridge_target",
-            "blbt_cap_reject_bridge", "blbt_cap_reject_bridge_target",
-            "blbt_end_raw_seq_bridge", "blbt_end_raw_seq_bridge_target",
             "es_maxtv1_bridge", "es_maxtv1_bridge_target",
             "es_maxtv2_bridge", "es_maxtv2_bridge_target",
-            "og_cp_ddx_project", "og_cp_ddx_load_hook", "og_cp_ddx_invalidate_obj",
         ]
         cp_elf = work / "og_cp.elf"
         run_cmd([
             zig, "cc", "-target", "thumb-freestanding-eabi", "-mcpu=cortex_a9-neon-vfp3",
             "-mfloat-abi=soft", "-mthumb", "-Oz", "-g", "-ffreestanding", "-fno-builtin", "-fno-stack-protector",
+            "-fno-unwind-tables", "-fno-asynchronous-unwind-tables", "-ffunction-sections", "-fdata-sections",
             "-nostdlib", "-Wall", "-Wextra", "-Werror",
-            "-Wl,--build-id=none,-e,og_hot_cmd4000_main",
+            "-Wl,--gc-sections,--build-id=none,-e,og_hot_cmd4000_main",
             *(f"-Wl,-u,{s}" for s in gate_syms),
             "-Wl,-T," + str(cp_ld),
-            str(HERE / "og_cp_gates.S"), str(HERE / "og_cp_branch.c"), str(HERE / "og_cp_ddx.c"), str(cp_ro_S),
+            str(HERE / "og_cp_gates.S"), str(HERE / "og_cp_branch.c"), str(cp_ro_S),
             "-o", str(cp_elf),
         ])
         elf = ELFFile(io.BytesIO(cp_elf.read_bytes()))
@@ -1102,6 +1146,7 @@ def build_cp(
                 "k60_stream_bridge_ipl0key", "k60_stream_bridge_ipl1key", "k60_stream_bridge_ipl2key",
                 "k60_stream_bridge_subout", "k60_pfr_read_group_row_bridge",
                 "k58_ddx_load_call_bridge", "k58_ddx_upd_call_bridge", "k58_ddx_clr_call_bridge",
+                "og_cp_ddx_project", "og_cp_ddx_load_hook", "og_cp_ddx_invalidate_obj",
                 "dcal_vph_rgb_gain_bridge", "dcal_vph_mtx2_bridge", "dcal_vph_gamma_bridge",
             ]
             if include_autoreview_cl:
@@ -1120,7 +1165,7 @@ def build_cp(
                 ext_roots.extend([
                     "cdng_bridge_raw_sel", "cdng_bridge_dmm_alloc", "cdng_bridge_frame_done",
                     "cdng_bridge_enc_type", "cdng_gate_stby_fr",
-                    "cdng_cmd4000_main_bridge", "cdng_cmd4000_pre_bridge",
+                    "cdng_cmd4000_main_tramp", "cdng_cmd4000_pre_tramp",
                     "cdng_cp_ipc_precheck", "cdng_cp_ipc_handle",
                 ])
             ext_roots.extend([
@@ -1154,6 +1199,7 @@ def build_cp(
                 str(HERE / "vfx_mlut.c"), str(HERE / "vfx_mlut_hooks.S"),
                 str(HERE / "hs58k_catalog.c"), str(HERE / "hs58k_hooks.S"),
                 str(HERE / "hs58k_splitee.c"), str(HERE / "hs58k_pipeline.c"), str(HERE / "hs58k_pipeline_hooks.S"),
+                str(HERE / "og_cp_ddx.c"),
                 str(dcal_dir / "dcal_cp.c"), str(dcal_dir / "dcal_cp_hooks.S"),
                 str(arri_red_dir / "custom_log_cp.c"), str(arri_red_dir / "custom_log_cp_hooks.S"),
                 str(lenswb_dir / "lenswb_cp.c"), str(lenswb_dir / "lenswb_cp_hooks.S"),
@@ -1187,8 +1233,8 @@ def build_cp(
                 cmd4000_pre_head = "hsb_cmd4000_pre_bridge"
                 if include_cdng:
                     cmd4000_ld_syms += (
-                        "hsb_cmd4000_main_next_sym  = cdng_cmd4000_main_bridge | 1;\n"
-                        "hsb_cmd4000_pre_next_sym   = cdng_cmd4000_pre_bridge | 1;\n"
+                        "hsb_cmd4000_main_next_sym  = cdng_cmd4000_main_tramp | 1;\n"
+                        "hsb_cmd4000_pre_next_sym   = cdng_cmd4000_pre_tramp | 1;\n"
                         "cdng_cmd4000_main_next_sym = custom_log_cmd4000_main_tramp | 1;\n"
                         "cdng_cmd4000_pre_next_sym  = custom_log_cmd4000_pre_tramp | 1;\n"
                     )
@@ -1197,25 +1243,25 @@ def build_cp(
                         "hsb_cmd4000_main_next_sym  = custom_log_cmd4000_main_tramp | 1;\n"
                         "hsb_cmd4000_pre_next_sym   = custom_log_cmd4000_pre_tramp | 1;\n"
                     )
-            elif include_cdng:
-                cmd4000_main_head = "cdng_cmd4000_main_bridge"
-                cmd4000_pre_head = "cdng_cmd4000_pre_bridge"
-                cmd4000_ld_syms += (
-                    "cdng_cmd4000_main_next_sym = custom_log_cmd4000_main_tramp | 1;\n"
-                    "cdng_cmd4000_pre_next_sym  = custom_log_cmd4000_pre_tramp | 1;\n"
-                )
             else:
                 cmd4000_main_head = "dcal_standalone_cmd4000_main_bridge"
                 cmd4000_pre_head = "dcal_standalone_cmd4000_pre_bridge"
+                main_target = "cdng_cmd4000_main_tramp" if include_cdng else "custom_log_cmd4000_main_tramp"
+                pre_target = "cdng_cmd4000_pre_tramp" if include_cdng else "custom_log_cmd4000_pre_tramp"
+                if include_cdng:
+                    cmd4000_ld_syms += (
+                        "cdng_cmd4000_main_next_sym = custom_log_cmd4000_main_tramp | 1;\n"
+                        "cdng_cmd4000_pre_next_sym  = custom_log_cmd4000_pre_tramp | 1;\n"
+                    )
                 ext_roots.extend([cmd4000_main_head, cmd4000_pre_head])
                 dcal_br_S = work / "dcal_standalone_cmd4000_bridges.S"
                 dcal_br_S.write_text(
                     ".syntax unified\n.arch armv7-a\n.thumb\n"
                     '.section .text.vfx_mlut_bridges,"ax",%progbits\n'
                     ".global dcal_standalone_cmd4000_main_bridge\n.thumb_func\n"
-                    "dcal_standalone_cmd4000_main_bridge:\n    ldr.w pc, 1f\n    .balign 4\n1:  .word custom_log_cmd4000_main_tramp\n"
+                    f"dcal_standalone_cmd4000_main_bridge:\n    ldr.w pc, 1f\n    .balign 4\n1:  .word {main_target}\n"
                     ".global dcal_standalone_cmd4000_pre_bridge\n.thumb_func\n"
-                    "dcal_standalone_cmd4000_pre_bridge:\n    ldr.w pc, 1f\n    .balign 4\n1:  .word custom_log_cmd4000_pre_tramp\n",
+                    f"dcal_standalone_cmd4000_pre_bridge:\n    ldr.w pc, 1f\n    .balign 4\n1:  .word {pre_target}\n",
                     encoding="ascii",
                 )
                 ext_sources.append(str(dcal_br_S))
@@ -1231,9 +1277,6 @@ def build_cp(
             ext_res_ld = work / "cp_ext_res.ld"
             ext_res_ld.write_text(
                 f"og_gate_outwh_sym         = {(syms['og_gate_outwh'] | 1):#x};\n"
-                f"og_gate_ddx_load_sym      = {(syms['og_gate_ddx_load'] | 1):#x};\n"
-                f"og_gate_ddx_upd_sym       = {(syms['og_gate_ddx_update'] | 1):#x};\n"
-                f"og_gate_ddx_clr_sym       = {(syms['og_gate_ddx_clear_user'] | 1):#x};\n"
                 f"og_gate_cmd4000_main_sym  = {(syms['og_gate_cmd4000_main'] | 1):#x};\n"
                 f"og_gate_cmd4000_pre_sym   = {(syms['og_gate_cmd4000_pre'] | 1):#x};\n"
                 + cdng_ld_head
@@ -1247,7 +1290,7 @@ def build_cp(
                 + f"  .bss {EXT_BSS_VA:#x} (NOLOAD) : {{ *(.bss.bound) *(.bss*) *(COMMON) }}\n"
                 + f'  ASSERT(SIZEOF(.bss) <= 0x800 && ADDR(.bss) == {EXT_BSS_VA:#x}, "cp_ext .bss contract")\n'
                 + f'  .data : {{ *(.data*) }}\n  ASSERT(SIZEOF(.data) == 0, "cp_ext .data must be empty")\n'
-                + f"  /DISCARD/ : {{ *(.ARM.attributes) *(.note*) *(.comment*) }}\n}}\n",
+                + f"  /DISCARD/ : {{ *(.ARM.exidx*) *(.ARM.extab*) *(.ARM.attributes) *(.note*) *(.comment*) }}\n}}\n",
                 encoding="ascii",
             )
             ext_res_elf_path = work / "cp_ext_res.elf"
@@ -1457,7 +1500,6 @@ def build_cp(
         (0x9FFCDE, "f0b503af", "og_gate_commit_24p", 0),
         (0x1E4DA0, "80b56f46", "og_gate_vdf_rect", 0),
         (0x5B08B2, "f0b503af", "og_gate_track_box", 0),
-        (0x7DDA94, "f0b503af", "og_gate_ddx_update", 0),
     ]
     for va, expect_hex, gate_sym, n_nops in hook_specs:
         off = va - CP_BASE
@@ -1475,7 +1517,18 @@ def build_cp(
         assert cp_out[off:off + 4] == bytes.fromhex(expect_hex), (hex(va), cp_out[off:off + 4].hex())
         cp_out[off:off + 4] = struct.pack("<I", syms[sym_name] | 1)
 
-    # Non-CMD4000 isolation, repeat-commit 0x5002 preservation, native CP SRC2 proxy, 3D-grid dedup, ClockControl & DDX hooks
+    # Bind Bank-1 dispatch table hot u16 slots directly to og_lut_grid_pre_6db656 / dedup_6db6ea
+    for slot_sym, fn_sym in (
+        ("og_gate_lut_pre_hot_slot", "og_lut_grid_pre_6db656"),
+        ("og_gate_lut_dedup_hot_slot", "og_lut_grid_dedup_6db6ea"),
+    ):
+        hot_off = (syms[fn_sym] | 1) - CP_RX_LO
+        assert 0 < hot_off < (CP_RX_HI - CP_RX_LO) and (hot_off & 1) == 1, (fn_sym, hex(hot_off))
+        slot_off = syms[slot_sym] - CP_BASE
+        assert cp_out[slot_off:slot_off + 2] == b"\x00\x00"
+        cp_out[slot_off:slot_off + 2] = struct.pack("<H", hot_off)
+
+    # Non-CMD4000 isolation, repeat-commit 0x5002 preservation, native CP SRC2 proxy, 3D-grid dedup & ClockControl hooks
     for va, expect_hex, sym_name, link in (
         (0x11231C, "fdf780fe", "og_hot_r356_on_enqueue", True),
         (0x112EC6, "07f0e3fb", "og_hot_r356_on_dequeue", True),
@@ -1491,8 +1544,6 @@ def build_cp(
         (0x3D20EC, "09f3fdfa", "og_gate_lut_dedup", True),
         (0x449274, "d2f130f3", "og_gate_clk_guard", True),
         (0x44E392, "e0f735fe", "og_gate_clk_ctl", True),
-        (0x7D9EA6, "fff7e4fa", "og_gate_ddx_load", True),
-        (0x7DA8B2, "02f01cf8", "og_gate_ddx_clear_user", True),
     ):
         off = va - CP_BASE
         expect = bytes.fromhex(expect_hex)
@@ -1532,18 +1583,12 @@ def build_cp(
 
         # Bind .og_cp_gates3_code jump targets -> .stream (4KFF Log split, LensWB, Bulb Timer, Fast E-Shutter)
         for slot_sym, target_sym in (
-            ("og_cp_apply_4slot_proxy_target",    "k60_4kff_apply_4slot"),
-            ("og_cp_r356_tcalc_proxy_target",     "k60_4kff_tcalc_patch"),
-            ("lenswb_wb_bridge_target",           "lenswb_cp_wb_tramp"),
-            ("blbt_cap_start_bridge_target",      "blbt_cap_start_tramp"),
-            ("blbt_cap_end_bridge_target",        "blbt_cap_end_tramp"),
-            ("blbt_split_sec_bridge_target",      "blbt_split_sec_tramp"),
-            ("blbt_nonsplit_start_bridge_target", "blbt_nonsplit_start_tramp"),
-            ("blbt_timer_stop_bridge_target",     "blbt_timer_stop_tramp"),
-            ("blbt_cap_reject_bridge_target",     "blbt_cap_reject_tramp"),
-            ("blbt_end_raw_seq_bridge_target",    "blbt_end_raw_seq_tramp"),
-            ("es_maxtv1_bridge_target",           "es_maxtv1_tramp"),
-            ("es_maxtv2_bridge_target",           "es_maxtv2_tramp"),
+            ("og_cp_apply_4slot_proxy_target", "k60_4kff_apply_4slot"),
+            ("og_cp_r356_tcalc_proxy_target",  "k60_4kff_tcalc_patch"),
+            ("lenswb_wb_bridge_target",        "lenswb_cp_wb_tramp"),
+            ("blbt_cap_end_bridge_target",     "blbt_cap_end_tramp"),
+            ("es_maxtv1_bridge_target",        "es_maxtv1_tramp"),
+            ("es_maxtv2_bridge_target",        "es_maxtv2_tramp"),
         ):
             slot_va = syms[slot_sym]
             target_va = er_syms[target_sym] | 1
@@ -1609,11 +1654,16 @@ def build_cp(
         ):
             put_ext(va, old_hex, thumb_branch(va, er_syms[sym_name], link=is_bl))
 
+        # Unified DDX hooks: patch stock ROM sites directly -> .cp_ext_text -> .stream
+        for sym_name, va, is_bl, old_hex in (
+            ("k58_ddx_load_call_bridge", 0x07D9EA6, True,  "fff7e4fa"),
+            ("k58_ddx_upd_call_bridge",  0x07DDA94, False, "f0b503af"),
+            ("k58_ddx_clr_call_bridge",  0x07DA8B2, True,  "02f01cf8"),
+        ):
+            put_ext(va, old_hex, thumb_branch(va, er_syms[sym_name], link=is_bl))
+
         for sym_name, va, is_bl, prev_sym in (
             ("k60_profile_rc_wh_bridge",       0x04456B4, False, "og_gate_outwh"),
-            ("k58_ddx_load_call_bridge",       0x07D9EA6, True,  "og_gate_ddx_load"),
-            ("k58_ddx_upd_call_bridge",        0x07DDA94, False, "og_gate_ddx_update"),
-            ("k58_ddx_clr_call_bridge",        0x07DA8B2, True,  "og_gate_ddx_clear_user"),
             (ext_bundle["cmd4000_main_head"],  0x03042E8, False, "og_gate_cmd4000_main"),
             (ext_bundle["cmd4000_pre_head"],   0x030C414, False, "og_gate_cmd4000_pre"),
         ):
@@ -1692,18 +1742,20 @@ def build_cp(
         # Per-Lens WB Transmittance Compensation (Method 27 / LENSWB)
         put_ext(0x00982CF0, "2080b0bd", thumb_branch(0x00982CF0, syms["lenswb_wb_bridge"], link=False))
 
-        # Mechanical/EFCS Bulb Timer 2..900s (Method 28 / BLBT)
-        for blbt_sym, blbt_va, is_bl, blbt_old in (
-            ("blbt_cap_start_bridge",      0x003F079A, True,  "15f29cf7"),
-            ("blbt_cap_end_bridge",        0x003F0B84, False, "47f65821"),
-            ("blbt_split_sec_bridge",      0x00407674, True,  "b0f86650"),
-            ("blbt_nonsplit_start_bridge", 0x0040754A, True,  "1df035f8"),
-            ("blbt_timer_stop_bridge",     0x00A0BAA4, True,  "07f0f1fa"),
-            ("blbt_cap_reject_bridge",     0x003F0AD8, True,  "24f258f4"),
-            ("blbt_end_raw_seq_bridge",    0x003F14E8, True,  "03f08afc"),
-        ):
-            put_ext(blbt_va, blbt_old, thumb_branch(blbt_va, syms[blbt_sym], link=is_bl))
-        put_ext(0x00407740, "01d1", bytes.fromhex("00bf"))
+        # Mechanical/EFCS Bulb Timer 2..900s (Method 28 / BLBT):
+        # 6 BL sites route through hsb_opt_dispatch_bridge; 1 B.W site keeps blbt_cap_end_bridge
+        if include_hsb:
+            for blbt_va, blbt_old in (
+                (0x003F079A, "15f29cf7"),
+                (0x00407674, "b0f86650"),
+                (0x0040754A, "1df035f8"),
+                (0x00A0BAA4, "07f0f1fa"),
+                (0x003F0AD8, "24f258f4"),
+                (0x003F14E8, "03f08afc"),
+            ):
+                put_ext(blbt_va, blbt_old, thumb_branch(blbt_va, er_syms["hsb_opt_dispatch_bridge"], link=True))
+            put_ext(0x003F0B84, "47f65821", thumb_branch(0x003F0B84, syms["blbt_cap_end_bridge"], link=False))
+            put_ext(0x00407740, "01d1", bytes.fromhex("00bf"))
 
         # Native Electronic Shutter Fast Tv 1/10000 - 1/25600 (Method 29)
         if include_hsb:

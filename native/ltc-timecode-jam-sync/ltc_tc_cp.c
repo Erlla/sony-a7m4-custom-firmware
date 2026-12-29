@@ -5,21 +5,21 @@
  * Multiplexed inside existing wfm2_cp_orient_rx_hook (0x00425efa on CP QID
  * 0x90030001, +0 B in .og_cp_rx / .cp_ext_text / .og_cp_gates3, 0 new CP hooks,
  * 0 idle CPU):
- *   - Request (16 B, AP -> CP 0x90030001, src = AP dynamic tc_qid):
- *       [0]=0xE9, [1]=1 (ver), [2]=1 (OP_GET_TC_REQ), [3]=0
- *       [4..7]="LTCT" (0x5443544C LE), [8..11]=seq (u32 LE),
- *       [12..15]=fnv1a32 over [0..16) with [12..15]=0.
- *   - Reply (32 B, CP -> AP src QID, osal_set_src(rep, 0x90030001)):
- *       [0]=0xE9, [1]=1 (ver), [2]=2 (OP_GET_TC_REP), [3]=valid (0/1)
- *       [4..7]="LTCT" (0x5443544C LE), [8..11]=seq (echoed),
- *       [12..15]=fnv1a32 over [0..32) with [12..15]=0,
- *       [16]=hh, [17]=mm, [18]=ss, [19]=ff, [20]=half_step&1,
- *       [21]=s_tc_mode, [22]=sq_flag, [23]=fps_idx, [24..31]=0.
+ * - Request (16 B, AP -> CP 0x90030001, src = AP dynamic tc_qid):
+ * [0]=0xE9, [1]=1 (ver), [2]=1 (OP_GET_TC_REQ), [3]=0
+ * [4..7]="LTCT" (0x5443544C LE), [8..11]=seq (u32 LE),
+ * [12..15]=fnv1a32 over [0..16) with [12..15]=0.
+ * - Reply (32 B, CP -> AP src QID, osal_set_src(rep, 0x90030001)):
+ * [0]=0xE9, [1]=1 (ver), [2]=2 (OP_GET_TC_REP), [3]=valid (0/1)
+ * [4..7]="LTCT" (0x5443544C LE), [8..11]=seq (echoed),
+ * [12..15]=fnv1a32 over [0..32) with [12..15]=0,
+ * [16]=hh, [17]=mm, [18]=ss, [19]=ff, [20]=half_step&1,
+ * [21]=s_tc_mode, [22]=sq_flag, [23]=fps_idx, [24..31]=0.
  *
  * Strictly READ-ONLY on CP TC/InfraBB RAM (0x0106b078, 0x0121fcc0, 0x0121fcc4,
  * 0x00f58100 = StateManager+8 from 0x00600428/0x0060047c).
  * Boot-zeroed diagnostic state sits strictly in 0x00117060..0x0011707F (32 B,
- * explicitly zeroed in k60_mlut_boot_init() -> ltc_tc_cp_boot_init()).
+ * explicitly zeroed in k60_mlut_boot_init -> ltc_tc_cp_boot_init).
  *
  * Freestanding Thumb-2 C: ZERO .data, ZERO .bss, ZERO libgcc helpers.
  */
@@ -55,14 +55,14 @@
 #define LTC_OSAL_MSG_SIZE_VA    0x00ACC73Du /* u32 (const void *msg) */
 
 struct ltc_tc_cp_state {
-    uint32_t diag_rx_ok;      /* +0x00: valid 0xE9 LTCT GET_TC requests accepted */
-    uint32_t diag_rep_ok;     /* +0x04: 32 B GET_TC replies sent successfully */
-    uint32_t diag_err;        /* +0x08: malformed 0xE9 LTCT frames dropped */
-    uint32_t diag_send_fail;  /* +0x0C: osal_valloc_wait / osal_snd_msg failures */
-    uint32_t diag_tear_retry; /* +0x10: lock-free 2-pass tear-read retry count */
-    uint32_t diag_invalid_tc; /* +0x14: replies emitted with valid=0 */
-    uint32_t last_seq;        /* +0x18: seq of most recent valid request */
-    uint32_t last_src;        /* +0x1C: AP src QID of most recent valid request */
+    uint32_t diag_rx_ok;      /* 0x00: valid 0xE9 LTCT GET_TC requests accepted */
+    uint32_t diag_rep_ok;     /* 0x04: 32 B GET_TC replies sent successfully */
+    uint32_t diag_err;        /* 0x08: malformed 0xE9 LTCT frames dropped */
+    uint32_t diag_send_fail;  /* 0x0C: osal_valloc_wait / osal_snd_msg failures */
+    uint32_t diag_tear_retry; /* 0x10: lock-free 2-pass tear-read retry count */
+    uint32_t diag_invalid_tc; /* 0x14: replies emitted with valid=0 */
+    uint32_t last_seq;        /* 0x18: seq of most recent valid request */
+    uint32_t last_src;        /* 0x1C: AP src QID of most recent valid request */
 };
 
 _Static_assert(sizeof(struct ltc_tc_cp_state) == 32u,
@@ -97,6 +97,7 @@ static inline void ltc_irq_restore(uint32_t cpsr) {
     );
 }
 
+__attribute__((noinline))
 static void ltc_spin_delay(uint32_t iters) {
     for (uint32_t i = 0u; i < iters; ++i) {
         __asm__ volatile("nop" ::: "memory");
@@ -120,6 +121,7 @@ typedef struct {
  * Local IRQ mask prevents same-core ISR preemption during the 9-word load; IRQs are ALWAYS
  * restored immediately before any inter-pass SMP spacing delay so a same-core TC task cannot
  * be starved. */
+__attribute__((noinline))
 static void ltc_read_snapshot(ltc_tc_snapshot_t *out) {
     const volatile uint32_t *tc = (const volatile uint32_t *)(uintptr_t)LTC_TC_CP_LIVE_VA;
     uint32_t cpsr = ltc_irq_save();
@@ -153,7 +155,7 @@ static uint32_t ltc_snap_eq(const ltc_tc_snapshot_t *a, const ltc_tc_snapshot_t 
 static uint32_t ltc_max_ff_for_fps(uint32_t fps_idx) {
     if (fps_idx == 0u || fps_idx == 2u) return 30u; /* 60p / 30p: 0..29 */
     if (fps_idx == 1u || fps_idx == 3u) return 25u; /* 50p / 25p: 0..24 */
-    if (fps_idx == 4u)                  return 24u; /* 24p:       0..23 */
+    if (fps_idx == 4u)                  return 24u; /* 24p: 0..23 */
     return 0u;
 }
 
@@ -175,8 +177,8 @@ static uint32_t ltc_is_illegal_df_torn(const ltc_tc_snapshot_t *s) {
 }
 
 /* Valid-looking intermediate states exposed by stock 0x005fd046..0x005fd3fa:
- *   - 50p/60p even field (0x005fd07c clears half_step=0 12+ insns before 0x005fd38a ff++)
- *   - Hour / midnight rollover (0x005fd3aa stores ff=0,ss=0,mm=0 6 insns before 0x005fd3f8 hh++) */
+ * - 50p/60p even field (0x005fd07c clears half_step=0 12+ insns before 0x005fd38a ff++)
+ * - Hour / midnight rollover (0x005fd3aa stores ff=0,ss=0,mm=0 6 insns before 0x005fd3f8 hh++) */
 static uint32_t ltc_is_boundary_risk(const ltc_tc_snapshot_t *s) {
     if (s->fps_idx <= 1u && s->half_step == 0u) {
         return 1u;
@@ -201,18 +203,10 @@ static void ltc_put32(uint8_t *p, uint32_t v) {
     p[3] = (uint8_t)(v >> 24);
 }
 
-/* FNV-1a-32 over bytes[0..n) with bytes[12..15] treated as 0 */
-static uint32_t ltc_wire_fnv1a(const uint8_t *p, uint32_t n) {
-    uint32_t h = 0x811C9DC5u;
-    for (uint32_t i = 0u; i < n; ++i) {
-        uint8_t b = (i >= 12u && i < 16u) ? 0u : p[i];
-        h ^= (uint32_t)b;
-        h *= 0x01000193u;
-    }
-    return h;
-}
+/* Shared FNV-1a-32 over bytes[0..n) with bytes[12..15] treated as 0 (defined in lenswb_cp.c). */
+extern uint32_t cp_wire_fnv1a32(const uint8_t *p, uint32_t n);
 
-/* Explicitly zero CP LTC GET_TC diagnostic RW state at cold boot (called from k60_mlut_boot_init()). */
+/* Explicitly zero CP LTC GET_TC diagnostic RW state at cold boot (called from k60_mlut_boot_init). */
 void ltc_tc_cp_boot_init(void) {
     volatile uint32_t *w = (volatile uint32_t *)(uintptr_t)LTC_TC_CP_STATE_VA;
     for (uint32_t i = 0u; i < (sizeof(struct ltc_tc_cp_state) / 4u); ++i) {
@@ -228,7 +222,7 @@ void ltc_tc_cp_boot_init(void) {
  */
 uint32_t ltc_tc_cp_handle_rx(const uint8_t *msg, uint32_t src) {
     /* Require valid cross-CPU AP QID matching CP OSAL rules (0x004cc3d0 / 0x004cbcf0):
-     * bit31==1, bits[30:28]!=1 (not CP 0x9xxxxxxx), bit15==0, bits[14:0]!=0. */
+ * bit31==1, bits[30:28]!=1 (not CP 0x9xxxxxxx), bit15==0, bits[14:0]!=0. */
     if (msg == 0 || src == 0u ||
         (src & 0x80000000u) == 0u ||
         (src & 0x70000000u) == 0x10000000u ||
@@ -250,7 +244,7 @@ uint32_t ltc_tc_cp_handle_rx(const uint8_t *msg, uint32_t src) {
     if (n != LTC_CP_REQ_LEN ||
         msg[1] != LTC_CP_IPC_VER ||
         msg[2] != LTC_CP_OP_GET_TC_REQ ||
-        ltc_get32(msg + 12u) != ltc_wire_fnv1a(msg, LTC_CP_REQ_LEN)) {
+        ltc_get32(msg + 12u) != cp_wire_fnv1a32(msg, LTC_CP_REQ_LEN)) {
         st->diag_err++;
         ltc_dmb_sy();
         return 1u;
@@ -262,13 +256,13 @@ uint32_t ltc_tc_cp_handle_rx(const uint8_t *msg, uint32_t src) {
     st->last_src = src;
 
     /* Hardened lock-free multi-pass tear-free read of live binary TC (0x0106b078..0x0106b088)
-     * AND metadata (sTCMode / fps_idx / sDropFrame / sq_flag) inside the same retry loop:
-     *   - Each snapshot is locally IRQ-masked (~15 ns) and immediately unmasked before spacing.
-     *   - Inter-pass SMP spacing spans >10x stock 0x005fd046..0x005fd3fa's ~15-insn write window.
-     *   - Illegal DF non-10th-minute states (HH:MM:00:00/01) trigger explicit retry instead of
-     *     returning torn DF TC.
-     *   - High-risk boundary states (50p/60p half_step==0 or hour/midnight HH:00:00:00) require
-     *     an extra delayed confirmation pass so cross-core torn writes cannot pass twice unchanged. */
+ * AND metadata (sTCMode / fps_idx / sDropFrame / sq_flag) inside the same retry loop:
+ * - Each snapshot is locally IRQ-masked (~15 ns) and immediately unmasked before spacing.
+ * - Inter-pass SMP spacing spans >10x stock 0x005fd046..0x005fd3fa's ~15-insn write window.
+ * - Illegal DF non-10th-minute states (HH:MM:00:00/01) trigger explicit retry instead of
+ * returning torn DF TC.
+ * - High-risk boundary states (50p/60p half_step==0 or hour/midnight HH:00:00:00) require
+ * an extra delayed confirmation pass so cross-core torn writes cannot pass twice unchanged. */
     ltc_tc_snapshot_t a;
     ltc_read_snapshot(&a);
 
@@ -350,7 +344,7 @@ uint32_t ltc_tc_cp_handle_rx(const uint8_t *msg, uint32_t src) {
     rep[21] = (uint8_t)a.s_tc_mode;
     rep[22] = (uint8_t)a.sq_flag;
     rep[23] = (uint8_t)a.fps_idx;
-    ltc_put32(rep + 12u, ltc_wire_fnv1a(rep, LTC_CP_REP_LEN));
+    ltc_put32(rep + 12u, cp_wire_fnv1a32(rep, LTC_CP_REP_LEN));
 
     if (((fn_snd_msg_t)(uintptr_t)LTC_OSAL_SND_MSG_VA)(src, rep) != 0) {
         (void)((fn_vfree_t)(uintptr_t)LTC_OSAL_VFREE_VA)(src, rep);

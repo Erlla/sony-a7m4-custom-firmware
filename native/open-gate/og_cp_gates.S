@@ -20,51 +20,11 @@
     .global og_gates_base
 og_gates_base:
 
-/* Shared ready dispatcher:
- * Input: ip = byte offset (idx * 4) into og_gate_dispatch_tbl ({u16 cold_off, u16 hot_off}).
- * Preserves ALL registers r0-r11, sp, lr, and APSR flags!
- */
-    .thumb_func
-og_ready_dispatch:
-    push    {r0, r1, r2, r3}
-    mrs     r2, apsr
-    adr     r3, og_gate_dispatch_tbl
-    add     r3, r3, ip
-    ldr     r0, .Lready_flag_a
-    ldr     r1, [r0]
-    cmp     r1, #1
-    bne     .Lnot_ready
-    ldr     r0, .Lready_flag_b
-    ldr     r1, [r0]
-    cmp     r1, #1
-    bne     .Lnot_ready
-    ldrh    r0, [r3, #2]
-    ldr     r1, .Lhot_base_thumb
-    b       .Ljump
-.Lnot_ready:
-    ldrh    r0, [r3, #0]
-    ldr     r1, .Lcold_base_thumb
-.Ljump:
-    add     r0, r0, r1
-    mov     ip, r0
-    msr     apsr_nzcvq, r2
-    pop     {r0, r1, r2, r3}
-    bx      ip
-
-    .p2align 2
-.Lready_flag_a:
-    .word   0x00117f10
-.Lready_flag_b:
-    .word   0x01565ef0
-.Lcold_base_thumb:
-    .word   0x00ba33e1      /* .Lcold_* labels are even; +1 sets Thumb bit 0 */
-.Lhot_base_thumb:
-    .word   0x0010a000      /* og_hot_* are .thumb_func (already odd / bit 0 = 1!) */
-
-/* Compact 88-byte dispatch table: 22 x {u16 (cold - 0xba33e0), u16 (hot - 0x10a000)}
+/* Compact 88-byte dispatch table at bank base + 0: 22 x {u16 (cold - 0xba33e0), u16 (hot - 0x10a000)}
  * Stored right inside permanent-RX .rodata 0x00ba33e0..0x00ba35f0 (0 bytes in .data!).
+ * Entries 20..21 hot offsets are bound by build_og_cp_avcam.py directly to
+ * og_lut_grid_pre_6db656 / og_lut_grid_dedup_6db6ea (0 B stub in .og_cp_rx!).
  */
-    .p2align 2
     .global og_gate_dispatch_tbl
 og_gate_dispatch_tbl:
     .hword  (.Lcold_cmd4000_main - og_gates_base), (og_hot_cmd4000_main - og_hot_base)
@@ -87,16 +47,27 @@ og_gate_dispatch_tbl:
     .hword  (.Lcold_split        - og_gates_base), (og_hot_split        - og_hot_base)
     .hword  (.Lcold_memid        - og_gates_base), (og_hot_memid        - og_hot_base)
     .hword  (.Lcold_outwh        - og_gates_base), (og_hot_outwh        - og_hot_base)
-    .hword  (.Lcold_lut_pre      - og_gates_base), (og_hot_lut_pre      - og_hot_base)
-    .hword  (.Lcold_lut_dedup    - og_gates_base), (og_hot_lut_dedup    - og_hot_base)
+    .hword  (.Lcold_lut_pre      - og_gates_base)
+    .global og_gate_lut_pre_hot_slot
+og_gate_lut_pre_hot_slot:
+    .hword  0
+    .hword  (.Lcold_lut_dedup    - og_gates_base)
+    .global og_gate_lut_dedup_hot_slot
+og_gate_lut_dedup_hot_slot:
+    .hword  0
 
-/* Macro: 6-byte permanent-RX gate entry (mov.w ip, #(idx*4); b og_ready_dispatch) */
+/* 4-byte local relay to shared permanent-RX dispatcher in Bank 3 (allows 2-byte `b` per gate!) */
+    .thumb_func
+.Ldisp_b1:
+    b.w     og_ready_dispatch_b1
+
+/* Macro: 6-byte permanent-RX gate entry (mov.w ip, #(idx*4); b .Ldisp_b1) */
 .macro OG_GATE_ENT name, idx
     .global \name
     .thumb_func
 \name:
     mov.w   ip, #(\idx * 4)
-    b       og_ready_dispatch
+    b       .Ldisp_b1
 .endm
 
 /* ---- 20 gate entries (19 x 6 B + s4_a 10 B = 124 B) ---- */
@@ -115,7 +86,7 @@ OG_GATE_ENT og_gate_s0_b,         7
 og_gate_s4_a:
     ldr.w   r2, [ip, #0x18]
     mov.w   ip, #(8 * 4)
-    b       og_ready_dispatch
+    b       .Ldisp_b1
 
 OG_GATE_ENT og_gate_s4_b,         9
 OG_GATE_ENT og_gate_drec_get1,   10
@@ -494,8 +465,8 @@ og_hot_outwh:
     b.w     cp_ret_4456b8
 
 /* ---- 10b. R356 0x44b8e0 hot slot wrapper (0x446d7c):
- *   policy 0 (FF / Legacy OG / Still / stock): run R356 0x110180 untouched
- *   policy 1 (ALL 3.5K Movie 3..6, 1-stripe): bypass R356 0x110180 directly to stock 0x446d7c ---- */
+ * policy 0 (FF / Legacy OG / Still / stock): run R356 0x110180 untouched
+ * policy 1 (ALL 3.5K Movie 3..6, 1-stripe): bypass R356 0x110180 directly to stock 0x446d7c ---- */
     .global og_hot_wrap_446d7c
     .thumb_func
 og_hot_wrap_446d7c:
@@ -518,8 +489,7 @@ og_hot_wrap_464ce8:
     push    {r0, r1, r2, r3, ip, lr}
     mrs     ip, apsr
     push    {ip, lr}
-    mov     r1, lr
-    bl      og_cp_patch_35k_og_2stripe
+    bl      og_cp_movie_is_35k
     pop     {ip, lr}
     msr     apsr_nzcvq, ip
     cbnz    r0, 1f
@@ -643,17 +613,6 @@ og_cp_is_ff_or_35k_movie:
     movs    r0, #0
     bx      lr
 
-/* ---- 17. ISP 405-point 3D-grid SRAM upload dedup (0x3d20b0 & 0x3d20ec) ---- */
-    .global og_hot_lut_pre
-    .thumb_func
-og_hot_lut_pre:
-    b.w     og_lut_grid_pre_6db656
-
-    .global og_hot_lut_dedup
-    .thumb_func
-og_hot_lut_dedup:
-    b.w     og_lut_grid_dedup_6db6ea
-
 /* ---- 18. Main 7.12: Native 3:2 aspect override for 3.5K OG (0x4458f2, 0x445de6, 0x445e72) ---- */
     .global og_hot_aspect_55a4
     .thumb_func
@@ -765,50 +724,14 @@ og_hot_clk_ctl:
     movs    r3, #1
     b       og_cp_clk_dispatch
 
-/* ---- 21. Unified DDX bad-pixel correction (0x7d9ea6 load, 0x7dda94 update, 0x7da8b2 clear) ---- */
-    .global og_hot_ddx_load
-    .thumb_func
-og_hot_ddx_load:
-    /* Called via bl from 0x7d9ea6: r0..r3 intact, r6=info[5], sb(r9)=sb; maintain 8B SP alignment. */
-    push    {r4, lr}
-    sub     sp, sp, #8
-    str     r6, [sp, #0]
-    str     sb, [sp, #4]
-    bl      og_cp_ddx_load_hook
-    add     sp, sp, #8
-    pop     {r4, pc}
-
-    .global og_hot_ddx_update
-    .thumb_func
-og_hot_ddx_update:
-    /* Replaces push {r4-r7, lr}; add r7, sp, #12 at 0x7dda94 (8 regs = 8B SP alignment). */
-    push    {r0, r1, r2, r3, r4, r5, ip, lr}
-    mrs     r4, apsr
-    bl      og_cp_ddx_invalidate_obj
-    msr     apsr_nzcvq, r4
-    pop     {r0, r1, r2, r3, r4, r5, ip, lr}
-    push    {r4, r5, r6, r7, lr}
-    add     r7, sp, #0xc
-    b.w     cp_ret_7dda98
-
-    .global og_hot_ddx_clear_user
-    .thumb_func
-og_hot_ddx_clear_user:
-    /* Called via bl from 0x7da8b2 (replaces bl 0x7dc8ee): invalidate user DDX before clear. */
-    push    {r0, r1, r2, r3, r4, lr}
-    ldr     r0, =0x01278394
-    bl      og_cp_ddx_invalidate_obj
-    pop     {r0, r1, r2, r3, r4, lr}
-    b.w     cp_fn_7dc8ee
-
 /* ---- 22. Main 6.10: 4KFF IMYCO1 16:9 proportional crop (3824x2152) + R356 IPC/idle guards ---- */
     .global og_hot_r350_imyco1_tail
     .thumb_func
 og_hot_r350_imyco1_tail:
     /* Replaces 0x10e87c inside r350_patch_imyco1_desc (r4 = desc, {r4, lr} pushed).
-     * Keep aligned_w/h=3840x2160 and crop_x/y=(0,0) (16px right VFY margin intact),
-     * and set disp_w/h & disp_w2/h2 to 3824x2152 (1.77695 vs 16:9=1.77778, 8px aligned)
-     * so LCD/EVF preview has zero +0.42% horizontal stretch! */
+ * Keep aligned_w/h=3840x2160 and crop_x/y=(0,0) (16px right VFY margin intact),
+ * and set disp_w/h & disp_w2/h2 to 3824x2152 (1.77695 vs 16:9=1.77778, 8px aligned)
+ * so LCD/EVF preview has zero +0.42% horizontal stretch! */
     ldr     r0, =0x08680ef0
     str     r0, [r4, #0x44]
     str     r0, [r4, #0x4c]
@@ -849,11 +772,11 @@ og_hot_r356_on_reply_done:
 1:  bx      lr
 
     /* 0x10e85c: preserve native_target(image) and R350 crop. Check channel 1
-     * against this image, not a possibly newer LIVE table. A stale descriptor
-     * re-arms SyncTask; only SyncTask may consume a pending SET.
-     * v6.41: When OG_PROXY_MODE==0 and Log Shooting + Display LUT split is active
-     * (g[0x60] low byte == 0 && high 24 bits != 0), ch1 (LCD/EVF) intentionally uses
-     * slot 2 @ 1920x1080 (LUT-applied SRC2) while still confirming OG_PROXY_FRAME=1. */
+ * against this image, not a possibly newer LIVE table. A stale descriptor
+ * re-arms SyncTask; only SyncTask may consume a pending SET.
+ * : When OG_PROXY_MODE==0 and Log Shooting + Display LUT split is active
+ * (g[0x60] low byte == 0 && high 24 bits != 0), ch1 (LCD/EVF) intentionally uses
+ * slot 2 @ 1920x1080 (LUT-applied SRC2) while still confirming OG_PROXY_FRAME=1. */
     .global og_proxy_frame
     .thumb_func
 og_proxy_frame:
@@ -915,10 +838,10 @@ og_cp_r356_4slot_proxy:
     b.w     og_cp_apply_4slot_proxy
 
     /* Main 6.12: SyncTask per-frame 0x44b7c0 (bl 0xa21354) hot handler:
-     * Fast path (OG_PROXY_DIRTY==0): returns stock 0xa21354(r0) untouched.
-     * Dirty path (after OGCP op=3): atomically updates active frame live+0xb34 (and
-     * master 0x011d11b4 when distinct) on SyncTask and returns 1 so SyncTask runs
-     * 0x445a38 + 0x00a21675 (tcalc_isp), refreshing BOTH 0x01450d70 & 0x011cf838! */
+ * Fast path (OG_PROXY_DIRTY==0): returns stock 0xa21354(r0) untouched.
+ * Dirty path (after OGCP op=3): atomically updates active frame live+0xb34 (and
+ * master 0x011d11b4 when distinct) on SyncTask and returns 1 so SyncTask runs
+ * 0x445a38 + 0x00a21675 (tcalc_isp), refreshing BOTH 0x01450d70 & 0x011cf838! */
     .global og_hot_proxy_tcalc
     .thumb_func
 og_hot_proxy_tcalc:
@@ -992,44 +915,6 @@ og_hot_r356_yc_mode_id_tail:
     .global og_gates2_base
 og_gates2_base:
 
-    .thumb_func
-og_ready_dispatch2:
-    push    {r0, r1, r2, r3}
-    mrs     r2, apsr
-    adr     r3, og_gate2_dispatch_tbl
-    add     r3, r3, ip
-    ldr     r0, .L2_ready_flag_a
-    ldr     r1, [r0]
-    cmp     r1, #1
-    bne     .L2_not_ready
-    ldr     r0, .L2_ready_flag_b
-    ldr     r1, [r0]
-    cmp     r1, #1
-    bne     .L2_not_ready
-    ldrh    r0, [r3, #2]
-    ldr     r1, .L2_hot_base_thumb
-    b       .L2_jump
-.L2_not_ready:
-    ldrh    r0, [r3, #0]
-    ldr     r1, .L2_cold_base_thumb
-.L2_jump:
-    add     r0, r0, r1
-    mov     ip, r0
-    msr     apsr_nzcvq, r2
-    pop     {r0, r1, r2, r3}
-    bx      ip
-
-    .p2align 2
-.L2_ready_flag_a:
-    .word   0x00117f10
-.L2_ready_flag_b:
-    .word   0x01565ef0
-.L2_cold_base_thumb:
-    .word   0x00ba6595      /* .L2cold_* labels are even; +1 sets Thumb bit 0 */
-.L2_hot_base_thumb:
-    .word   0x0010a000      /* og_hot_* are .thumb_func (already odd / bit 0 = 1!) */
-
-    .p2align 2
     .global og_gate2_dispatch_tbl
 og_gate2_dispatch_tbl:
     .hword  (.L2cold_lv_mode      - og_gates2_base), (og_hot_lv_mode      - og_hot_base)
@@ -1048,12 +933,16 @@ og_gate2_dispatch_tbl:
     .hword  (.L2cold_clk_guard       - og_gates2_base), (og_hot_clk_guard       - og_hot_base)
     .hword  (.L2cold_clk_ctl         - og_gates2_base), (og_hot_clk_ctl         - og_hot_base)
 
+    .thumb_func
+.Ldisp_b2:
+    b.w     og_ready_dispatch_b2
+
 .macro OG_GATE2_ENT name, idx
     .global \name
     .thumb_func
 \name:
     mov.w   ip, #(\idx * 4)
-    b       og_ready_dispatch2
+    b       .Ldisp_b2
 .endm
 
 OG_GATE2_ENT og_gate_lv_mode,         0
@@ -1143,34 +1032,55 @@ OG_GATE2_ENT og_gate_clk_ctl,         14
     b.w     cp_fn_42f000
 
 /* =========================================================================
- * Section 4: Permanent-RX Bank-3 Gates in true .rodata tail 0x00f31e40..0x00f32000 (448 B, AP=7 XN=0)
+ * Section 4: Permanent-RX Bank-3 Gates in true .rodata tail 0x00f31e40..0x00f31fb0 (368 B, AP=7 XN=0)
+ * Hosts the single shared cold-boot-safe ready dispatcher for Banks 1, 2, and 3!
  * ========================================================================= */
     .section .og_cp_gates3, "ax", %progbits
     .p2align 2
     .global og_gates3_base
 og_gates3_base:
 
+    .global og_gate3_dispatch_tbl
+og_gate3_dispatch_tbl:
+    .hword  (.L3cold_proxy_tcalc    - og_gates3_base), (og_hot_proxy_tcalc    - og_hot_base)
+
+/* Shared permanent-RX ready dispatcher for Banks 1, 2, 3.
+ * Input: ip = byte offset (idx * 4) into the calling bank's dispatch table (at bank base + 0).
+ * Preserves ALL registers r0-r11, sp, lr, and APSR flags! */
+    .thumb_func
+og_ready_dispatch_b1:
+    push    {r0, r1, r2, r3}
+    ldr     r1, .Lcold_b1
+    b       .Ldisp_common
+
+    .thumb_func
+og_ready_dispatch_b2:
+    push    {r0, r1, r2, r3}
+    ldr     r1, .Lcold_b2
+    b       .Ldisp_common
+
     .thumb_func
 og_ready_dispatch3:
     push    {r0, r1, r2, r3}
+    ldr     r1, .Lcold_b3
+.Ldisp_common:
     mrs     r2, apsr
-    adr     r3, og_gate3_dispatch_tbl
+    subs    r3, r1, #1          /* r3 = bank base (even) == bank dispatch table */
     add     r3, r3, ip
-    ldr     r0, .L3_ready_flag_a
-    ldr     r1, [r0]
-    cmp     r1, #1
-    bne     .L3_not_ready
-    ldr     r0, .L3_ready_flag_b
-    ldr     r1, [r0]
-    cmp     r1, #1
-    bne     .L3_not_ready
+    ldr     r0, .Lready_flag_a
+    ldr     r0, [r0]
+    cmp     r0, #1
+    bne     .Lnot_ready
+    ldr     r0, .Lready_flag_b
+    ldr     r0, [r0]
+    cmp     r0, #1
+    bne     .Lnot_ready
     ldrh    r0, [r3, #2]
-    ldr     r1, .L3_hot_base_thumb
-    b       .L3_jump
-.L3_not_ready:
+    ldr     r1, .Lhot_base_thumb
+    b       .Ljump
+.Lnot_ready:
     ldrh    r0, [r3, #0]
-    ldr     r1, .L3_cold_base_thumb
-.L3_jump:
+.Ljump:
     add     r0, r0, r1
     mov     ip, r0
     msr     apsr_nzcvq, r2
@@ -1178,22 +1088,18 @@ og_ready_dispatch3:
     bx      ip
 
     .p2align 2
-.L3_ready_flag_a:
+.Lready_flag_a:
     .word   0x00117f10
-.L3_ready_flag_b:
+.Lready_flag_b:
     .word   0x01565ef0
-.L3_cold_base_thumb:
+.Lhot_base_thumb:
+    .word   0x0010a000      /* og_hot_* are .thumb_func (already odd / bit 0 = 1!) */
+.Lcold_b1:
+    .word   0x00ba33e1      /* .Lcold_* labels are even; +1 sets Thumb bit 0 */
+.Lcold_b2:
+    .word   0x00ba6595
+.Lcold_b3:
     .word   0x00f31e41
-.L3_hot_base_thumb:
-    .word   0x0010a000
-
-    .p2align 2
-    .global og_gate3_dispatch_tbl
-og_gate3_dispatch_tbl:
-    .hword  (.L3cold_ddx_load       - og_gates3_base), (og_hot_ddx_load       - og_hot_base)
-    .hword  (.L3cold_ddx_update     - og_gates3_base), (og_hot_ddx_update     - og_hot_base)
-    .hword  (.L3cold_ddx_clear_user - og_gates3_base), (og_hot_ddx_clear_user - og_hot_base)
-    .hword  (.L3cold_proxy_tcalc    - og_gates3_base), (og_hot_proxy_tcalc    - og_hot_base)
 
 .macro OG_GATE3_ENT name, idx
     .global \name
@@ -1203,26 +1109,12 @@ og_gate3_dispatch_tbl:
     b       og_ready_dispatch3
 .endm
 
-OG_GATE3_ENT og_gate_ddx_load,       0
-OG_GATE3_ENT og_gate_ddx_update,     1
-OG_GATE3_ENT og_gate_ddx_clear_user, 2
-OG_GATE3_ENT og_gate_proxy_tcalc,    3
-
-.L3cold_ddx_load:
-    b.w     cp_fn_7d9472
-
-.L3cold_ddx_update:
-    push    {r4, r5, r6, r7, lr}
-    add     r7, sp, #0xc
-    b.w     cp_ret_7dda98
-
-.L3cold_ddx_clear_user:
-    b.w     cp_fn_7dc8ee
+OG_GATE3_ENT og_gate_proxy_tcalc,    0
 
 .L3cold_proxy_tcalc:
     b.w     cp_fn_a21354
 
-/* v6.40: Compact Thumb-2 absolute jump stubs in .og_cp_gates3_code (16 B total),
+/* Compact Thumb-2 absolute jump stubs in .og_cp_gates3_code (16 B total),
  * patched by build_og_cp_avcam.py to k60_4kff_apply_4slot & k60_4kff_tcalc_patch in .cp_ext_stream.
  * Shared by og_cp_r356_4slot_proxy (0x110b8c), og_hot_proxy_tcalc (0x44b7c0), and 0x113aee. */
     .section .og_cp_gates3_code, "ax", %progbits
@@ -1257,17 +1149,8 @@ lenswb_wb_bridge:
 lenswb_wb_bridge_target:
     .word   0
 
-/* 5 x 8 B = 40 B Thumb-2 literal bridges for Mechanical/EFCS Bulb Timer -> .cp_ext_stream. */
-    .p2align 2
-    .global blbt_cap_start_bridge
-    .global blbt_cap_start_bridge_target
-    .thumb_func
-blbt_cap_start_bridge:
-    ldr.w   pc, blbt_cap_start_bridge_target
-    .p2align 2
-blbt_cap_start_bridge_target:
-    .word   0
-
+/* : Single 8 B Thumb-2 literal bridge for Bulb Timer B.W hook @ 0x003f0b84
+ * (the 6 BL Bulb Timer hooks route through hsb_opt_dispatch_bridge with unique lr16s!). */
     .p2align 2
     .global blbt_cap_end_bridge
     .global blbt_cap_end_bridge_target
@@ -1276,56 +1159,6 @@ blbt_cap_end_bridge:
     ldr.w   pc, blbt_cap_end_bridge_target
     .p2align 2
 blbt_cap_end_bridge_target:
-    .word   0
-
-    .p2align 2
-    .global blbt_split_sec_bridge
-    .global blbt_split_sec_bridge_target
-    .thumb_func
-blbt_split_sec_bridge:
-    ldr.w   pc, blbt_split_sec_bridge_target
-    .p2align 2
-blbt_split_sec_bridge_target:
-    .word   0
-
-    .p2align 2
-    .global blbt_nonsplit_start_bridge
-    .global blbt_nonsplit_start_bridge_target
-    .thumb_func
-blbt_nonsplit_start_bridge:
-    ldr.w   pc, blbt_nonsplit_start_bridge_target
-    .p2align 2
-blbt_nonsplit_start_bridge_target:
-    .word   0
-
-    .p2align 2
-    .global blbt_timer_stop_bridge
-    .global blbt_timer_stop_bridge_target
-    .thumb_func
-blbt_timer_stop_bridge:
-    ldr.w   pc, blbt_timer_stop_bridge_target
-    .p2align 2
-blbt_timer_stop_bridge_target:
-    .word   0
-
-    .p2align 2
-    .global blbt_cap_reject_bridge
-    .global blbt_cap_reject_bridge_target
-    .thumb_func
-blbt_cap_reject_bridge:
-    ldr.w   pc, blbt_cap_reject_bridge_target
-    .p2align 2
-blbt_cap_reject_bridge_target:
-    .word   0
-
-    .p2align 2
-    .global blbt_end_raw_seq_bridge
-    .global blbt_end_raw_seq_bridge_target
-    .thumb_func
-blbt_end_raw_seq_bridge:
-    ldr.w   pc, blbt_end_raw_seq_bridge_target
-    .p2align 2
-blbt_end_raw_seq_bridge_target:
     .word   0
 
 /* 2 x 8 B = 16 B Thumb-2 literal bridges for Fast E-Shutter leaf getters -> .cp_ext_stream. */

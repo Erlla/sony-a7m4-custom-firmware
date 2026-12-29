@@ -132,4 +132,10 @@ _Static_assert(sizeof(struct k58_ddx_runtime) == 112u, "5.8K DDX runtime ABI");
 void k58_ddx_try_select(struct k58_ddx_desc *d, const uint8_t *info, const struct k58_ddx_window *w);
 void k58_ddx_invalidate_obj(uint32_t obj);
 
+/* Shared DDX helpers (defined in hs58k_pipeline.c, reused by og_cp_ddx.c in cp_ext_res.elf) */
+uint32_t cp_ddx_dma_upper(uint32_t points);
+int cp_ddx_span_in_dma(uint32_t addr, uint32_t len);
+int cp_ddx_object_ready(uint32_t obj_addr);
+int cp_ddx_read_idx0(uint32_t obj_addr, int allow_empty, uint32_t *out_ptr, uint32_t *out_len);
+
 #endif

@@ -1,19 +1,19 @@
 /*
- * Isolated ARM64 NEON SIMD B2R Packer & Non-Temporal Streaming Memcpy for Sony ILCE-7M4 (v6.64).
+ * Isolated ARM64 NEON SIMD B2R Packer & Non-Temporal Streaming Memcpy for Sony ILCE-7M4 .
  *
  * Compiled as a standalone translation unit WITHOUT -mgeneral-regs-only (targeting ARMv8.0-A
  * Cortex-A35 with -O3 -mno-outline-atomics -mstrict-align -fpie -ffreestanding -fno-builtin
  * -fno-stack-protector). ALL other appFw.so TUs remain strictly -mgeneral-regs-only.
  *
  * SAFETY & PERFORMANCE CONTRACT:
- *   - MUST ONLY be invoked from normal userspace pthread(s) (cdng_rec_worker_thread &
- *     cdng_pack_helper_thread), NEVER from any AP hook trampoline that does not preserve q0..q31.
- *   - Pure read-only streaming from L1/L2-cached src, 0 static data, 0 dynamic relocations,
- *     0 ARMv8.1 LSE atomics, 0 ARMv8.2+/SVE instructions.
- *   - STRICT -mstrict-align SAFE: ZERO vst1q_u16 / vst1q_u32 (which LLVM lowers to str q ->
- *     ldr x -> 8x strh scalarization!). All vector stores use 16B-aligned non-temporal stnp q,q
- *     or byte-aligned vst1q_u8 / vst1q_u8_x4 / vst3q_u8 -> ZERO strh scalarization!
- *   - 100% bit-exact parity with scalar cdng_pack_b2r_u16_crop_to_12bit() across all 65,536 u16 inputs.
+ * - MUST ONLY be invoked from normal userspace pthread(s) (cdng_rec_worker_thread &
+ * cdng_pack_helper_thread), NEVER from any AP hook trampoline that does not preserve q0..q31.
+ * - Pure read-only streaming from L1/L2-cached src, 0 static data, 0 dynamic relocations,
+ * 0 ARMv8.1 LSE atomics, 0 ARMv8.2+/SVE instructions.
+ * - STRICT -mstrict-align SAFE: ZERO vst1q_u16 / vst1q_u32 (which LLVM lowers to str q ->
+ * ldr x -> 8x strh scalarization!). All vector stores use 16B-aligned non-temporal stnp q,q
+ * or byte-aligned vst1q_u8 / vst1q_u8_x4 / vst3q_u8 -> ZERO strh scalarization!
+ * - 100% bit-exact parity with scalar cdng_pack_b2r_u16_crop_to_12bit across all 65,536 u16 inputs.
  */
 #include "cdng_format.h"
 
@@ -29,7 +29,7 @@ cdng_neon_pack_8pairs(uint8_t * restrict dst, uint16x8_t p0, uint16x8_t p1) {
     vst3_u8(dst, out);
 }
 
-/* Fused sh==2 12-bit packer (v6.58): takes pre-clamped c0=min(x0,0x3FFF), c1=min(x1,0x3FFF)
+/* Fused sh==2 12-bit packer : takes pre-clamped c0=min(x0,0x3FFF), c1=min(x1,0x3FFF)
  * and shifts directly via shrn #6/#8/#2 + ushr #2 (ARMv8.0 shrn imm range is [1,8]), saving
  * 4x ushr and 2x unrolling via shrn2 + vst3q_u8 (42 -> 32 NEON insns per 16 quads = -23.8%!).
  * Proven 100% bit-exact vs min(x>>2, 4095) across all 65,536 uint16_t inputs! */
@@ -77,7 +77,7 @@ cdng_scalar_pack_quad(uint8_t * restrict row_even,
     row_odd[2]  = (uint8_t)(b & 0xFFu);
 }
 
-/* Fused sh==2 12-bit register packer (v6.64 P0-1): produces 3 contiguous 16B vectors
+/* Fused sh==2 12-bit register packer ( P0-1): produces 3 contiguous 16B vectors
  * (48 B interleaved 3-byte triplets) via ARMv8.0 tbl3 so caller can emit 16B-aligned
  * non-temporal stnp q,q stores (eliminating ~12.28 MB/f RFO DRAM reads + L2 eviction!). */
 static const uint8_t k_pack_tbl0[16] __attribute__((aligned(16))) = {
@@ -156,7 +156,7 @@ size_t cdng_pack_b2r_u16_crop_to_12bit_neon(uint8_t * restrict dst,
     const uint32_t super_h        = out_h >> 1;
     const uint32_t quads          = out_w >> 1;
     const uint32_t vec16_end      = quads & ~15u; /* 16 quads = 128 B = 2 cache lines (2x unroll) */
-    const uint32_t vec8_end       = quads & ~7u;  /*  8 quads =  64 B = 1 cache line */
+    const uint32_t vec8_end       = quads & ~7u;  /* 8 quads = 64 B = 1 cache line */
     const size_t   super_stride_q = (size_t)(src_stride_px >> 1);
     const size_t   crop_q         = (size_t)(crop_x >> 1);
     const size_t   start_sy       = (size_t)(crop_y >> 1);
@@ -183,10 +183,10 @@ size_t cdng_pack_b2r_u16_crop_to_12bit_neon(uint8_t * restrict dst,
                 const uint32_t vec32_end = quads & ~31u;
                 for (; q < vec32_end; q += 32u) {
                     const uint16_t *sp = (const uint16_t *)(const void *)(src_line + q);
-                    __builtin_prefetch(sp + 256, 0, 0); /* +0x200 */
-                    __builtin_prefetch(sp + 288, 0, 0); /* +0x240 */
-                    __builtin_prefetch(sp + 320, 0, 0); /* +0x280 */
-                    __builtin_prefetch(sp + 352, 0, 0); /* +0x2c0 */
+                    __builtin_prefetch(sp + 256, 0, 0); /* 0x200 */
+                    __builtin_prefetch(sp + 288, 0, 0); /* 0x240 */
+                    __builtin_prefetch(sp + 320, 0, 0); /* 0x280 */
+                    __builtin_prefetch(sp + 352, 0, 0); /* 0x2c0 */
 
                     uint16x8x4_t px0 = vld4q_u16(sp);
                     uint16x8x4_t px1 = vld4q_u16(sp + 32);
@@ -223,8 +223,8 @@ size_t cdng_pack_b2r_u16_crop_to_12bit_neon(uint8_t * restrict dst,
                 }
             } else if (even_al == 0u && odd_al == 8u && quads >= 48u) {
                 /* 3.5K OG hot path (row_bytes=5256 = 8 mod 16): 16-quad prologue aligns row_odd
-                 * to 0 mod 16 via 8B store + ext #8 carry, then 32-quad 100% 16B-aligned stnp q,q
-                 * (99.24% NT on 3504x2336!) + 8B carry epilogue. */
+ * to 0 mod 16 via 8B store + ext #8 carry, then 32-quad 100% 16B-aligned stnp q,q
+ * (99.24% NT on 3504x2336!) + 8B carry epilogue. */
                 used_nt = 1;
                 const uint16_t *sp0 = (const uint16_t *)(const void *)src_line;
                 uint16x8x4_t p0 = vld4q_u16(sp0);
@@ -251,10 +251,10 @@ size_t cdng_pack_b2r_u16_crop_to_12bit_neon(uint8_t * restrict dst,
                 q = 16u;
                 for (; q + 32u <= quads; q += 32u) {
                     const uint16_t *sp = (const uint16_t *)(const void *)(src_line + q);
-                    __builtin_prefetch(sp + 256, 0, 0); /* +0x200 */
-                    __builtin_prefetch(sp + 288, 0, 0); /* +0x240 */
-                    __builtin_prefetch(sp + 320, 0, 0); /* +0x280 */
-                    __builtin_prefetch(sp + 352, 0, 0); /* +0x2c0 */
+                    __builtin_prefetch(sp + 256, 0, 0); /* 0x200 */
+                    __builtin_prefetch(sp + 288, 0, 0); /* 0x240 */
+                    __builtin_prefetch(sp + 320, 0, 0); /* 0x280 */
+                    __builtin_prefetch(sp + 352, 0, 0); /* 0x2c0 */
 
                     uint16x8x4_t px0 = vld4q_u16(sp);
                     uint16x8x4_t px1 = vld4q_u16(sp + 32);
@@ -299,8 +299,8 @@ size_t cdng_pack_b2r_u16_crop_to_12bit_neon(uint8_t * restrict dst,
             /* Graceful fallback for arbitrary alignment / 2.3K (3501 B/row) & <32-quad tails */
             for (; q < vec16_end; q += 16u) {
                 const uint16_t *sp = (const uint16_t *)(const void *)(src_line + q);
-                __builtin_prefetch(sp + 256, 0, 0); /* +0x200 */
-                __builtin_prefetch(sp + 288, 0, 0); /* +0x240 */
+                __builtin_prefetch(sp + 256, 0, 0); /* 0x200 */
+                __builtin_prefetch(sp + 288, 0, 0); /* 0x240 */
                 uint16x8x4_t px0 = vld4q_u16(sp);
                 uint16x8x4_t px1 = vld4q_u16(sp + 32);
                 uint16x8_t r0  = vminq_u16(px0.val[0], v_max14);
@@ -340,36 +340,6 @@ size_t cdng_pack_b2r_u16_crop_to_12bit_neon(uint8_t * restrict dst,
         if (used_nt) {
             __asm__ volatile("dsb ishst" ::: "memory");
         }
-    } else if (bit_shift == 0u) {
-        const uint16x8_t v_max = vdupq_n_u16(4095u);
-        for (uint32_t sy = 0u; sy < super_h; sy++) {
-            const uint64_t *src_line = src_b2r + (start_sy + sy) * super_stride_q + crop_q;
-            uint8_t *row_even = dst + (size_t)(sy * 2u) * row_bytes;
-            uint8_t *row_odd  = row_even + row_bytes;
-
-            uint32_t q = 0u;
-            for (; q < vec8_end; q += 8u) {
-                const uint16_t *sp = (const uint16_t *)(const void *)(src_line + q);
-                __builtin_prefetch(sp + 128, 0, 0);
-                uint16x8x4_t px = vld4q_u16(sp);
-                uint16x8_t r  = vminq_u16(px.val[0], v_max);
-                uint16x8_t gr = vminq_u16(px.val[1], v_max);
-                uint16x8_t gb = vminq_u16(px.val[2], v_max);
-                uint16x8_t b  = vminq_u16(px.val[3], v_max);
-                cdng_neon_pack_8pairs(row_even, r, gr);
-                cdng_neon_pack_8pairs(row_odd,  gb, b);
-                row_even += 24;
-                row_odd  += 24;
-            }
-#if defined(__clang__)
-            #pragma clang loop vectorize(disable) unroll(disable)
-#endif
-            for (; q < quads; q++) {
-                cdng_scalar_pack_quad(row_even, row_odd, src_line[q], 0u);
-                row_even += 3;
-                row_odd  += 3;
-            }
-        }
     } else {
         const uint16x8_t v_max    = vdupq_n_u16(4095u);
         const int16x8_t  v_neg_sh = vdupq_n_s16((int16_t)(-(int32_t)(bit_shift & 15u)));
@@ -407,13 +377,13 @@ size_t cdng_pack_b2r_u16_crop_to_12bit_neon(uint8_t * restrict dst,
 }
 
 /*
- * ARM64 NEON non-temporal streaming memcpy (v6.62):
- *   - Aligns dst to 16 B, then streams 64 B/iter with prfm pldl1strm + ldnp q / stnp q
- *     (or byte-aligned vld1q_u8_x4 + stnp q when src is unaligned relative to dst), avoiding
- *     both L1/L2 read pollution and RFO write-allocate into wring so 600-825 MB/s DMM->wring
- *     streaming leaves shared L2 warm for xHCI/UASP + PCIeDMAC.
- *   - Finishes with dsb ishst so non-temporal stores are strictly visible before O_DIRECT AIO/DMA.
- *   - Handles arbitrary byte counts (0..4 GiB) and arbitrary src/dst alignments safely.
+ * ARM64 NEON non-temporal streaming memcpy :
+ * - Aligns dst to 16 B, then streams 64 B/iter with prfm pldl1strm + ldnp q / stnp q
+ * (or byte-aligned vld1q_u8_x4 + stnp q when src is unaligned relative to dst), avoiding
+ * both L1/L2 read pollution and RFO write-allocate into wring so 600-825 MB/s DMM->wring
+ * streaming leaves shared L2 warm for xHCI/UASP + PCIeDMAC.
+ * - Finishes with dsb ishst so non-temporal stores are strictly visible before O_DIRECT AIO/DMA.
+ * - Handles arbitrary byte counts (0..4 GiB) and arbitrary src/dst alignments safely.
  */
 void cdng_memcpy_nt_neon(void *dst, const void *src, uint32_t nbytes) {
     if (!dst || !src || nbytes == 0u || dst == src) return;

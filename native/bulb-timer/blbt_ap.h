@@ -39,11 +39,8 @@ void     blbt_force_disable_for_me_dbl(void);
 uint32_t blbt_diag_get_boot_done(void);
 uint32_t blbt_diag_get_user_en(void);
 uint32_t blbt_diag_get_sec(void);
-uint32_t blbt_diag_get_last_cp_en(void);
-uint32_t blbt_diag_get_last_cp_sec(void);
 uint32_t blbt_diag_get_cp_synced(void);
 uint32_t blbt_diag_get_suspended(void);
-uint32_t blbt_diag_get_blocked(void);
 uint32_t blbt_diag_get_last_written_065e(void);
 uint32_t blbt_diag_get_persist_dirty(void);
 

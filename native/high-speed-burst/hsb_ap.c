@@ -1,19 +1,19 @@
 /*
  * High-Speed Continuous RAW Burst AP Bridge & Persistent Manager (AArch64 freestanding).
  *
- * Self-contained v6.43 module matching ap_dcal_bridge.c / og_fw_sync.c conventions:
- *   - Zero .data, zero static pointers, zero relocations (-fpie -mgeneral-regs-only -Wall -Wextra -Werror).
- *   - Uses Sony's mutex-serialized CMD 0x4000 IPC via previous_cp_movie_format (0x035ed6e0).
- *   - Persists opt-in user setting in /setting/hsb.bin (28 B, magic 'HSB1', IEEE CRC32).
- *     Cold boot with no /setting/hsb.bin defaults to HSB_MODE_OFF -> 100% stock Hi+ 10 fps!
- *   - Supports three control paths:
- *       1) Direct C API for v6.43 in-camera menu / Fn UI: ap_hsb_set_mode(), ap_hsb_get_mode(),
- *          ap_hsb_set_intervals(), ap_hsb_get_cp_status(), ap_hsb_reset().
- *       2) Live tmpfs SSH bridge (/tmp_wbshd/hsb.req -> /tmp_wbshd/hsb.rsp) for zero-reboot testing.
- *       3) SD card trigger files via Sony Fsys (A:/PRIVATE/HSB/ or B:/PRIVATE/HSB/):
- *          hsb_on.txt (enable 20/30 fps), hsb_bol2g.txt (BOL2G fast), hsb_off.txt (disable),
- *          deleted cleanly once applied so it triggers once.
- *   - 100% NON-DESTRUCTIVE: ZERO NV Backup writes!
+ * Self-contained module matching ap_dcal_bridge.c / og_fw_sync.c conventions:
+ * - Zero .data, zero static pointers, zero relocations (-fpie -mgeneral-regs-only -Wall -Wextra -Werror).
+ * - Uses Sony's mutex-serialized CMD 0x4000 IPC via previous_cp_movie_format (0x035ed6e0).
+ * - Persists opt-in user setting in /setting/hsb.bin (28 B, magic 'HSB1', IEEE CRC32).
+ * Cold boot with no /setting/hsb.bin defaults to HSB_MODE_OFF -> 100% stock Hi+ 10 fps!
+ * - Supports three control paths:
+ * 1) Direct C API for in-camera menu / Fn UI: ap_hsb_set_mode, ap_hsb_get_mode,
+ * ap_hsb_set_intervals, ap_hsb_get_cp_status, ap_hsb_reset.
+ * 2) Live tmpfs SSH bridge (/tmp_wbshd/hsb.req -> /tmp_wbshd/hsb.rsp) for zero-reboot testing.
+ * 3) SD card trigger files via Sony Fsys (A:/PRIVATE/HSB/ or B:/PRIVATE/HSB/):
+ * hsb_on.txt (enable 20/30 fps), hsb_bol2g.txt (BOL2G fast), hsb_off.txt (disable),
+ * deleted cleanly once applied so it triggers once.
+ * - 100% NON-DESTRUCTIVE: ZERO NV Backup writes!
  */
 #include "hsb_common.h"
 #include "ap_common_util.h"
@@ -118,29 +118,9 @@ static int hsb_cp_rpc(uint8_t op, uint32_t arg, uint32_t *out_val) {
     if (!__atomic_load_n(&hsb_cp_ready, __ATOMIC_ACQUIRE))
         return 0;
 
-    uint8_t req[20];
-    uint8_t rep[12];
-    for (unsigned i = 0u; i < sizeof(req); i++) req[i] = 0u;
-    for (unsigned i = 0u; i < sizeof(rep); i++) rep[i] = 0u;
-
-    uint32_t seq = __atomic_add_fetch(&hsb_ap_seq, 1u, __ATOMIC_RELAXED);
-    /* Exact A7M4 appFw.so CMD 0x4000 wire header (matching og_fw_sync.c & ap_dcal_bridge.c):
-     *   req[0]=5, req[1]=0, req[2..3]=0x4000, req[4..7]=0x8000xxxx,
-     *   req[8..10]={0xFE,'S','B'}, req[11]=op, req[12..15]=arg, req[16..19]='HSB1'. */
-    req[0] = 5u;
-    ap_util_wr16_le(req + 2u, (uint16_t)HSB_CP_IPC_CMD);
-    ap_util_wr32_le(req + 4u, 0x80000000u | (seq & 0x7FFFFFFFu));
-    req[8]  = (uint8_t)(HSB_IPC_TAG24 & 0xFFu);
-    req[9]  = (uint8_t)((HSB_IPC_TAG24 >> 8) & 0xFFu);
-    req[10] = (uint8_t)((HSB_IPC_TAG24 >> 16) & 0xFFu);
-    req[11] = op;
-    ap_util_wr32_le(req + 12u, arg);
-    ap_util_wr32_le(req + 16u, HSB_CP_MAGIC);
-
-    (void)previous_cp_movie_format(HSB_CP_IPC_DEST, req, sizeof(req), HSB_CP_IPC_CMD, rep, sizeof(rep));
-    if (ap_util_rd32_le(rep + 0u) != 0x40000001u || ap_util_rd32_le(rep + 4u) != ap_util_rd32_le(req + 4u))
+    uint32_t val = 0u;
+    if (!ap_util_cp_rpc(&hsb_ap_seq, HSB_IPC_TAG24, op, arg, HSB_CP_MAGIC, 1, &val))
         return 0;
-    uint32_t val = ap_util_rd32_le(rep + 8u);
     if (out_val)
         *out_val = val;
     hsb_last_cp_status = val;
@@ -193,7 +173,7 @@ static int hsb_try_consume_sd_flag(char drive, const char *rel) {
 }
 
 /* ============================================================================
- * Public AP Control API (wired into v6.43 UI / og_movie_adapter_tick & STR hooks)
+ * Public AP Control API (wired into UI / og_movie_adapter_tick & STR hooks)
  * ============================================================================ */
 
 void ap_hsb_enable(void) {
@@ -372,8 +352,8 @@ void ap_hsb_poll(void) {
         }
     } else if (hsb_cfg.magic == HSB_FILE_MAGIC) {
         /* Auto-suppress HSB on CP while Creators' App / IEM / Transfer / PC Remote is connected
-         * (falls back to stock continuous burst speed without altering hsb_cfg or /setting/hsb.bin),
-         * and restore saved HSB config immediately on disconnect. */
+ * (falls back to stock continuous burst speed without altering hsb_cfg or /setting/hsb.bin),
+ * and restore saved HSB config immediately on disconnect. */
         uint32_t want_sup = hsb_want_suppress(&hsb_cfg);
         if (want_sup != hsb_remote_suppressed) {
             int ok;
@@ -430,7 +410,7 @@ void ap_hsb_poll(void) {
     }
 
     /* 3. SD card trigger poll: instant on boot/STR/drive-change + 30 s fallback when gated,
-     *    preserving legacy 150-tick counter for isolated standalone unit harnesses. */
+ * preserving legacy 150-tick counter for isolated standalone unit harnesses. */
     int do_sd_scan = 0;
     if (ap_tmpfs_gate_is_armed()) {
         do_sd_scan = ap_sd_poll_should_scan(&hsb_sd_acc_ms, &hsb_sd_inited,

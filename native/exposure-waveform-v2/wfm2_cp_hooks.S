@@ -3,11 +3,11 @@
  * Ported and adapted from Hearts-Ace/sony-a7r5-custom-firmware (waveform V2).
  *
  * Bridges (40 B total in .text.vfx_mlut_bridges @ 0x010457A0..0x01045B00):
- *   1. 0x002b402a (BL,  replaces 88f850a6: strb.w sl, [r8, #0x650]) -> wfm2_cp_opd_publish_bridge
- *   2. 0x00aa8a96 (B.W, replaces 45ea0104: orr.w  r4, r5, r1)       -> wfm2_cp_vsync_arm_bridge
- *   3. 0x0062bca2 (BL,  replaces 99f8cd01: ldrb.w r0, [sb, #0x1cd]) -> wfm2_cp_vdf_div_bridge
- *   4. 0x001a8ce6 (B.W, replaces 0bf10a01: add.w  r1, fp, #0xa)     -> wfm2_cp_notify_bridge
- *   5. 0x00425efa (B.W, replaces 25f07040: bic    r0, r5, #0xf0000000) -> wfm2_cp_orient_rx_bridge
+ * 1. 0x002b402a (BL, replaces 88f850a6: strb.w sl, [r8, #0x650]) -> wfm2_cp_opd_publish_bridge
+ * 2. 0x00aa8a96 (B.W, replaces 45ea0104: orr.w r4, r5, r1) -> wfm2_cp_vsync_arm_bridge
+ * 3. 0x0062bca2 (BL, replaces 99f8cd01: ldrb.w r0, [sb, #0x1cd]) -> wfm2_cp_vdf_div_bridge
+ * 4. 0x001a8ce6 (B.W, replaces 0bf10a01: add.w r1, fp, #0xa) -> wfm2_cp_notify_bridge
+ * 5. 0x00425efa (B.W, replaces 25f07040: bic r0, r5, #0xf0000000) -> wfm2_cp_orient_rx_bridge
  */
 .syntax unified
 .arch armv7-a
@@ -118,45 +118,15 @@ wfm2_cp_notify_hook:
 .thumb_func
 wfm2_cp_orient_rx_hook:
     ldrb    r0, [r6]
-    cmp     r0, #0xe9
-    beq     .Lltc_tc_rx
-    cmp     r0, #0xe8
-    beq     .Lwfm2_rx
-    cmp     r0, #0xe7
-    beq     .Llenswb_rx
-    cmp     r0, #0xe6
-    bne     1f
+    subs    r0, r0, #0xe6
+    cmp     r0, #3
+    bhi     1f
     push    {r1, r2, r3, r4, ip, lr}
+    adr     r3, .Lrx_tbl
+    ldr     r4, [r3, r0, lsl #2]
     mov     r0, r6
     mov     r1, r5
-    bl      blbt_cp_handle_rx
-    cmp     r0, #0
-    pop     {r1, r2, r3, r4, ip, lr}
-    beq     1f
-    ldr.w   pc, 2f
-.Lltc_tc_rx:
-    push    {r1, r2, r3, r4, ip, lr}
-    mov     r0, r6
-    mov     r1, r5
-    bl      ltc_tc_cp_handle_rx
-    cmp     r0, #0
-    pop     {r1, r2, r3, r4, ip, lr}
-    beq     1f
-    ldr.w   pc, 2f
-.Llenswb_rx:
-    push    {r1, r2, r3, r4, ip, lr}
-    mov     r0, r6
-    mov     r1, r5
-    bl      lenswb_cp_handle_rx
-    cmp     r0, #0
-    pop     {r1, r2, r3, r4, ip, lr}
-    beq     1f
-    ldr.w   pc, 2f
-.Lwfm2_rx:
-    push    {r1, r2, r3, r4, ip, lr}
-    mov     r0, r6
-    mov     r1, r5
-    bl      wfm2_cp_on_orient_msg
+    blx     r4
     cmp     r0, #0
     pop     {r1, r2, r3, r4, ip, lr}
     beq     1f
@@ -165,6 +135,11 @@ wfm2_cp_orient_rx_hook:
     bic     r0, r5, #0xf0000000
     ldr.w   pc, 3f
     .balign 4
+.Lrx_tbl:
+    .word   blbt_cp_handle_rx
+    .word   lenswb_cp_handle_rx
+    .word   wfm2_cp_on_orient_msg
+    .word   ltc_tc_cp_handle_rx
 2:  .word   0x00425f47          /* native free-msg + loop */
 3:  .word   0x00425eff          /* 0x00425efa + 4 | 1 */
 

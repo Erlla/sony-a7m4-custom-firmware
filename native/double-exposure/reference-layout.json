@@ -59,7 +59,10 @@
     "static_binary": true,
     "ext2_single_indirect_limit_bytes": 274432,
     "neon_blend_ops": ["urhadd", "umax", "umin", "uqadd"],
+    "jpeg_encoder_accel": "Fixed-point reciprocal NEON quantization (sqdmulh/sshl, 0 hot udiv, bit-exact), branchless clz bit_size_cat, NEON vld3/raddhn RGB->YCbCr, division-free DDA thumbnail accumulator",
     "zero_lse_atomics": true,
+    "zero_rcpc_insns": true,
+    "zero_printf_core": true,
     "release_no_log_flag": "--no-log"
   },
   "verification": {

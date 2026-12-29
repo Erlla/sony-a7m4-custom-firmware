@@ -48,7 +48,14 @@
     "dispatch_hook_file_offset": "0x1b1784",
     "previous_dispatch_continue_va": "0x201788",
     "lazy_imports": ["codex_mpr_3504_record_v1_1416 (weak GLOB_DAT)", "dlsym (GLOB_DAT from libdl.so.2)"],
-    "ack_wire": {"group": "0x2003", "opcode": "0x7f03", "bytes": 184, "source": "0x805700f9"}
+    "ack_wire": {"group": "0x2003", "opcode": "0x7f03", "bytes": 184, "source": "0x805700f9"},
+    "zero_va_shift_compaction": {
+      "phdr_index": 6,
+      "excised_dead_gap_va": "0x203958..0x28c890",
+      "file_offset_shift": "-0x80000",
+      "flash_saved_bytes": 524288,
+      "vm_saved_bytes": 560952
+    }
   },
   "mpr": {
     "sources": ["native/uncropped-4k60-ff/src/mpr/mpr_r357.S"],

@@ -3,17 +3,17 @@
  * for Sony ILCE-7M4 (6.02) CP (cpapp-b.bin, ARMv7-A Thumb-2, placed in .cp_ext_stream).
  *
  * Ported from Hearts-Ace/sony-a7r5-custom-firmware onto A7M4 verified VAs:
- *   - Exit hook at 0x00982cf0 (strh r0, [r4]; pop {r4, r5, r7, pc}) via 8 B bridge in
- *     permanent-RX .og_cp_gates3 -> lenswb_cp_wb_tramp -> lenswb_cp_on_lens_wb(out_r, out_b).
- *   - Purely lock-free read-only fast path enforcing verified A7M4 AWB BK4 PRM 0x01229218
- *     bounds (+0xd10 = 304 max excl, +0xd12 = 208 min excl -> legal range 209..303).
- *   - OSAL IPC (tag 0xE7, magic "LWBC", FNV-1a-32 at [12..15] with [12..15]=0) multiplexed
- *     inside wfm2_cp_orient_rx_hook (0x00425efa, 0 extra bridge bytes in .cp_ext_text):
- *       op=1 LENS_NOTIFY (CP->AP, 80 B): [3]=has_lens, [8..11]=crc32, [16..79]=name[64]
- *       op=2 SET_WB      (AP->CP, 24 B): [3]=active,   [8..11]=crc32, [16..17]=r_q8, [18..19]=b_q8
- *       op=3 QUERY_LENS  (AP->CP, 16 B): [3]=force
- *   - Boot-zeroed RW state in 0x00117020..0x0011703F (32 B, explicitly zeroed in
- *     k60_mlut_boot_init() -> lenswb_cp_boot_init()).
+ * - Exit hook at 0x00982cf0 (strh r0, [r4]; pop {r4, r5, r7, pc}) via 8 B bridge in
+ * permanent-RX .og_cp_gates3 -> lenswb_cp_wb_tramp -> lenswb_cp_on_lens_wb(out_r, out_b).
+ * - Purely lock-free read-only fast path enforcing verified A7M4 AWB BK4 PRM 0x01229218
+ * bounds (+0xd10 = 304 max excl, +0xd12 = 208 min excl -> legal range 209..303).
+ * - OSAL IPC (tag 0xE7, magic "LWBC", FNV-1a-32 at [12..15] with [12..15]=0) multiplexed
+ * inside wfm2_cp_orient_rx_hook (0x00425efa, 0 extra bridge bytes in .cp_ext_text):
+ * op=1 LENS_NOTIFY (CP->AP, 80 B): [3]=has_lens, [8..11]=crc32, [16..79]=name[64]
+ * op=2 SET_WB (AP->CP, 24 B): [3]=active, [8..11]=crc32, [16..17]=r_q8, [18..19]=b_q8
+ * op=3 QUERY_LENS (AP->CP, 16 B): [3]=force
+ * - Boot-zeroed RW state in 0x00117020..0x0011703F (32 B, explicitly zeroed in
+ * k60_mlut_boot_init -> lenswb_cp_boot_init).
  *
  * Freestanding Thumb-2 C: ZERO .data, ZERO .bss, ZERO libgcc helpers.
  */
@@ -54,14 +54,14 @@
 #define LENSWB_OSAL_MSG_SIZE_VA  0x00acc73du /* u32 (const void *msg) */
 
 struct lenswb_cp_state {
-    uint32_t active_override; /* +0x00: 0 = stock passthrough, 1 = override active */
-    uint32_t active_rb;       /* +0x04: atomic packed (b_q8 << 16) | r_q8 */
-    uint32_t last_crc;        /* +0x08: last successfully notified LensModel IEEE CRC-32 */
-    uint32_t last_has_lens;   /* +0x0C: last successfully notified has_lens (0 or 1) */
-    uint32_t diag_rx_ok;      /* +0x10: valid 0xE7 LWBC frames received */
-    uint32_t diag_notify_ok;  /* +0x14: successful LENS_NOTIFY transmissions */
-    uint32_t diag_set_ok;     /* +0x18: accepted SET_WB commands */
-    uint32_t diag_last_err;   /* +0x1C: last IPC rejection reason (0 = none) */
+    uint32_t active_override; /* 0x00: 0 = stock passthrough, 1 = override active */
+    uint32_t active_rb;       /* 0x04: atomic packed (b_q8 << 16) | r_q8 */
+    uint32_t last_crc;        /* 0x08: last successfully notified LensModel IEEE CRC-32 */
+    uint32_t last_has_lens;   /* 0x0C: last successfully notified has_lens (0 or 1) */
+    uint32_t diag_rx_ok;      /* 0x10: valid 0xE7 LWBC frames received */
+    uint32_t diag_notify_ok;  /* 0x14: successful LENS_NOTIFY transmissions */
+    uint32_t diag_set_ok;     /* 0x18: accepted SET_WB commands */
+    uint32_t diag_last_err;   /* 0x1C: last IPC rejection reason (0 = none) */
 };
 
 _Static_assert(sizeof(struct lenswb_cp_state) == 32u,
@@ -105,8 +105,10 @@ static uint32_t lwb_crc32_ieee(const uint8_t *p, uint32_t n) {
     return ~c;
 }
 
-/* Wire packet FNV-1a-32 checksum over bytes[0..n) with bytes[12..15] treated as 0 */
-static uint32_t lwb_wire_fnv1a(const uint8_t *p, uint32_t n) {
+/* Shared wire packet FNV-1a-32 checksum over bytes[0..n) with bytes[12..15] treated as 0.
+ * Reused across lenswb_cp.c (80/24/16 B), ltc_tc_cp.c (16/32 B), and bulb_timer_cp.c (n=12). */
+__attribute__((noinline))
+uint32_t cp_wire_fnv1a32(const uint8_t *p, uint32_t n) {
     uint32_t h = 2166136261u;
     for (uint32_t i = 0u; i < n; ++i) {
         uint8_t b = (i >= 12u && i < 16u) ? 0u : p[i];
@@ -116,7 +118,7 @@ static uint32_t lwb_wire_fnv1a(const uint8_t *p, uint32_t n) {
     return h;
 }
 
-/* Explicitly zero CP LensWB RW state at cold boot (called from k60_mlut_boot_init()). */
+/* Explicitly zero CP LensWB RW state at cold boot (called from k60_mlut_boot_init). */
 void lenswb_cp_boot_init(void) {
     volatile uint32_t *w = (volatile uint32_t *)(uintptr_t)LENSWB_CP_STATE_VA;
     for (uint32_t i = 0u; i < (sizeof(struct lenswb_cp_state) / 4u); ++i) {
@@ -225,7 +227,7 @@ static uint32_t lwb_send_notify(uint8_t has_lens, uint32_t lens_crc,
     for (uint32_t i = 0u; i < LENSWB_NAME_LEN; ++i) {
         q[16u + i] = name[i];
     }
-    lwb_put32(q + 12u, lwb_wire_fnv1a(q, LENSWB_NOTIFY_LEN));
+    lwb_put32(q + 12u, cp_wire_fnv1a32(q, LENSWB_NOTIFY_LEN));
 
     if (((fn_snd_msg_t)(uintptr_t)LENSWB_OSAL_SND_MSG_VA)(LENSWB_IPC_AP_QUEUE, q) != 0) {
         (void)((fn_vfree_t)(uintptr_t)LENSWB_OSAL_VFREE_VA)(LENSWB_IPC_AP_QUEUE, q);
@@ -309,7 +311,7 @@ uint32_t lenswb_cp_handle_rx(const uint8_t *msg, uint32_t src) {
     }
 
     struct lenswb_cp_state *s = lwb_state();
-    if (msg[1] != LENSWB_IPC_VER || lwb_get32(msg + 12u) != lwb_wire_fnv1a(msg, n)) {
+    if (msg[1] != LENSWB_IPC_VER || lwb_get32(msg + 12u) != cp_wire_fnv1a32(msg, n)) {
         s->diag_last_err = 1u;
         return 1u;
     }

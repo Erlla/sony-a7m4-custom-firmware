@@ -1,18 +1,18 @@
 /*
  * Stage 0 + Stage 1/2 Display Color Calibration AP Bridge & Persistent Manager (AArch64 freestanding).
  *
- * Responsibilities (polled at 50 Hz from og_movie_adapter_tick() once ap_dcal_stage0_enable() is set):
- *   1. Boot / Resume Auto-Load: loads /setting/dcal.bin (712 B, magic 'DCL2', IEEE CRC32),
- *      uploads both LCD (L=0) and EVF (L=2) profiles to CP via CMD 0x4000 'DCAL', and commits live.
- *   2. Native SD Card Auto-Import & Reset (every ~3 s via Sony Fsys_Open/Read/Close/Rename/Remove):
- *      - Checks A:/PRIVATE/DCAL/dcal.bin, B:/PRIVATE/DCAL/dcal.bin, A:/DCAL/dcal.bin, B:/DCAL/dcal.bin:
- *        validates CRC32, atomically persists to /setting/dcal.bin, pushes live to CP, and renames
- *        SD file to *.applied so it imports once cleanly.
- *      - Checks A:/PRIVATE/DCAL/dcal_reset.txt (and B:/ / DCAL/ variants):
- *        removes /setting/dcal.bin, resets CP profiles live to factory, and deletes the reset flag.
- *   3. Live SSH tmpfs Bridge (/tmp_wbshd/dcal.req -> /tmp_wbshd/dcal.rsp):
- *      - Forwards CP ops 1..16 (Stage 0 + Stage 1/2) via Sony's mutex-serialized CMD 0x4000 'DCAL'.
- *      - Handles AP meta ops 0x100..0x104 (reload/save/delete /setting/dcal.bin, query AP state, bypass).
+ * Responsibilities (polled at 50 Hz from og_movie_adapter_tick once ap_dcal_stage0_enable is set):
+ * 1. Boot / Resume Auto-Load: loads /setting/dcal.bin (712 B, magic 'DCL2', IEEE CRC32),
+ * uploads both LCD (L=0) and EVF (L=2) profiles to CP via CMD 0x4000 'DCAL', and commits live.
+ * 2. Native SD Card Auto-Import & Reset (every ~3 s via Sony Fsys_Open/Read/Close/Rename/Remove):
+ * - Checks A:/PRIVATE/DCAL/dcal.bin, B:/PRIVATE/DCAL/dcal.bin, A:/DCAL/dcal.bin, B:/DCAL/dcal.bin:
+ * validates CRC32, atomically persists to /setting/dcal.bin, pushes live to CP, and renames
+ * SD file to *.applied so it imports once cleanly.
+ * - Checks A:/PRIVATE/DCAL/dcal_reset.txt (and B:/ / DCAL/ variants):
+ * removes /setting/dcal.bin, resets CP profiles live to factory, and deletes the reset flag.
+ * 3. Live SSH tmpfs Bridge (/tmp_wbshd/dcal.req -> /tmp_wbshd/dcal.rsp):
+ * - Forwards CP ops 1..16 (Stage 0 + Stage 1/2) via Sony's mutex-serialized CMD 0x4000 'DCAL'.
+ * - Handles AP meta ops 0x100..0x104 (reload/save/delete /setting/dcal.bin, query AP state, bypass).
  *
  * 100% NON-DESTRUCTIVE: ZERO NV Backup writes!
  */
@@ -146,32 +146,38 @@ static int dcal_validate_file(const dcal_file_t *f) {
     return (ap_util_crc32(raw + 16u, DCAL_FILE_SIZE - 16u) == f->crc32) ? 1 : 0;
 }
 
-static int dcal_cp_rpc(uint8_t op, uint32_t arg, uint32_t *out_val) {
+int ap_util_cp_rpc(uint32_t *seq_var, uint32_t tag24, uint8_t op, uint32_t arg,
+                   uint32_t magic, int check_hdr, uint32_t *out_val) {
     uint8_t req[20];
     uint8_t rep[12];
-    for (unsigned i = 0; i < sizeof(req); i++) req[i] = 0;
-    for (unsigned i = 0; i < sizeof(rep); i++) rep[i] = 0;
+    for (unsigned i = 0u; i < sizeof(req); i++) req[i] = 0u;
+    for (unsigned i = 0u; i < sizeof(rep); i++) rep[i] = 0u;
 
-    uint32_t seq = __atomic_add_fetch(&dcal_seq, 1u, __ATOMIC_RELAXED);
+    uint32_t seq = __atomic_add_fetch(seq_var, 1u, __ATOMIC_ACQ_REL);
     /* Match stock appFw.so 0x35f8bb8..0x35f8bd4 & og_fw_sync.c wire header:
-     *   req[0]=5 (AP->CP request), req[1]=0, req[2..3]=0x4000, req[4..7]=0x8000xxxx.
-     *   CP replies with rep[0]=1 (0x40000001), rep[4..7]=req[4..7], rep[8..11]=val. */
-    ap_util_wr16_le(req + 0, 5u);
-    ap_util_wr16_le(req + 2, (uint16_t)OG_CP_IPC_CMD);
-    ap_util_wr32_le(req + 4, 0x80000000u | (seq & 0x7FFFFFFFu));
-    req[8] = 0xFEu;
-    req[9] = 0x44u;  /* 'D' */
-    req[10] = 0x43u; /* 'C' */
+ * req[0]=5 (AP->CP request), req[1]=0, req[2..3]=0x4000, req[4..7]=0x8000xxxx.
+ * CP replies with rep[0]=1 (0x40000001), rep[4..7]=req[4..7], rep[8..11]=val. */
+    req[0] = 5u;
+    ap_util_wr16_le(req + 2u, (uint16_t)OG_CP_IPC_CMD);
+    ap_util_wr32_le(req + 4u, 0x80000000u | (seq & 0x7FFFFFFFu));
+    req[8]  = (uint8_t)(tag24 & 0xFFu);
+    req[9]  = (uint8_t)((tag24 >> 8) & 0xFFu);
+    req[10] = (uint8_t)((tag24 >> 16) & 0xFFu);
     req[11] = op;
-    ap_util_wr32_le(req + 12, arg);
-    ap_util_wr32_le(req + 16, DCAL_CP_MAGIC);
+    ap_util_wr32_le(req + 12u, arg);
+    ap_util_wr32_le(req + 16u, magic);
 
     (void)previous_cp_movie_format(OG_CP_IPC_DEST, req, sizeof(req), OG_CP_IPC_CMD, rep, sizeof(rep));
-    if (ap_util_rd32_le(rep) != 0x40000001u || ap_util_rd32_le(rep + 4) != ap_util_rd32_le(req + 4))
-        return -1;
+    if (check_hdr &&
+        (ap_util_rd32_le(rep) != 0x40000001u || ap_util_rd32_le(rep + 4u) != ap_util_rd32_le(req + 4u)))
+        return 0;
     if (out_val)
-        *out_val = ap_util_rd32_le(rep + 8);
-    return 0;
+        *out_val = ap_util_rd32_le(rep + 8u);
+    return 1;
+}
+
+static int dcal_cp_rpc(uint8_t op, uint32_t arg, uint32_t *out_val) {
+    return ap_util_cp_rpc(&dcal_seq, 0x004344FEu, op, arg, DCAL_CP_MAGIC, 1, out_val) ? 0 : -1;
 }
 
 static int dcal_push_lcd_delta_to_cp(uint32_t master_en, const dcal_profile_t *p, uint32_t dirty) {
@@ -398,7 +404,7 @@ static void dcal_poll_sd_import(int force_notify) {
             if (dcal_read_exact_fsys(path, &dcal_probe_buf, sizeof(dcal_probe_buf)) &&
                 dcal_validate_file(&dcal_probe_buf)) {
                 /* Read-only / write-protected SD card guard: if an identical dcal.bin was already
-                 * imported and Fsys_Rename failed (e.g. lock switch), do not thrash Flash/CP every 3 s. */
+ * imported and Fsys_Rename failed (e.g. lock switch), do not thrash Flash/CP every 3 s. */
                 if (dcal_last_rename_failed != 0u && dcal_sd_profile_valid != 0u &&
                     dcal_bytes_equal(&dcal_sd_profile_buf, &dcal_probe_buf, sizeof(dcal_probe_buf))) {
                     dcal_mb_lock();
@@ -753,7 +759,7 @@ void ap_dcal_stage0_poll(void) {
         dcal_drain_ui_mailbox();
 
     /* 2. Immediate UI-requested SD probe OR gated SD auto-import (instant on boot/STR/drive-change,
-     *    3 s while DCAL UI is open, 30 s conservative fallback in standby; legacy 150-tick when ungated). */
+ * 3 s while DCAL UI is open, 30 s conservative fallback in standby; legacy 150-tick when ungated). */
     if (cp_ready && !suspended && __atomic_load_n(&dcal_reapply_delay, __ATOMIC_ACQUIRE) == 0u) {
         uint32_t probe_req = __atomic_exchange_n(&dcal_sd_probe_req, 0u, __ATOMIC_ACQ_REL);
         if (probe_req) {

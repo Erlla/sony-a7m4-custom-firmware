@@ -1,13 +1,13 @@
 /*
- * CinemaDNG Synchronous 48 kHz 16-bit Stereo BWF WAV Audio Tap (v6.52, AP-only).
+ * CinemaDNG Synchronous 48 kHz 16-bit Stereo BWF WAV Audio Tap (AP-only).
  *
  * Subscribes to ZQ av-cam.bin ADT (0x827F0741) flow[5] FMTCNV splitter (Sony's UAC path),
  * which already receives live 48 kHz LPCM from CP AUDIO_OUT(0) in Movie STBY & CinemaDNG REC
  * independently of MCODEC_0 (isolated DMM unit share refcounts, +0 B CP / +0 B AV-CAM).
  *
  * Strictly compiled with -mcpu=generic-neon-fp_armv8 -mgeneral-regs-only -fpie:
- *   - ZERO NEON/FP, ZERO LSE atomics, ZERO .data, ZERO dynamic relocations.
- *   - All PrFILE2 file I/O executes strictly on cdng_writer_thread (single-writer safety!).
+ * - ZERO NEON/FP, ZERO LSE atomics, ZERO .data, ZERO dynamic relocations.
+ * - All PrFILE2 file I/O executes strictly on cdng_writer_thread (single-writer safety!).
  */
 #ifndef CDNG_AUDIO_H
 #define CDNG_AUDIO_H
@@ -26,8 +26,8 @@
 
 #define CDNG_AUDIO_RING_BYTES      (4u * 1024u * 1024u) /* 4 MiB total mmap (+0 B RAM): [0..2M) SPSC + [2M..4M) 4K-aligned RU stage */
 #define CDNG_AUDIO_SPSC_BYTES      (2u * 1024u * 1024u) /* 2 MiB SPSC PCM ring (~10.92 s @ 192 KB/s) */
-#define CDNG_AUDIO_RU_CHUNK        (2u * 1024u * 1024u) /* v6.67: exact 2,097,152 B (4-cluster PrFILE2 RU) single-call write */
-#define CDNG_AUDIO_STAGE_BATCH     262144u              /* v6.68: 256 KiB (~1.36 s) incremental RAM staging step in RU mode */
+#define CDNG_AUDIO_RU_CHUNK        (2u * 1024u * 1024u) /* exact 2,097,152 B (4-cluster PrFILE2 RU) single-call write */
+#define CDNG_AUDIO_STAGE_BATCH     262144u              /* 256 KiB (~1.36 s) incremental RAM staging step in RU mode */
 #define CDNG_AUDIO_DRAIN_BATCH     196608u              /* 192 KiB (~1.02 s) periodic flush (non-USB/SD mode) */
 
 #define CDNG_AUDIO_STATUS_OFF      0u
@@ -59,6 +59,7 @@ void cdng_audio_reset_session(void);
 void cdng_audio_request_stop(void);
 void cdng_audio_mark_video_start(uint64_t t_vid0_us);
 void cdng_audio_set_orig_datetime(const char *orig_date, const char *orig_time);
+void cdng_audio_set_timecode(uint64_t tc_samples, uint32_t fps_num, uint32_t fps_den, uint8_t df_active);
 
 /* Dedicated ADT flow[5] tap thread (NO PrFILE2 calls, strictly -mgeneral-regs-only) */
 __attribute__((visibility("hidden")))

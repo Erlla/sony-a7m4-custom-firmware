@@ -1276,10 +1276,70 @@ def test_methods_25_to_30_and_sq_direct_rec_updates():
 
     usb_daemon_builder = (ROOT / "native" / "usb-ssd-recording" / "build_usb_ssd_daemon.py").read_text("utf-8")
     assert "--no-log" in usb_daemon_builder and "-DUSB_SSD_NO_LOG" in usb_daemon_builder
+    assert "printf_core" in usb_daemon_builder and "FORBIDDEN_RCPC_PREFIXES" in usb_daemon_builder
     usb_daemon_src = (ROOT / "native" / "usb-ssd-recording" / "usb_ssd_daemon.c").read_text("utf-8")
     assert "USB_SSD_NO_LOG" in usb_daemon_src and "g_xhci_torn_down_at_ms" in usb_daemon_src
     usb_ap_builder_src = (ROOT / "native" / "usb-ssd-recording" / "build_usb_ssd_ap_uxc.py").read_text("utf-8")
     assert "0x58f9118" in usb_ap_builder_src and "0x592c57c" in usb_ap_builder_src
+    assert "-DSTAGE1C_SHARED_UTIL=1" in usb_ap_builder_src and "FORBIDDEN_RCPC_PREFIXES" in usb_ap_builder_src
+    assert (ROOT / "native" / "usb-ssd-recording" / "stage1c_util.h").exists()
+    assert (ROOT / "native" / "usb-ssd-recording" / "stage1c_util.c").exists()
+
+
+def test_footprint_optimizations_jpeg_neon_and_live_cdng_timecode():
+    # 1. Stage 1B BSS-only RW PT_LOAD (p_filesz=0) & MPR zero-VA-shift compaction
+    media_builder = (ROOT / "native" / "usb-ssd-recording" / "build_usb_ssd_media.py").read_text("utf-8")
+    assert "ph_struct.pack(1, 6, rx_off, rw_va, rw_va, 0," in media_builder
+
+    mpr_builder = (OG_DIR / "build_og_mpr.py").read_text("utf-8")
+    assert "compact_libmpr_dead_ph10" in mpr_builder and "--no-compact" in mpr_builder
+    og_manifest = json.loads((OG_DIR / "reference-layout.json").read_text("utf-8"))
+    assert og_manifest["mpr"]["zero_va_shift_compaction"]["flash_saved_bytes"] == 393216
+    assert og_manifest["ap"]["native_bindings"]["native_tc_df_get"] == "0x28f6500"
+
+    # 2. CP 3-tier layered SGC RLE delta, RLE 0x5002 24p delta & unified DDX in .stream
+    cp_builder = (OG_DIR / "build_og_cp_avcam.py").read_text("utf-8")
+    assert "og_5002_24p_delta" in cp_builder and "og_gate_lut_pre_hot_slot" in cp_builder
+    assert "apply_sgc_delta(" in cp_builder and "hsb_opt_dispatch_bridge" in cp_builder
+
+    # 3. 33MP JPEG NEON/fixed-point accel & printf_core-free me_dbl_daemon builder
+    me_jpeg = (ROOT / "native" / "double-exposure" / "daemon" / "me_dbl_jpeg.c").read_text("utf-8")
+    assert "vqdmulhq_s16" in me_jpeg and "vld3q_u8" in me_jpeg and "__builtin_clz" in me_jpeg
+    me_builder = (ROOT / "native" / "double-exposure" / "daemon" / "build_me_dbl_daemon.py").read_text("utf-8")
+    assert "jpeg_accel_audit" in me_builder and "printf_core" in me_builder and "sqdmulh" in me_builder
+
+    # 4. CinemaDNG live camera SMPTE timecode (.WAV BWF+iXML 1.52, .DNG Tag 51043, .SRAW v3)
+    cdng_dir = ROOT / "native" / "cinemadng-raw-video"
+    cdng_fmt = (cdng_dir / "cdng_format.c").read_text("utf-8")
+    cdng_aud = (cdng_dir / "cdng_audio.c").read_text("utf-8")
+    cdng_ap = (cdng_dir / "cdng_ap_bridge.c").read_text("utf-8")
+    assert "cdng_pack_smpte_bcd_u32" in cdng_fmt
+    assert "cdng_audio_set_timecode" in cdng_aud and "iXML" in cdng_aud
+    assert "cdng_cp_get_live_tc" in cdng_ap and "cdng_tc_resolve_frame0" in cdng_ap and "cdng_tc_begin_session" in cdng_ap
+
+    # 5. sraw_to_cdng.py exact SMPTE 12M DF minute-skip & 24h midnight rollover (29.97 DF & 59.94 DF)
+    sraw_py = cdng_dir / "sraw_to_cdng.py"
+    if importlib.util.find_spec("numpy") is not None:
+        sraw_mod = _load_module("sraw_to_cdng_tc", sraw_py)
+        # 29.97p DF non-10th-minute skip: 01:00:59;29 -> 01:01:00;02 -> 01:01:00;03
+        assert list(sraw_mod.encode_smpte_timecode_bytes(0, 30000, 1001, start_tc_packed=0x01005969))[:4] == [0x69, 0x59, 0x00, 0x01]
+        assert list(sraw_mod.encode_smpte_timecode_bytes(1, 30000, 1001, start_tc_packed=0x01005969))[:4] == [0x42, 0x00, 0x01, 0x01]
+        assert list(sraw_mod.encode_smpte_timecode_bytes(2, 30000, 1001, start_tc_packed=0x01005969))[:4] == [0x43, 0x00, 0x01, 0x01]
+        # 29.97p DF 10th-minute (no skip): 01:09:59;29 -> 01:10:00;00 -> 01:10:00;01
+        assert list(sraw_mod.encode_smpte_timecode_bytes(1, 30000, 1001, start_tc_packed=0x01095969))[:4] == [0x40, 0x00, 0x10, 0x01]
+        assert list(sraw_mod.encode_smpte_timecode_bytes(2, 30000, 1001, start_tc_packed=0x01095969))[:4] == [0x41, 0x00, 0x10, 0x01]
+        # 29.97p DF midnight rollover: 23:59:59;29 -> 00:00:00;00
+        assert list(sraw_mod.encode_smpte_timecode_bytes(1, 30000, 1001, start_tc_packed=0x23595969))[:4] == [0x40, 0x00, 0x00, 0x00]
+        # 59.94p DF non-10th-minute skip (drops 00.0, 00.1, 01.0, 01.1)
+        assert list(sraw_mod.encode_smpte_timecode_bytes(0, 60000, 1001, start_tc_packed=0x01005969))[:4] == [0x69, 0x59, 0x00, 0x01]
+        assert list(sraw_mod.encode_smpte_timecode_bytes(1, 60000, 1001, start_tc_packed=0x01005969))[:4] == [0x69, 0x59, 0x00, 0x81]
+        assert list(sraw_mod.encode_smpte_timecode_bytes(2, 60000, 1001, start_tc_packed=0x01005969))[:4] == [0x42, 0x00, 0x01, 0x01]
+        assert list(sraw_mod.encode_smpte_timecode_bytes(3, 60000, 1001, start_tc_packed=0x01005969))[:4] == [0x42, 0x00, 0x01, 0x81]
+        # 59.94p DF 10th-minute (no skip) & midnight rollover
+        assert list(sraw_mod.encode_smpte_timecode_bytes(1, 60000, 1001, start_tc_packed=0x81095969))[:4] == [0x40, 0x00, 0x10, 0x01]
+        assert list(sraw_mod.encode_smpte_timecode_bytes(2, 60000, 1001, start_tc_packed=0x81095969))[:4] == [0x40, 0x00, 0x10, 0x81]
+        assert list(sraw_mod.encode_smpte_timecode_bytes(1, 60000, 1001, start_tc_packed=0xA3595969))[:4] == [0x40, 0x00, 0x00, 0x00]
+
 
 
 

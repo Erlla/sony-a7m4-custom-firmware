@@ -220,8 +220,8 @@ u32 k60_full_output_selector(const u8 *source) {
 
 /*
  * Invoked via Thumb-2 trampoline k60_stream_select (src/hs58k_pipeline_hooks.S):
- *   frame[0..5] = {r0(c), r1(a1), r2(a2), r3(f5), r12, lr}
- *   frame[6..12] = {f6, variant, policy, a7, auxiliary, option, out}
+ * frame[0..5] = {r0(c), r1(a1), r2(a2), r3(f5), r12, lr}
+ * frame[6..12] = {f6, variant, policy, a7, auxiliary, option, out}
  * Returns 1 if handled (result stored in frame[0]), or 0 to unconditionally
  * tail-call stock 0x0042feb5 with original SP, r7, lr=0x00a1e493, r0..r3, and
  * stack args intact (required by R356 Gate 8 provenance check at 0x00112a8e).
@@ -803,19 +803,24 @@ const void *k58_zaf_sgc_table_ptr(void) {
 
 /* ---------------------------------------------------------------------------
  * 6. 0x0882 1:1 SplitEE DDX (private indices 27/28, attr=0, rm=1, zero scratch)
+ * + shared DDX helpers reused by og_cp_ddx.c in cp_ext_res.elf
  * --------------------------------------------------------------------------- */
-static u32 dma_upper_bound(u32 points) {
+__attribute__((noinline))
+u32 cp_ddx_dma_upper(u32 points) {
     u32 logical = ((points + 1u) * 4u + 7u) & ~7u;
     return (logical + 15u) & ~15u;
 }
-static int ddx_obj_ready(u32 a) {
+__attribute__((noinline))
+int cp_ddx_object_ready(u32 a) {
     const volatile u32 *o = (const volatile u32 *)(uintptr_t)a;
-    return o[0x20e8u / 4u] == 0u && o[4] > 0u && o[4] <= 25u && o[5] > 0u && o[5] <= 300u;
+    return (o[0x20e8u / 4u] == 0u && o[4] > 0u && o[4] <= 25u && o[5] > 0u && o[5] <= 300u) ? 1 : 0;
 }
-static int ddx_span_dma(u32 addr, u32 len) {
-    return len <= 2u * DDX_MAX_TABLE_BYTES && addr >= DDX_DMA_LO && addr <= DDX_DMA_HI - len;
+__attribute__((noinline))
+int cp_ddx_span_in_dma(u32 addr, u32 len) {
+    return (len <= 2u * DDX_MAX_TABLE_BYTES && addr >= DDX_DMA_LO && addr <= DDX_DMA_HI - len) ? 1 : 0;
 }
-static int ddx_read_idx0(u32 obj_addr, int allow_empty, u32 *out_ptr, u32 *out_len) {
+__attribute__((noinline))
+int cp_ddx_read_idx0(u32 obj_addr, int allow_empty, u32 *out_ptr, u32 *out_len) {
     const volatile u32 *o = (const volatile u32 *)(uintptr_t)obj_addr;
     u32 ptr = o[2], off = o[2424u / 4u], len = o[2428u / 4u];
     if (off != 0u || (len & 7u) || len > DDX_MAX_TABLE_BYTES) return 0;
@@ -824,14 +829,14 @@ static int ddx_read_idx0(u32 obj_addr, int allow_empty, u32 *out_ptr, u32 *out_l
         *out_ptr = 0u; *out_len = 0u;
         return 1;
     }
-    if ((ptr & 3u) || !ddx_span_dma(ptr, len)) return 0;
+    if ((ptr & 3u) || !cp_ddx_span_in_dma(ptr, len)) return 0;
     *out_ptr = ptr; *out_len = len;
     return 1;
 }
 static int ddx_read_sources(u32 ptr[2], u32 len[2]) {
-    if (!ddx_obj_ready(K58_DDX_FACTORY_OBJ) || !ddx_obj_ready(K58_DDX_USER_OBJ)) return 1;
-    if (!ddx_read_idx0(K58_DDX_FACTORY_OBJ, 0, &ptr[0], &len[0]) ||
-        !ddx_read_idx0(K58_DDX_USER_OBJ, 1, &ptr[1], &len[1]))
+    if (!cp_ddx_object_ready(K58_DDX_FACTORY_OBJ) || !cp_ddx_object_ready(K58_DDX_USER_OBJ)) return 1;
+    if (!cp_ddx_read_idx0(K58_DDX_FACTORY_OBJ, 0, &ptr[0], &len[0]) ||
+        !cp_ddx_read_idx0(K58_DDX_USER_OBJ, 1, &ptr[1], &len[1]))
         return 2;
     return 0;
 }
@@ -896,14 +901,14 @@ static void k58_ddx_build_side_once(struct k58_ddx_runtime *rt, u32 side_idx,
         if (k58_ddx_scan_or_emit((const u32 *)(uintptr_t)ptr[k], len[k], w, 0, 0, 0, &n) != 0) {
             err = 3u; goto fail;
         }
-        cap[k] = dma_upper_bound(n);
+        cap[k] = cp_ddx_dma_upper(n);
     }
     u32 total_cap = cap[0] + cap[1];
     if (total_cap > DDX_MAX_TABLE_BYTES) { err = 4u; goto fail; }
     out_mem = k60_native_alloc(total_cap + 16u);
     if (!out_mem) { err = 5u; goto fail; }
     u32 out_base = ((u32)(uintptr_t)out_mem + 15u) & ~15u;
-    if (!ddx_span_dma(out_base, total_cap) ||
+    if (!cp_ddx_span_in_dma(out_base, total_cap) ||
         (len[0] && !(out_base + total_cap <= ptr[0] || ptr[0] + len[0] <= out_base)) ||
         (len[1] && !(out_base + total_cap <= ptr[1] || ptr[1] + len[1] <= out_base))) {
         err = 6u; goto fail;
@@ -952,7 +957,7 @@ void k58_ddx_try_select(struct k58_ddx_desc *d, const u8 *info, const struct k58
     if (w->x < 0 || w->y < 0 || !w->w || !w->h || (w->x & 3) ||
         (u32)w->x + w->w > 7032u || (u32)w->y + w->h > 4688u)
         return;
-    if (!ddx_obj_ready(K58_DDX_FACTORY_OBJ) || !ddx_obj_ready(K58_DDX_USER_OBJ)) return;
+    if (!cp_ddx_object_ready(K58_DDX_FACTORY_OBJ) || !cp_ddx_object_ready(K58_DDX_USER_OBJ)) return;
     struct hs58k_state *st_all = state();
     if (!st_all) return;
     struct k58_ddx_runtime *rt = &st_all->ddx_58k;

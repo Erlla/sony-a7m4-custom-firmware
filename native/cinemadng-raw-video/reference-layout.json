@@ -32,7 +32,7 @@
       }
     },
     "sidecars": {
-      "audio": "48 kHz 16-bit stereo BWF .WAV (ADT 0x827F0741 flow[5] tap; MI Shoe 24-bit downconverted to 16-bit LE; MAP_POPULATE pre-faulted 4 MiB SPSC ring, 256 KiB 64-bit GPR staging batch; 2 MiB SPSC + 2 MiB RU-aligned slab on USB SSD)",
+      "audio": "48 kHz 16-bit stereo BWF .WAV with live camera SMPTE timecode (64-bit 48 kHz bext.TimeReferenceLow/High + word-aligned iXML 1.52 chunk carved from JUNK keeping 'data' at offset 4088 and PCM at 4096 B; legacy JUNK(3434) bit-identical when TC unavailable; ADT 0x827F0741 flow[5] tap; MI Shoe 24-bit downconverted to 16-bit LE; MAP_POPULATE pre-faulted 4 MiB SPSC ring, 256 KiB 64-bit GPR staging batch; 2 MiB SPSC + 2 MiB RU-aligned slab on USB SSD)",
       "gyro": "2000 Hz Gyroflow v1.3 .gcsv + inline FRM3/tail gyro (CP Mlog 10-slot ring @ 0x01a6167c, VSYNC-locked, 1 MiB / 16 s defer ring; 4 MiB 2x2 MiB RU-aligned double-half ring on USB SSD)"
     }
   },
@@ -68,8 +68,8 @@
       "0x0043b54c": {"bridge": "cdng_bridge_frame_done", "purpose": "Post-L1 Step 2 StartL2 frame publish + 608 B ring & Mlog cache clean"},
       "0x0043af50": {"bridge": "cdng_bridge_enc_type", "purpose": "Unconditional Movie ENC_TYPE 15 -> 16 (B2R=ON clean preview) + TDL2 guard"},
       "0x00a1e628": {"bridge": "cdng_gate_stby_fr", "purpose": "ComputeRequestedShutCycle FORCER #2 50p/60p unlock (CDNG_FLAG_HIGH_FR)"},
-      "0x003042e8": {"bridge": "cdng_cmd4000_main_bridge", "purpose": "CMD 0x4000 CDNG main dispatcher (chained after HSB)"},
-      "0x0030c414": {"bridge": "cdng_cmd4000_pre_bridge", "purpose": "CMD 0x4000 CDNG pre-check dispatcher"}
+      "0x003042e8": {"bridge": "cdng_cmd4000_main_tramp", "purpose": "CMD 0x4000 CDNG main dispatcher (chained after HSB)"},
+      "0x0030c414": {"bridge": "cdng_cmd4000_pre_tramp", "purpose": "CMD 0x4000 CDNG pre-check dispatcher"}
     }
   },
   "ap": {
@@ -112,6 +112,12 @@
       "route_b_exfat_aio": "Zero-copy direct /dev/sda O_DIRECT Linux AIO (QD=28, 4-chunk FIFO sub-waves, 44 MiB O_DIRECT RAM reserve -> 3-slot 7K OG / 5-slot 5.8K 50p, clean ENOSPC cdng_wring_eos drain) for exFAT .SRAW v3 (auto-fallback to PrFILE2 on FAT32/non-standard geometry)",
       "upin_pinned_wring_dng": "libInfraMediaCommon.so .text.upin_abi @ 0x00080200 (UPIN) zero-copy cross-file async DNG (QD=24..28 sliding-window, 4 KiB USB_PIN_AIO_MIN_BYTES sub-2MiB RU-split pass-through, 0x0239c0 VPG pgMode preservation, 48 MiB O_DIRECT RAM reserve -> 7-8 slots, O(1) Fsys_Open 0x206 fast-create in fresh clip dirs)",
       "prfile2_internal": "Sony libInfraFsys.so single-writer backend honoring Rec. Media Settings (native_movie_rec_media_get @ 0x28f54c0) across Slot 1 CFexpress Type A / Slot 2 SD / USB SSD (64 MiB reserve)"
+    },
+    "live_smpte_timecode": {
+      "cp_ipc": "Boot-once cdng_tc_qid + cdng_cp_get_live_tc() (0xE9 'LTCT' GET_TC IPC to 0x90030001 with pre-drain, 4x stale-seq retry, 80 ms timeout & PRM 0x028f6500 DF read)",
+      "frame0_resolution": "cdng_tc_resolve_frame0() (Free Run VSYNC delta advance vs Rec Run exact preserve + cross-FPS scaling) & unconditional cdng_tc_begin_session() before Route B pre-open",
+      "smpte_bcd_encoder": "Shared cdng_pack_smpte_bcd_u32() implementing SMPTE 12M DF bit 6 (0x40, gated on fps_den==1001) & non-10th-minute skip + ST 12-2 50/59.94/60p half-rate bit 7 (0x80) + 24h rollover across all 10 rate/DF modes",
+      "targets": [".DNG Tag 51043 (TimeCodes)", ".SRAW v3 header (+100 BCD TC / +104 bext_time_ref)", ".WAV BWF bext TimeReferenceLow/High + iXML 1.52 chunk", "sraw_to_cdng.py exact SMPTE 12M DF minute-skip"]
     },
     "power_and_lifecycle": {
       "apo_inhibit": "Inhibits UPM_TSK_MSS (0x80920865 / MSS_CMD_STOP 0x00920203) & k_psave_api (0x80920572 / 0x00920114 psave_id={0,1,3,4}) before CP arm and symmetrically releases after stop/teardown",

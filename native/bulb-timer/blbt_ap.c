@@ -3,29 +3,30 @@
  * ("BULB定时器设置", 2..900 s) on Sony ILCE-7M4 (6.02, Stage 1C PH[28] RX / PH[29] RW).
  *
  * Strict constraints:
- *   - Compiled via build_stage1c.py COMPILE_FLAGS (-target aarch64-freestanding-none
- *     -mno-outline-atomics -mstrict-align -fpie -Os -ffreestanding -fno-builtin
- *     -fno-stack-protector); 0 .data, 0 relocs, 0 ARMv8.1 LSE atomics, 0 libc, 0 new threads.
- *   - Verified A7M4 PRM getters, recursive PRM lock/notify & value polarities (appFw.so):
- *       * Stock PRM lock / unlock      : 0x02ee71e8 / 0x02ee6ec4 (recursive mutex; x0 unused)
- *       * Stock PRM change notify      : 0x0256d4ec(prm_id) (invoked under 0x02ee71e8)
- *       * PRM 0x065e Bulb Timer On/Off : 0x028f6eb0 (0x07fee298), 0 = ON, 1 = OFF
- *       * PRM 0x23d7 Bulb Timer Sec    : 0x0291fa0c (0x08074c58), u32 2..900
- *       * PRM 0x0604 Silent Mode       : 0x028f60a0 (0x07fed5d0), 0 = ON (block), 1 = OFF
- *       * PRM 0x060a Shutter Type      : 0x028f6190 (0x07fed690), 0 = Mech, 1 = Elec (block), 2 = Auto
- *       * PRM 0x05e3 Drive Mode        : 0x028f5b78 (0x07fed138), me_dbl_is_cont_burst_mode()
+ * - Compiled via build_usb_ssd_ap_uxc.py COMPILE_FLAGS (-target aarch64-freestanding-none
+ * -mno-outline-atomics -mstrict-align -fpie -Os -ffreestanding -fno-builtin
+ * -fno-stack-protector); 0 .data, 0 relocs, 0 ARMv8.1 LSE atomics, 0 libc, 0 new threads.
+ * - Verified A7M4 PRM getters, recursive PRM lock/notify & value polarities (appFw.so):
+ * * Stock PRM lock / unlock : 0x02ee71e8 / 0x02ee6ec4 (recursive mutex; x0 unused)
+ * * Stock PRM change notify : 0x0256d4ec(prm_id) (invoked under 0x02ee71e8)
+ * * PRM 0x065e Bulb Timer On/Off : 0x028f6eb0 (0x07fee298), 0 = ON, 1 = OFF
+ * * PRM 0x23d7 Bulb Timer Sec : 0x0291fa0c (0x08074c58), u32 2..900
+ * * PRM 0x0604 Silent Mode : 0x028f60a0 (0x07fed5d0), 0 = ON (block), 1 = OFF
+ * * PRM 0x060a Shutter Type : 0x028f6190 (0x07fed690), 0 = Mech, 1 = Elec (block), 2 = Auto
+ * * PRM 0x05e3 Drive Mode : 0x028f5b78 (0x07fed138), me_dbl_is_cont_burst_mode
  *
  * Lock hierarchy (strictly acyclic — NEVER nest sleeping locks inside spinlocks):
- *   - io_lock  (try-lock) -> g_blbt.lock (leaf spinlock; NEVER held across VFS syscalls)
- *   - ipc_lock (try-lock) -> g_blbt.lock OR stock PRM lock 0x02ee71e8 (never nested together)
- *   - stock PRM lock 0x02ee71e8 -> 0x0256d4ec(0x065e) (exact stock 0x025d403c..b8 discipline)
+ * - io_lock (try-lock) -> g_blbt.lock (leaf spinlock; NEVER held across VFS syscalls)
+ * - ipc_lock (try-lock) -> g_blbt.lock OR stock PRM lock 0x02ee71e8 (never nested together)
+ * - stock PRM lock 0x02ee71e8 -> 0x0256d4ec(0x065e) (exact stock 0x025d403c..b8 discipline)
  */
 #include "blbt_ap.h"
+#include "stage1c_util.h"
 #include <stddef.h>
 #include <stdint.h>
 
 /* =========================================================================
- * 1. External Bindings (resolved PC-relatively via build_stage1c.py; 0 GOT)
+ * 1. External Bindings (resolved PC-relatively via build_usb_ssd_ap_uxc.py; 0 GOT)
  * ========================================================================= */
 #pragma GCC visibility push(hidden)
 
@@ -47,8 +48,6 @@ extern const volatile uint32_t *blbt_stock_silent_mode_get(void);  /* 0x028f60a0
 extern const volatile uint32_t *blbt_stock_shutter_type_get(void); /* 0x028f6190: PRM 0x060a (0=Mech,1=Elec,2=Auto) */
 
 /* Native Caution / MenuDB anchors & Stage 1C chains */
-extern void     native_inhibit_caution_set(void *mgr, const uint16_t *cid);              /* 0x019225e4 */
-extern void    *native_caution_mgr_ptr;                                                  /* 0x075aabb8 */
 extern uint8_t  blbt_menu_01bd_leaf_va;                                                  /* 0x059069f0 */
 extern int      blbt_stock_01bd_disabled(void);                                          /* 0x01c6a814 */
 extern uint32_t prev_blbt_is_item_disabled_direct(void *menu_db, uint32_t pub_id);       /* 0x01c0e334 */
@@ -66,23 +65,8 @@ extern uint32_t me_dbl_ap_get_mode(void);
 #pragma GCC visibility pop
 
 /* =========================================================================
- * 2. Direct Linux AArch64 Syscalls & Caution Table (Zero Pointers -> 0 Relocs)
+ * 2. Caution Table (Zero Pointers -> 0 Relocs; VFS helpers via stage1c_util)
  * ========================================================================= */
-#define BLBT_NR_UNLINKAT        35L
-#define BLBT_NR_RENAMEAT        38L
-#define BLBT_NR_OPENAT          56L
-#define BLBT_NR_CLOSE           57L
-#define BLBT_NR_READ            63L
-#define BLBT_NR_WRITE           64L
-#define BLBT_NR_FSYNC           82L
-
-#define BLBT_AT_FDCWD           (-100L)
-#define BLBT_O_RDONLY           0L
-#define BLBT_O_WRONLY           1L
-#define BLBT_O_CREAT            0100L
-#define BLBT_O_TRUNC            01000L
-#define BLBT_O_CLOEXEC          02000000L
-
 #define BLBT_CAUTION_NONE       0u
 #define BLBT_CAUTION_DBL_EXP    1u
 #define BLBT_CAUTION_CONT_BURST 2u
@@ -93,32 +77,6 @@ static const uint32_t blbt_caution_sids[3][4] = {
     { BLBT_SID_CAUTION_CONT_BURST, BLBT_SID_EMPTY, BLBT_SID_EMPTY, BLBT_SID_EMPTY }, /* 2: Continuous Burst */
     { BLBT_SID_CAUTION_DISABLED,   BLBT_SID_EMPTY, BLBT_SID_EMPTY, BLBT_SID_EMPTY }, /* 3: Silent / E-Shutter / Stock */
 };
-
-static inline long blbt_sys1(long nr, long a0) {
-    register long x8 __asm__("x8") = nr;
-    register long x0 __asm__("x0") = a0;
-    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8) : "memory");
-    return x0;
-}
-
-static inline long blbt_sys3(long nr, long a0, long a1, long a2) {
-    register long x8 __asm__("x8") = nr;
-    register long x0 __asm__("x0") = a0;
-    register long x1 __asm__("x1") = a1;
-    register long x2 __asm__("x2") = a2;
-    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2) : "memory");
-    return x0;
-}
-
-static inline long blbt_sys4(long nr, long a0, long a1, long a2, long a3) {
-    register long x8 __asm__("x8") = nr;
-    register long x0 __asm__("x0") = a0;
-    register long x1 __asm__("x1") = a1;
-    register long x2 __asm__("x2") = a2;
-    register long x3 __asm__("x3") = a3;
-    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2), "r"(x3) : "memory");
-    return x0;
-}
 
 /* =========================================================================
  * 3. Zero-Initialized .bss State (PH[29] RW)
@@ -170,74 +128,16 @@ static inline void blbt_lock_release(void) {
 
 /* =========================================================================
  * 4. Serialized Atomic eMMC Persistence (/setting/BULB_TIMER.BIN)
- *    Single-writer serialized via io_lock (non-blocking try-lock + cfg_gen
- *    re-check loop + tick_worker persist_dirty flush -> zero BULB_TIMER.NEW
- *    race, zero stale overwrite, zero priority inversion).
+ * Single-writer serialized via io_lock (non-blocking try-lock + cfg_gen
+ * re-check loop + tick_worker persist_dirty flush -> zero BULB_TIMER.NEW
+ * race, zero stale overwrite, zero priority inversion).
  * ========================================================================= */
-static void blbt_unlink_vfs(const char *path) {
-    (void)blbt_sys3(BLBT_NR_UNLINKAT, BLBT_AT_FDCWD, (long)path, 0L);
-}
-
-static int blbt_write_atomic_vfs(const char *tmp_path, const char *dst_path,
-                                 const char *sync_dir, const void *buf, size_t len) {
-    long fd = blbt_sys4(BLBT_NR_OPENAT, BLBT_AT_FDCWD, (long)tmp_path,
-                        BLBT_O_WRONLY | BLBT_O_CREAT | BLBT_O_TRUNC | BLBT_O_CLOEXEC, 0600L);
-    if (fd < 0L) return 0;
-    const uint8_t *src = (const uint8_t *)buf;
-    size_t sent = 0u;
-    while (sent < len) {
-        long w = blbt_sys3(BLBT_NR_WRITE, fd, (long)(src + sent), (long)(len - sent));
-        if (w <= 0L) {
-            (void)blbt_sys1(BLBT_NR_CLOSE, fd);
-            blbt_unlink_vfs(tmp_path);
-            return 0;
-        }
-        sent += (size_t)w;
-    }
-    long sy = blbt_sys1(BLBT_NR_FSYNC, fd);
-    long cl = blbt_sys1(BLBT_NR_CLOSE, fd);
-    if (sy != 0L || cl != 0L ||
-        blbt_sys4(BLBT_NR_RENAMEAT, BLBT_AT_FDCWD, (long)tmp_path,
-                  BLBT_AT_FDCWD, (long)dst_path) < 0L) {
-        blbt_unlink_vfs(tmp_path);
-        return 0;
-    }
-    if (sync_dir) {
-        long dfd = blbt_sys4(BLBT_NR_OPENAT, BLBT_AT_FDCWD, (long)sync_dir,
-                             BLBT_O_RDONLY | BLBT_O_CLOEXEC, 0L);
-        if (dfd >= 0L) {
-            (void)blbt_sys1(BLBT_NR_FSYNC, dfd);
-            (void)blbt_sys1(BLBT_NR_CLOSE, dfd);
-        }
-    }
-    return 1;
-}
-
-static int blbt_read_exact_vfs(const char *path, uint8_t *buf, size_t exact_len) {
-    long fd = blbt_sys4(BLBT_NR_OPENAT, BLBT_AT_FDCWD, (long)path,
-                        BLBT_O_RDONLY | BLBT_O_CLOEXEC, 0L);
-    if (fd < 0L) return 0;
-    size_t got = 0u;
-    while (got < exact_len) {
-        long r = blbt_sys3(BLBT_NR_READ, fd, (long)(buf + got), (long)(exact_len - got));
-        if (r <= 0L) {
-            (void)blbt_sys1(BLBT_NR_CLOSE, fd);
-            return 0;
-        }
-        got += (size_t)r;
-    }
-    uint8_t extra = 0u;
-    long more = blbt_sys3(BLBT_NR_READ, fd, (long)&extra, 1L);
-    (void)blbt_sys1(BLBT_NR_CLOSE, fd);
-    return (got == exact_len && more == 0L) ? 1 : 0;
-}
-
 static void blbt_persist_try_sync(void) {
     int ok;
 retry_io:
     if (__atomic_exchange_n(&g_blbt.io_lock, 1u, __ATOMIC_ACQ_REL) != 0u) {
         /* Active writer holds io_lock and will loop on cfg_gen mismatch, or tick_worker
-         * will flush persist_dirty on the next tick. Zero spin / zero BULB_TIMER.NEW race! */
+ * will flush persist_dirty on the next tick. Zero spin / zero BULB_TIMER.NEW race! */
         return;
     }
     ok = 1;
@@ -256,9 +156,13 @@ retry_io:
         blbt_lock_release();
 
         uint8_t raw[BLBT_CFG_SIZE];
-        blbt_encode_cfg(raw, c_en, c_sec);
-        if (!blbt_write_atomic_vfs(BLBT_CFG_TMP_PATH, BLBT_CFG_PATH,
-                                   BLBT_SETTING_DIR, raw, sizeof(raw))) {
+        blbt_wr32_le(raw + 0u, BLBT_MAGIC);
+        blbt_wr16_le(raw + 4u, (uint16_t)BLBT_CFG_VER);
+        blbt_wr16_le(raw + 6u, (uint16_t)c_en);
+        blbt_wr32_le(raw + 8u, c_sec);
+        blbt_wr32_le(raw + 12u, s1c_fnv1a32_skip12(raw, 12u));
+        if (!s1c_write_atomic_vfs(BLBT_CFG_TMP_PATH, BLBT_CFG_PATH,
+                                  BLBT_SETTING_DIR, raw, sizeof(raw), 0600L)) {
             __atomic_store_n(&g_blbt.persist_dirty, 1u, __ATOMIC_RELEASE);
             ok = 0;
             break;
@@ -285,7 +189,7 @@ retry_io:
 /* =========================================================================
  * 5. Runtime Mutual Exclusion & Blocking Predicates
  * ========================================================================= */
-/* Non-Double-Exposure blockers (used by blbt_is_enabled() so me_dbl_disabled_reason()
+/* Non-Double-Exposure blockers (used by blbt_is_enabled so me_dbl_disabled_reason
  * never recurses and Double Exposure is NEVER deadlocked in Electronic / Silent mode). */
 static int blbt_blocked_non_medbl(void) {
     /* 1. Silent Mode ON (PRM 0x0604 @ 0x028f60a0: 0 = ON, 1 = OFF; forces E-Shutter) */
@@ -301,7 +205,7 @@ static int blbt_blocked_non_medbl(void) {
     }
 
     /* 3. Drive Mode is Continuous / Burst / Bracket (PRM 0x05e3 @ 0x028f5b78;
-     *    allows Single Shooting 0 & Self-Timer Single 5 [2s/5s/10s]) */
+ * allows Single Shooting 0 & Self-Timer Single 5 [2s/5s/10s]) */
     if (me_dbl_is_cont_burst_mode() != 0) {
         return 1;
     }
@@ -351,7 +255,7 @@ static inline uint32_t blbt_compute_eff_en(uint32_t user_en) {
 
 /* =========================================================================
  * 6. Synchronized PRM 0x065e/0x23d7 Writes (0x02ee71e8 + 0x0256d4ec)
- *    & Strictly Ordered AP -> CP OSAL IPC Sender (0xE6 "BLBT", 16 B)
+ * & Strictly Ordered AP -> CP OSAL IPC Sender (0xE6 "BLBT", 16 B)
  * ========================================================================= */
 static int blbt_send_ipc(uint8_t op, uint8_t en, uint16_t sec) {
     uint8_t *msg = NULL;
@@ -359,7 +263,14 @@ static int blbt_send_ipc(uint8_t op, uint8_t en, uint16_t sec) {
         return 0;
     }
     ap_plt_osal_set_src(msg, BLBT_IPC_AP_QUEUE);
-    blbt_encode_ipc(msg, op, en, sec);
+    msg[0] = (uint8_t)BLBT_IPC_TAG;
+    msg[1] = (uint8_t)BLBT_IPC_VER;
+    msg[2] = op;
+    msg[3] = en ? 1u : 0u;
+    blbt_wr32_le(msg + 4u, BLBT_MAGIC);
+    blbt_wr16_le(msg + 8u, sec);
+    blbt_wr16_le(msg + 10u, 0u);
+    blbt_wr32_le(msg + 12u, s1c_fnv1a32_skip12(msg, 12u));
     if (ap_plt_osal_send(BLBT_IPC_CP_QUEUE, msg) != 0) {
         (void)ap_plt_osal_free(BLBT_IPC_CP_QUEUE, msg);
         return 0;
@@ -388,8 +299,8 @@ static void blbt_write_stock_prm_065e(uint32_t eff_en, uint32_t user_en) {
         }
     }
     /* Track BOTH .act (effective) and .set (user) values INSIDE 0x02ee71e8 so blbt_tick_poll
-     * distinguishes our blocked-state shadow write (.act=1, .set=0) from an external MR1..3
-     * Recall=OFF or Camera Settings Reset (.set=1, .act=1)! */
+ * distinguishes our blocked-state shadow write (.act=1, .set=0) from an external MR1..3
+ * Recall=OFF or Camera Settings Reset (.set=1, .act=1)! */
     __atomic_store_n(&g_blbt.last_written_065e, prm_act, __ATOMIC_RELEASE);
     __atomic_store_n(&g_blbt.last_written_065e_set, prm_set, __ATOMIC_RELEASE);
     __atomic_store_n(&g_blbt.last_065e_valid, 1u, __ATOMIC_RELEASE);
@@ -425,7 +336,7 @@ static int blbt_ipc_drain(void) {
 retry_ipc:
     if (__atomic_exchange_n(&g_blbt.ipc_lock, 1u, __ATOMIC_ACQ_REL) != 0u) {
         /* Active sender holds ipc_lock and will loop to deliver our pending cancel/sync_gen
-         * (or tick_worker will retry). Zero spin / zero priority inversion! */
+ * (or tick_worker will retry). Zero spin / zero priority inversion! */
         return 0;
     }
     ok = 1;
@@ -462,8 +373,8 @@ retry_ipc:
         }
 
         /* Mirror effective state into live .act and user intent into .set (+ notify if .act changed)
-         * BEFORE IPC so S2 release, countdown UI, LiveView OSD, and MID 0x01bd see effective OFF
-         * while blocked, yet .set preserves user intent for MR Recall / Reset detection! */
+ * BEFORE IPC so S2 release, countdown UI, LiveView OSD, and MID 0x01bd see effective OFF
+ * while blocked, yet .set preserves user intent for MR Recall / Reset detection! */
         blbt_write_stock_prm_065e(eff_en, user_en);
 
         if (!blbt_send_ipc((uint8_t)BLBT_OP_SET, (uint8_t)eff_en, (uint16_t)sec)) {
@@ -499,8 +410,8 @@ retry_ipc:
 
 /* =========================================================================
  * 7. Stock Sequence Stub Hooks (0x035e7aa0 & 0x035e7aa8)
- *    Verified caller stack: 0x032320a0..ec (releases 0x02ee6ec4 before enqueue)
- *    -> 0x03517ff4 -> 0x035a350c -> 0x035e7aa0 (0x02ee71e8 NOT held at entry).
+ * Verified caller stack: 0x032320a0..ec (releases 0x02ee6ec4 before enqueue)
+ * -> 0x03517ff4 -> 0x035a350c -> 0x035e7aa0 (0x02ee71e8 NOT held at entry).
  * ========================================================================= */
 __attribute__((visibility("default")))
 void blbt_ap_set_bulb_timer_hook(const blbt_seq_req_t *req, uint32_t *out_err) {
@@ -568,12 +479,18 @@ static void blbt_cold_boot_init(void) {
     uint32_t loaded_sec = BLBT_SEC_DEFAULT;
     uint32_t loaded_ok  = 0u;
 
-    if (blbt_read_exact_vfs(BLBT_CFG_PATH, raw, sizeof(raw)) &&
-        blbt_decode_cfg(raw, &loaded_en, &loaded_sec)) {
-        loaded_ok = 1u;
-    } else {
-        loaded_en  = 0u;
-        loaded_sec = BLBT_SEC_DEFAULT;
+    if (s1c_read_vfs_exact(BLBT_CFG_PATH, raw, sizeof(raw))) {
+        uint32_t magic = blbt_rd32_le(raw + 0u);
+        uint16_t ver   = blbt_rd16_le(raw + 4u);
+        uint16_t en    = blbt_rd16_le(raw + 6u);
+        uint32_t sec   = blbt_rd32_le(raw + 8u);
+        uint32_t fnv   = blbt_rd32_le(raw + 12u);
+        if (magic == BLBT_MAGIC && ver == BLBT_CFG_VER && en <= 1u &&
+            s1c_fnv1a32_skip12(raw, 12u) == fnv) {
+            loaded_en  = (uint32_t)en;
+            loaded_sec = blbt_clamp_sec(sec);
+            loaded_ok  = 1u;
+        }
     }
 
     blbt_lock_acquire();
@@ -621,8 +538,8 @@ void blbt_tick_poll(void) {
     }
 
     /* Observe external live PRM 0x065e (Setting Reset / MR Recall) & PRM 0x23d7
-     * (scr 0x96 OK / MR Recall) under stock PRM lock 0x02ee71e8 / 0x02ee6ec4.
-     * Pure-RAM check: 0 eMMC I/O and 0 IPC when unchanged! */
+ * (scr 0x96 OK / MR Recall) under stock PRM lock 0x02ee71e8 / 0x02ee6ec4.
+ * Pure-RAM check: 0 eMMC I/O and 0 IPC when unchanged! */
     uint32_t ext_065e_changed = 0u;
     uint32_t ext_user_en      = 0u;
     uint32_t live_sec         = 0u;
@@ -639,7 +556,7 @@ void blbt_tick_poll(void) {
 
         if (sh_en && *sh_en <= 1u && *sh_en != last_set) {
             /* Authoritative .set change (MR1..3 Recall / Camera Settings Reset / stock menu),
-             * detected EVEN while blocked (.act == 1 == last_act, .set 0 -> 1)! */
+ * detected EVEN while blocked (.act == 1 == last_act, .set 0 -> 1)! */
             uint32_t cur_set = *sh_en;
             __atomic_store_n(&g_blbt.last_written_065e_set, cur_set, __ATOMIC_RELEASE);
             if (p_en && *p_en <= 1u) {
@@ -692,7 +609,7 @@ void blbt_tick_poll(void) {
     }
 
     /* Pure-RAM check (0 I/O): detect initial sync, Warm Resume, MR/Reset, duration change,
-     * cancel, or external state change (Silent / Electronic / Cont. Burst / Double Exposure) */
+ * cancel, or external state change (Silent / Electronic / Cont. Burst / Double Exposure) */
     uint32_t user_en   = __atomic_load_n(&g_blbt.user_en, __ATOMIC_ACQUIRE);
     uint32_t sec       = blbt_clamp_sec(__atomic_load_n(&g_blbt.sec, __ATOMIC_ACQUIRE));
     uint32_t eff_en    = blbt_compute_eff_en(user_en);
@@ -785,19 +702,6 @@ void blbt_force_disable_for_me_dbl(void) {
     (void)blbt_ipc_drain();
 }
 
-static int blbt_trigger_inhibit_caution(uint32_t reason) {
-    void *mgr = native_caution_mgr_ptr;
-    if (!mgr || reason < BLBT_CAUTION_DBL_EXP || reason > BLBT_CAUTION_DISABLED) {
-        return 0;
-    }
-    uint16_t cid = (uint16_t)BLBT_INHIBIT_CAUTION_ID;
-    /* Clear downstream shared 0x0395 owners (usb + main) and reset mgr+0x18 if active */
-    prev_blbt_inhibit_caution_clear(mgr, (uint32_t)cid);
-    __atomic_store_n(&g_blbt.caution_reason, reason, __ATOMIC_RELEASE);
-    native_inhibit_caution_set(mgr, &cid);
-    return 1;
-}
-
 __attribute__((visibility("default")))
 int blbt_check_leaf_disabled_caution(const void *leaf) {
     if (!leaf) {
@@ -806,8 +710,8 @@ int blbt_check_leaf_disabled_caution(const void *leaf) {
     }
     if (leaf == (const void *)&blbt_menu_01bd_leaf_va) {
         uint32_t reason = blbt_disabled_reason(1);
-        if (reason != BLBT_CAUTION_NONE) {
-            return blbt_trigger_inhibit_caution(reason);
+        if (reason >= BLBT_CAUTION_DBL_EXP && reason <= BLBT_CAUTION_DISABLED) {
+            return s1c_trigger_inhibit_caution(&g_blbt.caution_reason, reason);
         }
         __atomic_store_n(&g_blbt.caution_reason, BLBT_CAUTION_NONE, __ATOMIC_RELEASE);
         return 0;
@@ -858,16 +762,6 @@ uint32_t blbt_diag_get_sec(void) {
 }
 
 __attribute__((visibility("default")))
-uint32_t blbt_diag_get_last_cp_en(void) {
-    return __atomic_load_n(&g_blbt.last_cp_en, __ATOMIC_ACQUIRE);
-}
-
-__attribute__((visibility("default")))
-uint32_t blbt_diag_get_last_cp_sec(void) {
-    return __atomic_load_n(&g_blbt.last_cp_sec, __ATOMIC_ACQUIRE);
-}
-
-__attribute__((visibility("default")))
 uint32_t blbt_diag_get_cp_synced(void) {
     return __atomic_load_n(&g_blbt.cp_synced, __ATOMIC_ACQUIRE);
 }
@@ -875,11 +769,6 @@ uint32_t blbt_diag_get_cp_synced(void) {
 __attribute__((visibility("default")))
 uint32_t blbt_diag_get_suspended(void) {
     return __atomic_load_n(&g_blbt.suspended, __ATOMIC_ACQUIRE);
-}
-
-__attribute__((visibility("default")))
-uint32_t blbt_diag_get_blocked(void) {
-    return (blbt_disabled_reason(0) != BLBT_CAUTION_NONE) ? 1u : 0u;
 }
 
 __attribute__((visibility("default")))
@@ -894,8 +783,8 @@ uint32_t blbt_diag_get_persist_dirty(void) {
 
 /* =========================================================================
  * 11. Thin PIC AArch64 Assembly Trampoline (0x01c0ec78 Caution Chain)
- *     Chained: cdng -> me_dbl -> lenswb -> blbt -> usb -> main -> stock.
- *     Entry: x1 = clicked leaf pointer; if handled, jump to epilogue 0x01c0ec2c.
+ * Chained: cdng -> me_dbl -> lenswb -> blbt -> usb -> main -> stock.
+ * Entry: x1 = clicked leaf pointer; if handled, jump to epilogue 0x01c0ec2c.
  * ========================================================================= */
 __asm__(
     ".section .text.blbt_leaf_disabled_caution_hook,\"ax\",%progbits\n"
