@@ -186,7 +186,9 @@ shutter_angle_step:
  * shutter_angle_cp.S teaches the CP's set_shut_drive handler an absolute form, marked by 0xA5 in the flag byte with the
  * code in bytes 10..11 (0 = off), which feeds Sony's own shutter-code override.
  *
- * u32 shutter_angle_code(void): the code for the current angle and frame rate in movie on Angle, else 0.
+ * u32 shutter_angle_code(void): the code for the current angle and frame rate in movie on Angle, else 0. "Movie" is a
+ *   movie or S&Q exposure mode (5..16), not system mode 3: Sony's mode change flips the exposure mode before it sends
+ *   its own set_shut_drive, which shutter_angle_shut_drive then turns into the angle's code. Leaves x1..x8 alone.
  *   code = 0x1000 + 256*log2(frame rate) + 256*log2(360 / angle), each term rounded (<= 1/256 stop off; NTSC's 1/1.001
  *   is 0.4/256 stop and is left out). S&Q uses its capture rate. */
     .section .text.shutter_angle_code, "ax", %progbits
@@ -197,10 +199,12 @@ shutter_angle_code:
     adrp    x9, shutter_angle_mode_word
     ldr     w9, [x9, :lo12:shutter_angle_mode_word]
     cmp     w9, #1                                      /* Angle */
-    adrp    x9, shutter_angle_system_mode_word
-    ldr     w9, [x9, :lo12:shutter_angle_system_mode_word]
-    ccmp    w9, #3, #0, eq                              /* movie; Z clear when not Angle */
     b.ne    9f
+    adrp    x11, shutter_angle_exposure_mode_word
+    ldr     w11, [x11, :lo12:shutter_angle_exposure_mode_word]
+    sub     w9, w11, #5                                 /* movie 5..9, S&Q 10..14, flexible 15 / 16 */
+    cmp     w9, #11
+    b.hi    9f
     adrp    x9, shutter_angle_value_word
     ldr     w9, [x9, :lo12:shutter_angle_value_word]
     subs    w9, w9, #10                                 /* angle row -> 0 = 360 deg */
@@ -210,11 +214,9 @@ shutter_angle_code:
     csel    w9, w10, w9, gt
     adr     x10, shutter_angle_angle_log
     ldrh    w0, [x10, w9, uxtw #1]
-    adrp    x9, shutter_angle_exposure_mode_word
-    ldr     w9, [x9, :lo12:shutter_angle_exposure_mode_word]
-    sub     w10, w9, #10                                /* S&Q: 10..14 (P..AUTO), 16 (flexible) */
+    sub     w10, w11, #10                               /* S&Q: 10..14, 16 (flexible) */
     cmp     w10, #4
-    ccmp    w9, #16, #4, hi                             /* Z set when 10..14, else compare with 16 */
+    ccmp    w11, #16, #4, hi                            /* Z set when 10..14, else compare with 16 */
     b.ne    1f
     adrp    x9, shutter_angle_sq_rate_word
     ldr     w9, [x9, :lo12:shutter_angle_sq_rate_word]
@@ -280,26 +282,22 @@ shutter_angle_send:
     .size shutter_angle_send, . - shutter_angle_send
 
 /* Replaces `stp x29, x30, [sp, #-0x30]!` at Sony's set_shut_drive builder 0x035f60ac(params, out), which every 0x401C
- * goes through (Sony's angle sequence after each angle change, and the speed dial). In movie on Angle it sends the
- * absolute code under Sony's request id (params[0]) instead of Sony's step. */
+ * goes through (Sony's angle sequence after each angle change, its mode changes, and the speed dial). With a code (movie
+ * on Angle) it sends that code under Sony's request id (params[0]) instead of Sony's step; otherwise Sony's step goes
+ * out, which also ends the CP's override. */
     .section .text.shutter_angle_shut_drive, "ax", %progbits
     .balign 4
     .global shutter_angle_shut_drive
     .type shutter_angle_shut_drive, %function
 shutter_angle_shut_drive:
-    adrp    x9, shutter_angle_mode_word
-    ldr     w9, [x9, :lo12:shutter_angle_mode_word]
-    cmp     w9, #1                                      /* Angle */
-    adrp    x9, shutter_angle_system_mode_word
-    ldr     w9, [x9, :lo12:shutter_angle_system_mode_word]
-    ccmp    w9, #3, #0, eq                              /* movie; Z clear when not Angle */
-    b.ne    1f
     stp     x29, x30, [sp, #-32]!
     mov     x29, sp
-    stp     x19, x20, [sp, #16]
-    ldr     w19, [x0]                                   /* Sony's request id */
-    mov     x20, x1
+    mov     x2, x0                                      /* shutter_angle_code keeps x1..x8 */
     bl      shutter_angle_code
+    cbz     w0, 1f
+    stp     x19, x20, [sp, #16]
+    ldr     w19, [x2]                                   /* Sony's request id */
+    mov     x20, x1
     mov     w1, w0
     mov     w0, w19
     bl      shutter_angle_send
@@ -307,7 +305,9 @@ shutter_angle_shut_drive:
     ldp     x19, x20, [sp, #16]
     ldp     x29, x30, [sp], #32
     ret
-1:  stp     x29, x30, [sp, #-0x30]!
+1:  mov     x0, x2
+    ldp     x29, x30, [sp], #32
+    stp     x29, x30, [sp, #-0x30]!
     b       shutter_angle_shut_drive_cont
     .size shutter_angle_shut_drive, . - shutter_angle_shut_drive
 
