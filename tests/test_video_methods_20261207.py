@@ -1049,11 +1049,11 @@ def test_standby_power_opt_method24_and_v665_v674_sync():
 
 
 def test_methods_25_to_30_and_sq_direct_rec_updates():
-    # 1. Root README feature count (32 with Method 31) and bilingual links for Methods 25..30
+    # 1. Root README feature count (33 with Method 32) and bilingual links for Methods 25..30
     readme_zh = (ROOT / "README.md").read_text("utf-8")
     readme_en = (ROOT / "README.en.md").read_text("utf-8")
-    assert "**32 项固件新增功能" in readme_zh
-    assert "**32 custom firmware features" in readme_en
+    assert "**33 项固件新增功能" in readme_zh
+    assert "**33 custom firmware features" in readme_en
 
     new_method_dirs = [
         "methods/25-arri-red-custom-log",
@@ -1499,3 +1499,66 @@ def test_method20_waveform_layout_wiring_and_03eb07a0_guard():
         assert parsed[0x0204E92B] == exp_size
         assert parsed[0x0204E931] == exp_smooth
         assert 0x0204E933 in parsed
+
+
+def test_method32_big6_home_docs_wiring_and_table_patch():
+    readme_zh = (ROOT / "README.md").read_text("utf-8")
+    readme_en = (ROOT / "README.en.md").read_text("utf-8")
+    for doc in ("README.md", "README.en.md"):
+        assert (ROOT / "methods/32-big6-home" / doc).exists()
+    assert "methods/32-big6-home/README.md" in readme_zh
+    assert "methods/32-big6-home/README.en.md" in readme_en
+
+    ap_path = ROOT / "native/usb-ssd-recording/build_usb_ssd_ap_uxc.py"
+    ap_src = ap_path.read_text("utf-8")
+    for name in ("**BIG6_BINDINGS", "*BIG6_GC_ROOTS", "*BIG6_HOOKS", "**BIG6_RELA", "patch_big6_home(getva, putva)",
+                 "'big6_home_ap.S'"):
+        assert name in ap_src, name
+    big6_s = (ROOT / "native/big6-home/big6_home_ap.S").read_text("utf-8")
+    for sym in ("big6_home_state_ret:", "big6_swipe_down_ret:"):
+        assert sym in big6_s
+    ap = _load_module("build_usb_ssd_ap_uxc_big6", ap_path)
+    assert [(va, old, sym) for va, old, sym, _ in ap.BIG6_HOOKS] == [
+        (0x02930D10, "c0035fd6", "big6_home_state_ret"), (0x028FA6E8, "c0035fd6", "big6_swipe_down_ret")]
+    assert ap.BIG6_BINDINGS == {"big6_system_mode_word": 0x07FDB4B8}
+
+    # Stock bytes patch_big6_home checks, as in alpha2's appFw.so
+    mem: dict[int, int] = {}
+
+    def put(va: int, data: bytes) -> None:
+        for i, b in enumerate(data):
+            mem[va + i] = b
+
+    put(ap.BIG6_HOME_STATE_GETTER, bytes.fromhex(ap.BIG6_HOME_STATE_GETTER_BODY))
+    put(ap.BIG6_SWIPE_DOWN_GETTER, bytes.fromhex(ap.BIG6_SWIPE_DOWN_GETTER_BODY))
+    put(0x050DC1C0, struct.pack("<QQ", 0x58A, 0x05908E00))
+    put(0x03F92E68, struct.pack("<I", 0x58A))
+    put(0x03F92E68 + 4 + 19 * 14, bytes(14))
+    page, leaf, rows = 0x0593BB90, 0x0593DAB8, 0x04030270
+    put(page + 0x60, b"\x00\x00")
+    put(page + 0x64, struct.pack("<I", 9))
+    put(page + 0x70, struct.pack("<QQ", 0x3FC, 0x059560D0))
+    put(page + 0xC0, struct.pack("<QQ", 0x401, leaf))
+    put(leaf + 0x52, b"\x00\x00")
+    put(leaf + 0x54, struct.pack("<IQ", 2, rows))
+    for k in range(2):
+        put(rows + k * 0x80 + 0x34, struct.pack("<I", k))
+        put(rows + k * 0x80 + 0x6A, b"\x00\x00")
+    for va, old, _ in ap.BIG6_NOPS:
+        put(va, bytes.fromhex(old))
+
+    def getva(va: int, n: int) -> bytes:
+        return bytes(mem[va + i] for i in range(n))
+
+    ap.patch_big6_home(getva, put)
+    # HOME gets the movie menu types 6, 7, 11 only; the stills types stay 0
+    assert getva(0x03F92E68 + 4 + 19 * 14, 14) == bytes.fromhex("0000000000000101000000010000")
+    assert getva(page + 0x60, 2) == b"\x01\x00" and getva(page + 0x64, 4) == struct.pack("<I", 1)
+    assert getva(page + 0x70, 8) == struct.pack("<Q", 0x401)
+    assert ap.BIG6_RELA == {page + 0x78: (0x059560D0, leaf, True)}
+    assert getva(leaf + 0x52, 2) == b"\x01\x00"
+    assert [getva(rows + k * 0x80 + 0x6A, 2) for k in range(2)] == [b"\x01\x00"] * 2
+    for va, _, _ in ap.BIG6_NOPS:
+        assert getva(va, 4) == bytes.fromhex("1f2003d5")
+    with pytest.raises(AssertionError):
+        ap.patch_big6_home(getva, put)  # refuses an already-patched image
