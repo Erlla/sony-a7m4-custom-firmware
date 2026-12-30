@@ -181,8 +181,8 @@
     "big6_scan_badge_hook": "0x024033f0",
     "big6_scan_badge_widget_width_px": {"old": 48, "new": 54, "vas": ["0x04295ce8", "0x04296710"]},
     "uxc_strings": {
-      "range": "0x0204e8a5..0x0204e942",
-      "count": 152,
+      "range": "0x0204e8a5..0x0204e935",
+      "count": 139,
       "usb_ssd_range": "0x0204e8a5..0x0204e8bf",
       "usb_ssd_count": 27,
       "waveform_level_range": "0x0204e8c0..0x0204e8c7",
@@ -203,8 +203,6 @@
       "waveform_layout_count": 16,
       "big6_scan_badge_range": "0x0204e934..0x0204e935",
       "big6_scan_badge_count": 2,
-      "frame_guides_range": "0x0204e936..0x0204e942",
-      "frame_guides_count": 13,
       "unused_sids": ["0x0204e8cc", "0x0204e8cd", "0x0204e8ce", "0x0204e8cf", "0x0204e8f1", "0x0204e8f2"],
       "banks": 34
     },

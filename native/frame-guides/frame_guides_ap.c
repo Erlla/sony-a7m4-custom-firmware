@@ -1,12 +1,14 @@
-/* Method 33: Frame Guides (several aspect-ratio guides on the live view at once).
+/* Method 33: Frame Guides (Aspect Marker with several ratios on the live view at once).
  *
  * Sony's marker widget view_marker_display (update 0x018ad7fc) owns 20 view_fill lines: 0..7 center marker, 8..11
  * aspect marker, 12..15 safety zone, 16..19 guideframe. Every update first redraws all four features, each writing its
  * own lines (hidden when the feature is off), and ends with a tail jump to the guideframe draw at 0x018ad868. The
  * builder points that jump at frame_guides_draw_tail, which runs the guideframe draw and then puts each enabled guide
- * on a free pair of lines: center marker lines when Center Marker is off, then safety zone lines when Safety Zone is
- * off, then guideframe lines when Guideframe is off. Guides that find no free pair are skipped from the end of the
- * list. A guide turned off needs no clean-up: the next update's stock draws hide those lines again.
+ * on a free pair of lines: the aspect marker lines, which are always ours since Sony's single-choice Aspect Marker is
+ * no longer in the menu, then center marker lines when Center Marker is off, safety zone lines when Safety Zone is off
+ * and guideframe lines when Guideframe is off. Up to 10 guides fit; guides that find no free pair are skipped from the
+ * end of the list. Aspect marker lines no guide takes are hidden, so a ratio still set in Sony's own Aspect Marker
+ * setting never shows. Other lines need no clean-up: the next update's stock draws hide them again.
  *
  * A guide is drawn like Sony's aspect marker (0x018acf24): the ratio is corrected for the panel's pixel aspect
  * (display type at +0x228: 0 = 4:3, 2 = 3:2, else 16:9), compared with the frame rect at +0x208 with Sony's 0.01
@@ -17,11 +19,11 @@
  * integer arithmetic instead of Sony's doubles, rounded the same way (half away from zero); where the exact margin is
  * a whole half, Sony's double can land just below it, so a line may sit 1 px from where Sony would put it.
  *
- * Settings: Shooting > Marker Display > Frame Guides, a page of eight On / Off items (dormant Time-lapse Record Setting
- * leaves, patch_frame_guides). Each item is one bit of a mask kept in /setting/frame_guides.dat; the builder skips
- * Sony's PRM commit for these leaves (frame_guides_menu_commit_bypass), so no Sony setting is written. A change
- * announces the Aspect Marker setting (id 0x64a) through Sony's setting-changed notifier, as Sony's own marker setters
- * do, so the marker widget redraws.
+ * Settings: Shooting > Marker Display > Aspect Marker becomes a page of fifteen On / Off items, one per ratio of Sony's
+ * Aspect Marker, in its order and with its strings (dormant Time-lapse Record Setting leaves, patch_frame_guides).
+ * Each item is one bit of a mask kept in /setting/frame_guides.dat; the builder skips Sony's PRM commit for these
+ * leaves (frame_guides_menu_commit_bypass), so no Sony setting is written. A change announces the Aspect Marker setting
+ * (id 0x64a) through Sony's setting-changed notifier, as Sony's own marker setters do, so the marker widget redraws.
  *
  * Bindings (build_usb_ssd_ap_uxc.py FRAME_GUIDES_BINDINGS):
  *   frame_guides_stock_guideframe  0x018ad0f8 guideframe draw (this, rect)
@@ -43,19 +45,21 @@ extern void frame_guides_set_line(void *widget, uint32_t line, uint32_t visible,
                                   uint32_t style) HIDDEN;
 extern void frame_guides_notify(uint32_t setting_id) HIDDEN;
 
-#define GUIDE_COUNT 8u
+#define GUIDE_COUNT 15u
 #define ASPECT_MARKER_SETTING 0x64au
 #define MARKER_CENTER_ON 0x218u      /* widget words: nonzero while that feature is drawn */
 #define MARKER_SAFETY_ON 0x220u
 #define MARKER_GUIDEFRAME_ON 0x224u
 #define MARKER_DISPLAY_TYPE 0x228u
+#define ASPECT_LINE 8u               /* lines 8..11: Sony's aspect marker */
 #define LINE_WIDTH 4
-#define FILE_MAGIC 0x31444746u      /* "FGD1" */
+#define FILE_MAGIC 0x32444746u      /* "FGD2"; "FGD1" held the first Frame Guides page's eight guides */
 
-/* Same order as the menu items and the mask bits: 16:9, 9:16, 4:5, 1:1, 4:3, 17:9, 1.85:1, 2.39:1. Sony's 17:9 is
- * 256:135 (1.8963). */
+/* Same order as the menu items and the mask bits, which is the order of Sony's Aspect Marker rows 1..15. The values
+ * are Sony's (aspect marker draw 0x018acf84): 17:9 is 256:135 (1.8963), the others as written. */
 static const uint16_t k_ratio[GUIDE_COUNT][2] = {
-    {16, 9}, {9, 16}, {4, 5}, {1, 1}, {4, 3}, {256, 135}, {185, 100}, {239, 100},
+    {9, 16}, {4, 5}, {1, 1}, {4, 3}, {13, 9}, {14, 9}, {15, 9}, {16, 9},
+    {256, 135}, {166, 100}, {185, 100}, {191, 100}, {2, 1}, {235, 100}, {239, 100},
 };
 
 struct frame_guides_file {
@@ -143,21 +147,19 @@ static void draw_guide(void *widget, const int32_t *rect, uint32_t guide, uint32
     frame_guides_set_line(widget, line + 1u, 1u, second, 0u);
 }
 
-/* Draws the enabled guides on the free line pairs. Returns the guides drawn (bits 0..7), the guides skipped for lack
- * of lines (bits 8..15) and the number of free pairs (bits 16..23), for the camera-test trace. */
+/* Draws the enabled guides on the free line pairs. Returns the guides drawn (bits 0..14) and the guides skipped for
+ * lack of lines (bits 16..30), for the camera-test trace. */
 static uint32_t frame_guides_draw(void *widget, const int32_t *rect)
 {
-    uint8_t pairs[8];
-    uint32_t npairs = 0u, drawn = 0u, skipped = 0u;
+    uint8_t pairs[10] = {ASPECT_LINE, ASPECT_LINE + 2u};
+    uint32_t npairs = 2u, used = 0u, drawn = 0u, skipped = 0u;
     if (word_at(widget, MARKER_CENTER_ON) == 0u)
         for (uint32_t line = 0u; line < 8u; line += 2u) pairs[npairs++] = (uint8_t)line;
     if (word_at(widget, MARKER_SAFETY_ON) == 0u)
         for (uint32_t line = 12u; line < 16u; line += 2u) pairs[npairs++] = (uint8_t)line;
     if (word_at(widget, MARKER_GUIDEFRAME_ON) == 0u)
         for (uint32_t line = 16u; line < 20u; line += 2u) pairs[npairs++] = (uint8_t)line;
-    if (rect[2] <= 0 || rect[3] <= 0)
-        return npairs << 16;
-    uint32_t mask = guides_mask(), used = 0u;
+    uint32_t mask = rect[2] > 0 && rect[3] > 0 ? guides_mask() : 0u;
     for (uint32_t guide = 0u; guide < GUIDE_COUNT; ++guide) {
         if (!(mask & 1u << guide))
             continue;
@@ -168,7 +170,12 @@ static uint32_t frame_guides_draw(void *widget, const int32_t *rect)
         draw_guide(widget, rect, guide, pairs[used++]);
         drawn |= 1u << guide;
     }
-    return drawn | skipped << 8 | npairs << 16;
+    /* Hide the aspect marker lines no guide took (they are the first pairs handed out), as Sony's aspect marker draw
+     * does when it is Off. */
+    static const int32_t k_hidden[4];
+    for (uint32_t line = ASPECT_LINE + 2u * used; line < ASPECT_LINE + 4u; ++line)
+        frame_guides_set_line(widget, line, 0u, k_hidden, 0u);
+    return drawn | skipped << 16;
 }
 
 /* Replaces the tail jump `b 0x018ad0f8` at the end of view_marker_display's update (x0 = widget, x1 = widget +
@@ -194,6 +201,13 @@ GUIDE_CALLBACKS(4, 0x21du)
 GUIDE_CALLBACKS(5, 0x22fu)
 GUIDE_CALLBACKS(6, 0x22du)
 GUIDE_CALLBACKS(7, 0x22bu)
+GUIDE_CALLBACKS(8, 0x229u)
+GUIDE_CALLBACKS(9, 0x227u)
+GUIDE_CALLBACKS(10, 0x239u)
+GUIDE_CALLBACKS(11, 0x237u)
+GUIDE_CALLBACKS(12, 0x235u)
+GUIDE_CALLBACKS(13, 0x233u)
+GUIDE_CALLBACKS(14, 0x231u)
 
 /* The page and its items are never greyed out. */
 EXPORT int frame_guides_menu_disabled(void)
