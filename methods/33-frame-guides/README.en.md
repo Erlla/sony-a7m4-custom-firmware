@@ -64,8 +64,10 @@ then free Center / Safety Zone / Guideframe"]
   - With the first Frame Guides page (eight guides), `16:9`, `9:16` and `1:1` were turned On one after another. Each change reached the setter and sent the Aspect Marker notice, and all enabled guides were drawn together on the live view. Traced: mask `0x0b` drawn, 8 free line pairs.
   - Lines across the whole screen: `9:16`, alone and with other guides, runs from the top to the bottom of the screen.
   - The merged Aspect Marker page: Marker Display → Aspect Marker opens the 15 On / Off items, and the ratios that are On are drawn together.
+  - Open gate (Method 11) recording, the viewfinder, and restoring the choices after a power cycle.
+  - In stills the page is not in the menu, like the rest of Sony's Marker Display group, which the A7 IV shows only in movie.
 - **Boundaries**:
   - A shortcut to Aspect Marker in My Menu or on a custom key may still open Sony's single-choice leaf. This has not been checked.
-  - The guides are measured from the frame Sony's marker uses. In 16:9 recording that is the 16:9 picture area (640 × 404 in the widget's 640 × 480 space). Open gate (Method 11) has not been checked: if Sony keeps a 16:9 frame there, the guides would follow it rather than the full 3:2 sensor area.
-  - Restoring the guides after a power cycle, stills, the EVF and HDMI output have not been checked.
+  - The guides are measured from the frame Sony's marker uses. In 16:9 recording that is the 16:9 picture area (640 × 404 in the widget's 640 × 480 space).
+  - HDMI output has not been checked.
   - Guides use Sony's single line style; per-ratio colors are not supported.
