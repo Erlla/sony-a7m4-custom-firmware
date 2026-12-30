@@ -1778,13 +1778,17 @@ FRAME_GUIDES_LEAF0 = 0x0595fb00      # leaf i = FRAME_GUIDES_LEAF0 + 0xc0 * i, r
 FRAME_GUIDES_ROWS0 = 0x04077f70
 FRAME_GUIDES_STOCK_COMMIT = 0x01cd7410
 FRAME_GUIDES_STOCK_VISIBLE = 0x01c9efbc  # Sony's "always available" predicate (leaf +0x70), used by Guideframe
-# The Time-lapse leaves carry PRM key + 0x503 (leaf +0x64 and every row's +0x38) and apid 0x469c (leaf +0x68). Rows
-# whose apid is 0x4e21 are checked against Sony's availability table by their PRM and value, which keeps the Time-lapse
-# PRMs unavailable on the A7 IV, so every item answered "disabled". Sony's own self-managed items with rows (Monitor,
-# Finder, Rating, Magnification, ...) use the "no PRM" sentinel 0x3b98 there and apid 0x4e21: so do these.
+# The Time-lapse leaves carry PRM key + 0x503 (leaf +0x64 and every row's +0x38) and apid 0x469c (leaf +0x68). The
+# guides keep their state in our own file, so they drop both for the sentinels Sony's self-managed items use: "no PRM"
+# 0x3b98 and apid 0x4e21 (Rating, Magnification, ...).
 FRAME_GUIDES_STOCK_PRM_BASE = 0x503
 FRAME_GUIDES_NO_PRM = 0x3b98
 FRAME_GUIDES_NO_APID = 0x4e21
+# Sony's menu resolves keys 0x81..0x98 (Time-lapse "Record Setting", one leaf per recording format) to the leaf that
+# matches the current Time-lapse format before acting on them (0x1c076c0: sub w3, w1, #0x81; cmp w3, #0x17; b.hi
+# keep-key). OK on any guide therefore opened key 0x84, which is inhibited (camera trace: lrsn 3 84 from 0x221dcf0).
+# The A7 IV never shows Time-lapse, so the b.hi becomes a plain b and every key resolves to itself.
+FRAME_GUIDES_FAMILY_BRANCH = (0x01c0771c, bytes.fromhex('68feff54'), bytes.fromhex('f3ffff17'))  # b.hi -> b 0x1c076e8
 # Per guide (mask bit i): key, Off row alias, stock row-0 value and disable rule, stock +0x70 / get / set / disabled.
 FRAME_GUIDES_LEAVES = (
     (0x8d, 0x225, 4, 0x1201ef, 0x1c35204, 0x1c38a08, 0x1cce4a0, 0x1c7ca24),
@@ -1906,6 +1910,10 @@ def patch_frame_guides(getva, putva) -> None:
             putva(row + 0x30, struct.pack('<III', 0, k, FRAME_GUIDES_NO_PRM))
             putva(row + 0x6a, b'\x01\x00')
             putva(row + 0x74, u32(0x00121086))  # never disabled
+
+    site, stock, patched = FRAME_GUIDES_FAMILY_BRANCH
+    assert getva(site, 4) == stock, 'Time-lapse Record Setting key redirect'
+    putva(site, patched)
 
 
 def chain_rela_moves(moves: dict[int, tuple[int, int, int]],

@@ -1632,6 +1632,7 @@ def test_method33_frame_guides_wiring_and_table_patch():
             put(row + 0x38, struct.pack("<III", keys[i] + 0x503, 0x4E21, 0x4E21))
             put(row + 0x6A, b"\x00\x00")
             put(row + 0x74, struct.pack("<I", ap.FRAME_GUIDES_LEAVES[i][3] + k))
+    put(0x01C0771C, bytes.fromhex("68feff54"))  # b.hi in the Time-lapse Record Setting key redirect
 
     ap.patch_frame_guides(getva, put)
     # Marker Display: ..., Aspect Marker, Safety Zone, Guideframe, Frame Guides; the hidden 0x1a4 leaf takes group 0 [17]
@@ -1661,6 +1662,8 @@ def test_method33_frame_guides_wiring_and_table_patch():
             assert getva(row + 0x30, 16) == struct.pack("<IIII", 0, k, 0x3B98, 0x4E21)  # Off = 0, On = 1, no PRM
             assert getva(row + 0x6A, 2) == b"\x01\x00"
             assert getva(row + 0x74, 4) == struct.pack("<I", 0x00121086)
+    # Keys 0x81..0x98 resolve to themselves, not to the Time-lapse format's Record Setting leaf (key 0x84)
+    assert getva(0x01C0771C, 4) == bytes.fromhex("f3ffff17")
     with pytest.raises(AssertionError):
         ap.patch_frame_guides(getva, put)  # refuses an already-patched image
 
