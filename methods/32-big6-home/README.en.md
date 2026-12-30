@@ -51,10 +51,9 @@ scr7286_0001"]
 - **Source**: [`native/big6-home/big6_home_ap.S`](../../native/big6-home/big6_home_ap.S), wired by `BIG6_*` in [`build_usb_ssd_ap_uxc.py`](../../native/usb-ssd-recording/build_usb_ssd_ap_uxc.py):
   - `patch_big6_home`: the `HOME` custom-key bytes, the Shooting Screen page, the `Swipe Down` item and its rows, and 3 NOPs, each checked against its stock bytes;
   - 2 raw branch hooks on the record getters' `ret` (`BIG6_HOOKS`) and 1 RELA redirect of the page's first child to `Swipe Down` (`BIG6_RELA`).
-  - No new strings, no new menu leaves, no NV writes of its own: the NOPs at `0x02981800` and `0x02b218f8` drop Sony's backup save of `home_screen_state` and `Swipe Down`.
+  - No new strings, no new menu leaves, no storage of its own. The NOPs at `0x02981800` and `0x02b218f8` drop the backup-save stores of `home_screen_state` and `Swipe Down`; the `Swipe Down` choice still came back after a power cycle on the test camera, so Sony keeps it through another path.
 - **Validation** (on an A7 IV, on top of the v0.1.7-alpha2 package):
   - The BIG6 screen opens in movie from a swipe down and from `HOME` assigned to a custom button; its tiles open Sony's pickers. Switching to stills closes it, and a swipe down in stills is refused (traced: the open-Home routine reads Sony's inhibits there).
   - `HOME` appears in the movie custom-key lists between `Display Main Menu` and `Not set`, and not in the stills lists (traced: both list checks pass for key `0x58a` on movie menu type `0x13`).
-  - The `Swipe Down` choice was still set after a power cycle on the test camera.
 - **Boundaries**:
   - Shutter Angle (Method 31) on the shutter tile has not been checked yet.
