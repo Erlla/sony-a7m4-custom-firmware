@@ -1624,11 +1624,12 @@ def test_method33_frame_guides_wiring_and_table_patch():
         put(leaf + 0x14, struct.pack("<I", 0x78))
         put(leaf + 0x20, struct.pack("<III", 0x2ED, 0xD4, 0x00010100))
         put(leaf + 0x52, struct.pack("<HIQ", 0, 2, rows))
-        put(leaf + 0x60, struct.pack("<I", 0x020044D6))
+        put(leaf + 0x60, struct.pack("<III", 0x020044D6, keys[i] + 0x503, 0x469C))  # icon, Time-lapse PRM, apid
         for k in range(2):
             row = rows + 0x80 * k
             put(row, struct.pack("<II", aliases[i] + k, aliases[i] + k))
             put(row + 0x30, struct.pack("<II", (0x100 + keys[i] - 0x89) if k else 0, 26 if k else values[i]))
+            put(row + 0x38, struct.pack("<III", keys[i] + 0x503, 0x4E21, 0x4E21))
             put(row + 0x6A, b"\x00\x00")
             put(row + 0x74, struct.pack("<I", ap.FRAME_GUIDES_LEAVES[i][3] + k))
 
@@ -1650,12 +1651,14 @@ def test_method33_frame_guides_wiring_and_table_patch():
         assert getva(leaf + 0x0C, 4) == struct.pack("<I", 0x0204E93E)
         assert getva(leaf + 0x24, 4) == struct.pack("<I", 0x4CF)
         assert getva(leaf + 0x52, 2) == b"\x01\x00" and getva(leaf + 0x60, 4) == b"\xff" * 4
+        # No Sony PRM or apid, like Sony's self-managed Monitor / Finder items: nothing for the availability table
+        assert getva(leaf + 0x64, 8) == struct.pack("<II", 0x3B98, 0x4E21)
         for k, (title, help_) in enumerate(((0x0200A00F, 0x0204E93F), (0x0200A024, 0x0204E940))):
             row = rows + 0x80 * k
             assert getva(row + 0x08, 4) == struct.pack("<I", title)
             assert getva(row + 0x10, 4) == struct.pack("<I", help_)
             assert getva(row + 0x20, 8) == b"\xff" * 8
-            assert getva(row + 0x30, 8) == struct.pack("<II", 0, k)  # Off = 0, On = 1
+            assert getva(row + 0x30, 16) == struct.pack("<IIII", 0, k, 0x3B98, 0x4E21)  # Off = 0, On = 1, no PRM
             assert getva(row + 0x6A, 2) == b"\x01\x00"
             assert getva(row + 0x74, 4) == struct.pack("<I", 0x00121086)
     with pytest.raises(AssertionError):

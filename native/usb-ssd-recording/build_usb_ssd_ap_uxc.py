@@ -1778,6 +1778,13 @@ FRAME_GUIDES_LEAF0 = 0x0595fb00      # leaf i = FRAME_GUIDES_LEAF0 + 0xc0 * i, r
 FRAME_GUIDES_ROWS0 = 0x04077f70
 FRAME_GUIDES_STOCK_COMMIT = 0x01cd7410
 FRAME_GUIDES_STOCK_VISIBLE = 0x01c9efbc  # Sony's "always available" predicate (leaf +0x70), used by Guideframe
+# The Time-lapse leaves carry PRM key + 0x503 (leaf +0x64 and every row's +0x38) and apid 0x469c (leaf +0x68). Rows
+# whose apid is 0x4e21 are checked against Sony's availability table by their PRM and value, which keeps the Time-lapse
+# PRMs unavailable on the A7 IV, so every item answered "disabled". Sony's own self-managed items with rows (Monitor,
+# Finder, Rating, Magnification, ...) use the "no PRM" sentinel 0x3b98 there and apid 0x4e21: so do these.
+FRAME_GUIDES_STOCK_PRM_BASE = 0x503
+FRAME_GUIDES_NO_PRM = 0x3b98
+FRAME_GUIDES_NO_APID = 0x4e21
 # Per guide (mask bit i): key, Off row alias, stock row-0 value and disable rule, stock +0x70 / get / set / disabled.
 FRAME_GUIDES_LEAVES = (
     (0x8d, 0x225, 4, 0x1201ef, 0x1c35204, 0x1c38a08, 0x1cce4a0, 0x1c7ca24),
@@ -1875,23 +1882,28 @@ def patch_frame_guides(getva, putva) -> None:
         assert getva(leaf + 0x20, 12) == struct.pack('<III', 0x2ed, 0xd4, 0x00010100), f'leaf {leaf:#x} screens'
         assert getva(leaf + 0x52, 14) == struct.pack('<HIQ', 0, 2, rows), f'leaf {leaf:#x} rows'
         assert getva(leaf + 0x60, 4) == u32(0x020044d6), f'leaf {leaf:#x} icon'
+        prm = key + FRAME_GUIDES_STOCK_PRM_BASE
+        assert getva(leaf + 0x64, 8) == struct.pack('<II', prm, 0x469c), f'leaf {leaf:#x} PRM / apid'
         putva(leaf, u32(0x0204e936 + i))
         putva(leaf + 0x0c, u32(0x0204e93e))
         putva(leaf + 0x24, u32(0x4cf))
         putva(leaf + 0x52, b'\x01\x00')
         putva(leaf + 0x60, u32(0xffffffff))
+        putva(leaf + 0x64, struct.pack('<II', FRAME_GUIDES_NO_PRM, FRAME_GUIDES_NO_APID))
         # Stock rows: the leaf's bit rate, then '-' (value 26, +0x30 = 0x100 + the leaf's place among the keys 0x89..)
         for k, (old_value, old_flags, title, help_) in enumerate(((value0, 0, 0x0200a00f, 0x0204e93f),
                                                                     (26, 0x100 + key - 0x89, 0x0200a024, 0x0204e940))):
             row = rows + 0x80 * k
             assert getva(row, 8) == struct.pack('<II', off_alias + k, off_alias + k), f'row {row:#x} alias'
             assert getva(row + 0x30, 8) == struct.pack('<II', old_flags, old_value), f'row {row:#x} value'
+            assert getva(row + 0x38, 12) == struct.pack('<III', prm, FRAME_GUIDES_NO_APID, FRAME_GUIDES_NO_APID), \
+                f'row {row:#x} PRM / apids'
             assert getva(row + 0x6a, 2) == b'\x00\x00', f'row {row:#x} already shown'
             assert getva(row + 0x74, 4) == u32(rule0 + k), f'row {row:#x} disable rule'
             putva(row + 0x08, u32(title))
             putva(row + 0x10, u32(help_))
             putva(row + 0x20, u32(0xffffffff) * 2)  # no icons
-            putva(row + 0x30, struct.pack('<II', 0, k))
+            putva(row + 0x30, struct.pack('<III', 0, k, FRAME_GUIDES_NO_PRM))
             putva(row + 0x6a, b'\x01\x00')
             putva(row + 0x74, u32(0x00121086))  # never disabled
 
