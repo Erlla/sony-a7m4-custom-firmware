@@ -1778,13 +1778,16 @@ FRAME_GUIDES_LEAF0 = 0x0595fb00      # leaf i = FRAME_GUIDES_LEAF0 + 0xc0 * i, r
 FRAME_GUIDES_ROWS0 = 0x04077f70
 FRAME_GUIDES_STOCK_COMMIT = 0x01cd7410
 FRAME_GUIDES_STOCK_VISIBLE = 0x01c9efbc  # Sony's "always available" predicate (leaf +0x70), used by Guideframe
-# The Time-lapse leaves carry PRM key + 0x503 (leaf +0x64 and every row's +0x38) and apid 0x469c (leaf +0x68). Rows
-# whose apid is 0x4e21 are checked against Sony's availability table by their PRM and value, which keeps the Time-lapse
-# PRMs unavailable on the A7 IV, so every item answered "disabled". Sony's own self-managed items with rows (Monitor,
-# Finder, Rating, Magnification, ...) use the "no PRM" sentinel 0x3b98 there and apid 0x4e21: so do these.
+# The Time-lapse leaves carry PRM key + 0x503 (leaf +0x64 and every row's +0x38) and apid 0x469c (leaf +0x68, the
+# Time-lapse function). With those, and with no PRM and apid 0x4e21 ("none") instead, the camera refused every item as
+# "currently disabled". Every list-screen (0x2ed) leaf Sony shows on the A7 IV has a real PRM on its rows or a real apid
+# on the leaf; the ones with PRM-less rows (e.g. 0x4b1 / 0x4b2, children of page 0x49a like these) carry the apid
+# in +0x68 and +0xb8. These items keep no PRM and take Guideframe's apid, the marker function they belong with.
 FRAME_GUIDES_STOCK_PRM_BASE = 0x503
 FRAME_GUIDES_NO_PRM = 0x3b98
 FRAME_GUIDES_NO_APID = 0x4e21
+FRAME_GUIDES_GUIDEFRAME_LEAF = 0x05909340
+FRAME_GUIDES_GUIDEFRAME_PRM_APID = (0x64c, 0x3e9a)
 # Per guide (mask bit i): key, Off row alias, stock row-0 value and disable rule, stock +0x70 / get / set / disabled.
 FRAME_GUIDES_LEAVES = (
     (0x8d, 0x225, 4, 0x1201ef, 0x1c35204, 0x1c38a08, 0x1cce4a0, 0x1c7ca24),
@@ -1862,6 +1865,9 @@ def patch_frame_guides(getva, putva) -> None:
             assert getva(table + 8 * key, 8) == struct.pack('<II', key, old), f'group table {table:#x} key {key:#x}'
             putva(table + 8 * key + 4, u32(new))
 
+    assert getva(FRAME_GUIDES_GUIDEFRAME_LEAF + 0x64, 8) == struct.pack('<II', *FRAME_GUIDES_GUIDEFRAME_PRM_APID), \
+        'Guideframe PRM / apid'
+    apid = FRAME_GUIDES_GUIDEFRAME_PRM_APID[1]
     page = FRAME_GUIDES_PAGE
     assert getva(page, 8) == struct.pack('<II', 0x0200a926, 0x02008b8c), 'Time-lapse Settings title / help'
     assert getva(page + 0x0c, 8) == struct.pack('<II', 0x2e3, 0x2e3), 'Time-lapse Settings screens'
@@ -1884,12 +1890,14 @@ def patch_frame_guides(getva, putva) -> None:
         assert getva(leaf + 0x60, 4) == u32(0x020044d6), f'leaf {leaf:#x} icon'
         prm = key + FRAME_GUIDES_STOCK_PRM_BASE
         assert getva(leaf + 0x64, 8) == struct.pack('<II', prm, 0x469c), f'leaf {leaf:#x} PRM / apid'
+        assert getva(leaf + 0xb8, 4) == u32(FRAME_GUIDES_NO_APID), f'leaf {leaf:#x} reason apid'
         putva(leaf, u32(0x0204e936 + i))
         putva(leaf + 0x0c, u32(0x0204e93e))
         putva(leaf + 0x24, u32(0x4cf))
         putva(leaf + 0x52, b'\x01\x00')
         putva(leaf + 0x60, u32(0xffffffff))
-        putva(leaf + 0x64, struct.pack('<II', FRAME_GUIDES_NO_PRM, FRAME_GUIDES_NO_APID))
+        putva(leaf + 0x64, struct.pack('<II', FRAME_GUIDES_NO_PRM, apid))
+        putva(leaf + 0xb8, u32(apid))
         # Stock rows: the leaf's bit rate, then '-' (value 26, +0x30 = 0x100 + the leaf's place among the keys 0x89..)
         for k, (old_value, old_flags, title, help_) in enumerate(((value0, 0, 0x0200a00f, 0x0204e93f),
                                                                     (26, 0x100 + key - 0x89, 0x0200a024, 0x0204e940))):

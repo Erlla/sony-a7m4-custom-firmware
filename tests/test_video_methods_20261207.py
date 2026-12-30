@@ -1612,6 +1612,7 @@ def test_method33_frame_guides_wiring_and_table_patch():
     for key, group in [(0x78, 0x00), (0x1A4, 0x0E), *[(k, 0x00) for k in keys]]:
         for table in (0x08FBA800, 0x03EBB658):
             put(table + 8 * key, struct.pack("<II", key, group))
+    put(0x05909340 + 0x64, struct.pack("<II", 0x64C, 0x3E9A))  # Guideframe's PRM and apid
     put(page, struct.pack("<II", 0x0200A926, 0x02008B8C))
     put(page + 0x0C, struct.pack("<II", 0x2E3, 0x2E3))
     put(page + 0x60, struct.pack("<HHI", 0, 0, 33))
@@ -1625,6 +1626,7 @@ def test_method33_frame_guides_wiring_and_table_patch():
         put(leaf + 0x20, struct.pack("<III", 0x2ED, 0xD4, 0x00010100))
         put(leaf + 0x52, struct.pack("<HIQ", 0, 2, rows))
         put(leaf + 0x60, struct.pack("<III", 0x020044D6, keys[i] + 0x503, 0x469C))  # icon, Time-lapse PRM, apid
+        put(leaf + 0xB8, struct.pack("<I", 0x4E21))
         for k in range(2):
             row = rows + 0x80 * k
             put(row, struct.pack("<II", aliases[i] + k, aliases[i] + k))
@@ -1651,8 +1653,9 @@ def test_method33_frame_guides_wiring_and_table_patch():
         assert getva(leaf + 0x0C, 4) == struct.pack("<I", 0x0204E93E)
         assert getva(leaf + 0x24, 4) == struct.pack("<I", 0x4CF)
         assert getva(leaf + 0x52, 2) == b"\x01\x00" and getva(leaf + 0x60, 4) == b"\xff" * 4
-        # No Sony PRM or apid, like Sony's self-managed Monitor / Finder items: nothing for the availability table
-        assert getva(leaf + 0x64, 8) == struct.pack("<II", 0x3B98, 0x4E21)
+        # No Sony PRM; Guideframe's apid, in the leaf's apid and reason apid
+        assert getva(leaf + 0x64, 8) == struct.pack("<II", 0x3B98, 0x3E9A)
+        assert getva(leaf + 0xB8, 4) == struct.pack("<I", 0x3E9A)
         for k, (title, help_) in enumerate(((0x0200A00F, 0x0204E93F), (0x0200A024, 0x0204E940))):
             row = rows + 0x80 * k
             assert getva(row + 0x08, 4) == struct.pack("<I", title)
