@@ -115,7 +115,7 @@ https://github.com/Erlla/sony-a7m4-custom-firmware/blob/main/no-fastboot-install
 ## 二、新增功能
 
 > [!NOTE]
-> 以下为本项目面向 Sony ILCE-7M4（A7 IV）整理的 **33 项固件新增功能与底层扩展**，按使用场景分类排列。各功能源码与安装方式在独立文档中分别说明，组合集成请查看对应文档。
+> 以下为本项目面向 Sony ILCE-7M4（A7 IV）整理的 **34 项固件新增功能与底层扩展**，按使用场景分类排列。各功能源码与安装方式在独立文档中分别说明，组合集成请查看对应文档。
 > 若需走 Fastboot 底层维护/救砖路线（需 **Multi 接口刷机线 + RP2040-Zero 启动桥**，普通 USB 线不可替代），请先完成[接线](docs/wiring.md)、[环境配置](docs/setup.md)与本机备份；更易焊接的 PCB 方案见 [Sony-Fastboot 工具板](https://oshwhub.com/erlla/project_qivjuwle?jlc_vid=QwIMXwUAR1VfBAEET1VYV1EER1VfBQZfQgVbBFUFT1YxVlNfQVBZVFJXT1lbVTtWKAkaExQVTU5BCBcOAAkbBUoFGAxRDQlbHxQMSQMF)。
 
 ### 🎬 视频拍摄与录制增强
@@ -132,6 +132,7 @@ https://github.com/Erlla/sony-a7m4-custom-firmware/blob/main/no-fastboot-install
 | **解除视频 SD 卡速限制** | 单条 4 字节指令解除原厂、自定义与 S&Q 全格式卡速等级拦截，完整保留无卡、写保护、卡满与未格式化安全检测。 | [查看指南](methods/14-bypass-media-speed-check/README.md) |
 | **快门角度（精确曝光）** | 在视频模式下启用 FX3 隐藏的`快门模式`（`速度` / `角度`）与`快门角度`（`360°`–`5.6°` 共 19 档），支持拨盘直调，并由 CP 执行**精确曝光时间 `角度 / (360 × 帧率)`**（如 180° 在 24p 为 `1/48 s`、60p 为 `1/120 s`），每次改角度、切换模式或改帧率都会重新计算；静态拍摄与 `P` / `A` 保持原厂快门。思路参考 `Himpq/Pilot`。 | [查看指南](methods/31-shutter-angle/README.md) |
 | **BIG6 主屏幕** | 在视频模式下解锁 FX3 隐藏的电影机式 **BIG6 主屏幕**（`scr7286_0001`，六个大号磁贴，使用原厂选择界面），可通过任一视频自定义按键（`C1`–`C4`、`AEL`、控制拨轮）的 `HOME` 功能或 `拍摄画面 → 向下滑动 → 打开主屏幕` 打开；向上滑动关闭，静态拍摄保持原厂行为。零新增字串与菜单叶节点。思路参考 `ira-koze/project-a7cii`。 | [查看指南](methods/32-big6-home/README.md) |
+| **画幅参考线** | 新增 `标记显示 → 画幅参考线`：八条可单独开 / 关的画幅比例参考线（`16:9`、`9:16`、`4:5`、`1:1`、`4:3`、`17:9`、`1.85:1`、`2.39:1`），使用原厂标记线条在实时取景画面上**同时显示**（例如 `16:9` + `9:16`，一次拍摄同时兼顾横屏与竖屏交付）。中心标记、安全区域与参考框关闭时，可与原厂宽高比标记同时显示最多 8 条；设置保存在 `/setting/frame_guides.dat`，不写入原厂设置。 | [查看指南](methods/33-frame-guides/README.md) |
 
 ### 🎨 色彩、LUT 与画面显示
 

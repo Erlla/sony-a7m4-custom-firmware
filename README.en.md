@@ -115,7 +115,7 @@ Download firmware packages (`BODYDATA.DAT`) and the Windows M4 Camera Tool from 
 ## 2. New features
 
 > [!NOTE]
-> All **33 custom firmware features and system extensions** for Sony ILCE-7M4 (A7 IV), grouped by workflow. Source code and installation paths are documented per feature; see individual integration notes when combining them.
+> All **34 custom firmware features and system extensions** for Sony ILCE-7M4 (A7 IV), grouped by workflow. Source code and installation paths are documented per feature; see individual integration notes when combining them.
 > The Fastboot maintenance/recovery route requires a **Multi-port flashing cable and an RP2040-Zero boot bridge** (a regular USB cable cannot substitute). Complete [wiring](docs/wiring.en.md), [setup](docs/setup.en.md), and a full backup first.
 
 ### 🎬 Video & Recording
@@ -132,6 +132,7 @@ Download firmware packages (`BODYDATA.DAT`) and the Windows M4 Camera Tool from 
 | **Bypass Movie Card Speed Checks** | Single 4-byte patch lifting SD/CFexpress speed-class blocks across all stock, custom, and S&Q formats while retaining empty-slot, write-protect, full, and unformatted safety checks. | [Guide](methods/14-bypass-media-speed-check/README.en.md) |
 | **Shutter Angle (Exact Exposure)** | Enables the FX3's hidden `Shutter Mode` (`Speed` / `Angle`) and `Shutter Angle` (`360°`–`5.6°`, 19 steps) in movie with full dial control, and applies the **exact exposure time `angle / (360 × fps)`** on the CP (e.g. 180° = `1/48 s` at 24p, `1/120 s` at 60p), recomputed on every angle, mode and frame-rate change; stills and `P` / `A` keep Sony's shutter. Inspired by `Himpq/Pilot`. | [Guide](methods/31-shutter-angle/README.en.md) |
 | **BIG6 Home Screen** | Unlocks the FX3's hidden cinema-line **BIG6 Home screen** (`scr7286_0001`, six large tiles with Sony's own pickers) in movie, opened by the `HOME` function on any movie custom button (`C1`–`C4`, `AEL`, Control Wheel) or by `Shooting Screen → Swipe Down → Open Home Screen`; swipe up closes it and stills keep Sony's behavior. Zero new strings or menu leaves. Inspired by `ira-koze/project-a7cii`. | [Guide](methods/32-big6-home/README.en.md) |
+| **Frame Guides** | Adds `Marker Display → Frame Guides`: eight On / Off aspect-ratio guides (`16:9`, `9:16`, `4:5`, `1:1`, `4:3`, `17:9`, `1.85:1`, `2.39:1`) drawn on the live view **at the same time** with Sony's own marker lines (e.g. `16:9` + `9:16` for horizontal and vertical delivery from one shot). Up to 8 guides alongside the stock Aspect Marker when Center Marker, Safety Zone and Guideframe are Off; stored in `/setting/frame_guides.dat`, no Sony settings written. | [Guide](methods/33-frame-guides/README.en.md) |
 
 ### 🎨 Color, LUTs & Display
 
