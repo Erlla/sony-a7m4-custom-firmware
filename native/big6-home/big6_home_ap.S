@@ -6,8 +6,8 @@
  * setting whose "Open Home Screen" row maps a swipe down to the same events. What keeps it off on this body:
  *   - the open-Home routine 0x01bc3f84 opens the screen only when the home_screen_state record's +0x14 inhibit byte is
  *     0 (record +0x15..+0x18: per-state inhibits, +0x17 gates the cursor);
- *   - the HOME function is listed only for the stills custom keys, and the Swipe Down item, its two rows and its
- *     Shooting Screen page are hidden on the A7 IV (the builder sets those flags, patch_big6_home).
+ *   - the HOME function (custom-key slot 0x03f92e68, key 0x58a) has no menu type on the A7 IV, and the Swipe Down
+ *     item, its two rows and its Shooting Screen page are hidden (the builder sets those bytes, patch_big6_home).
  *
  * big6_home_state_ret replaces the `ret` of the home_screen_state record getter 0x02930d00: in movie (system mode 3)
  * it clears the record's inhibit bytes +0x14..+0x18 before returning it, so the open-Home routine and the controller
