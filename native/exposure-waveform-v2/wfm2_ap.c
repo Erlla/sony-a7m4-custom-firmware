@@ -13,10 +13,15 @@
  *   - Menu strings for MID 0x0443 (波形图显示) and MID 0x0446 (直方图水平线) are provided
  *     natively via A7M4's 34 shared UXC string banks (0x0204e8c0..0x0204e8c7), requiring
  *     zero TextSprite::setString hook.
+ *   - Layout presets (Setup > Display Option > Waveform Position / Waveform Size) move the
+ *     LiveView waveform to any screen corner and draw it at 1x / 1.5x / 2x: geometry, ticks and
+ *     digits scale while 1-px lines stay 1 px. Waveform Smoothing draws each OPD column as
+ *     sub-columns blended toward its neighbours. The choices persist in /setting/wfm2_layout.dat.
  */
 #include <stddef.h>
 #include <stdint.h>
 #include "wfm2_protocol.h"
+#include "../open-gate/src/ap/ap_common_util.h"
 
 #define WFM2_AP_READY_BIT       0x80000000u
 /* Tight non-truncating Sprite slot upper bound for WFM3 (48 cols x 89 bins, <= 30 samples/col):
@@ -38,6 +43,39 @@
 #define WFM2_LV_PAD_R           5
 #define WFM2_LV_PAD_T           6
 #define WFM2_LV_PAD_B           6
+
+/* AP UI logical screen space shared by the rear LCD and EVF layouts. */
+#define WFM2_SCREEN_W           640
+#define WFM2_SCREEN_H           480
+#define WFM2_CORNER_MARGIN      10
+
+/* Waveform Position presets (menu raw values). Bit 0 = left edge, bit 1 = top edge. */
+#define WFM2_POS_BOTTOM_RIGHT   0u
+#define WFM2_POS_BOTTOM_LEFT    1u
+#define WFM2_POS_TOP_RIGHT      2u
+#define WFM2_POS_TOP_LEFT       3u
+#define WFM2_POS_COUNT          4u
+#define WFM2_POS_LEFT_BIT       1u
+#define WFM2_POS_TOP_BIT        2u
+
+/* Waveform Size presets (menu raw values): Small 1x, Medium 1.5x, Large 2x. */
+#define WFM2_SIZE_SMALL         0u
+#define WFM2_SIZE_COUNT         3u
+
+/* Waveform Smoothing: up to this many blended sub-columns per OPD column. */
+#define WFM2_SMOOTH_MAX_SLICES  4u
+
+/* Option aliases of the reused MenuDB option arrays (passed to the commit callbacks). */
+#define WFM2_MENU_POS_ALIAS0    0x0cceu /* MID 0x043f options 0..3 */
+#define WFM2_MENU_SIZE_ALIAS0   0x0cc9u /* MID 0x043d options 0..2 */
+#define WFM2_MENU_SMOOTH_ALIAS0 0x0cdcu /* MID 0x0442 options 0 = On, 1 = Off (stock titles) */
+
+/* Box placement inside the LiveView container (wfm2_ap_widget_cache.place). */
+#define WFM2_PLACE_CENTERED     0x01u
+#define WFM2_PLACE_LEFT         0x02u
+#define WFM2_PLACE_TOP          0x04u
+
+#define WFM2_LAYOUT_MAGIC       0x4c4d4657u /* "WFML" little-endian */
 
 _Static_assert(WFM2_TOTAL_RECTS == 2938u, "WFM2_TOTAL_RECTS must equal exact non-truncating bound 58+2832+48");
 _Static_assert(WFM2_SPRITE_STAMP == 0x0b7a0b7au, "WFM2_SPRITE_STAMP must equal 0x0b7a0b7a");
@@ -212,9 +250,10 @@ struct wfm2_ap_widget_cache {
     uint8_t drawn_flags;
     uint8_t draw_state;   /* 0 = dirty, 1 = empty graticule drawn, 2 = waveform drawn */
     uint8_t aspect_id;    /* Last rendered aspect_id (0..9) */
-    uint8_t centered;     /* 1 when geom_idx <= 1 and orig_x < 240, else 0 */
+    uint8_t place;        /* WFM2_PLACE_* box placement inside the container */
     uint8_t drawn_orient; /* Last rendered WFM2_ORIENT_* (0..2) */
-    uint8_t pad;
+    uint8_t scale2;       /* Drawn scale in halves: 2 = 1x, 3 = 1.5x, 4 = 2x */
+    uint8_t smooth;       /* Waveform Smoothing state of the drawn frame */
 };
 
 struct wfm2_ap_shared {
@@ -243,6 +282,28 @@ _Static_assert(__builtin_offsetof(struct wfm2_ap_shared, palette) == 2264u, "AP 
 __attribute__((section(".bss.wfm2_ap_state")))
 struct wfm2_ap_shared g_wfm2_ap_state;
 
+struct wfm2_layout_file {
+    uint32_t magic;
+    uint8_t pos;
+    uint8_t size;
+    uint8_t check; /* (pos ^ size ^ smooth ^ 0xa5) */
+    uint8_t smooth; /* 0 in files written before Waveform Smoothing existed */
+};
+
+struct wfm2_layout_state {
+    uint8_t loaded;
+    uint8_t pos;         /* WFM2_POS_* */
+    uint8_t size;        /* WFM2_SIZE_* */
+    uint8_t smooth;      /* Waveform Smoothing: 0 = Off, 1 = On */
+};
+
+__attribute__((section(".bss.wfm2_layout")))
+struct wfm2_layout_state g_wfm2_layout;
+
+static const char k_wfm2_layout_dir[]  = "/setting";
+static const char k_wfm2_layout_path[] = "/setting/wfm2_layout.dat";
+static const char k_wfm2_layout_tmp[]  = "/setting/wfm2_layout.tmp";
+
 struct wfm2_plot_geom {
     int32_t box_x0;
     int32_t box_y0;
@@ -254,6 +315,7 @@ struct wfm2_plot_geom {
     int32_t plot_h;
     int32_t clip_bar_y;
     int32_t crush_bar_y;
+    uint8_t scale2; /* Display scale in halves (2 = 1x) applied to every LiveView metric */
     uint8_t valid;
 };
 
@@ -279,6 +341,70 @@ static inline void wfm2_wr32_le(uint8_t *p, uint32_t v) {
 
 static inline uint32_t wfm2_is_enabled(void) {
     return __atomic_load_n(&wfm2_native_081b_val, __ATOMIC_RELAXED) == 0u;
+}
+
+static void wfm2_layout_load(void) {
+    if (g_wfm2_layout.loaded != 0u) {
+        return;
+    }
+    g_wfm2_layout.loaded = 1u;
+    g_wfm2_layout.pos = (uint8_t)WFM2_POS_BOTTOM_RIGHT;
+    g_wfm2_layout.size = (uint8_t)WFM2_SIZE_SMALL;
+    g_wfm2_layout.smooth = 0u;
+    struct wfm2_layout_file f;
+    if (ap_util_read_exact_file(k_wfm2_layout_path, &f, sizeof(f))
+        && f.magic == WFM2_LAYOUT_MAGIC
+        && f.pos < WFM2_POS_COUNT
+        && f.size < WFM2_SIZE_COUNT
+        && f.smooth <= 1u
+        && f.check == (uint8_t)(f.pos ^ f.size ^ f.smooth ^ 0xa5u)) {
+        g_wfm2_layout.pos = f.pos;
+        g_wfm2_layout.size = f.size;
+        g_wfm2_layout.smooth = f.smooth;
+    }
+}
+
+/* Applies Waveform Position / Size / Smoothing and persists them when they change. */
+static void wfm2_layout_store(uint32_t pos, uint32_t size, uint32_t smooth) {
+    if (pos >= WFM2_POS_COUNT || size >= WFM2_SIZE_COUNT || smooth > 1u
+        || (pos == g_wfm2_layout.pos && size == g_wfm2_layout.size
+            && smooth == g_wfm2_layout.smooth)) {
+        return;
+    }
+    g_wfm2_layout.pos = (uint8_t)pos;
+    g_wfm2_layout.size = (uint8_t)size;
+    g_wfm2_layout.smooth = (uint8_t)smooth;
+    struct wfm2_layout_file f;
+    f.magic = WFM2_LAYOUT_MAGIC;
+    f.pos = (uint8_t)pos;
+    f.size = (uint8_t)size;
+    f.check = (uint8_t)(pos ^ size ^ smooth ^ 0xa5u);
+    f.smooth = (uint8_t)smooth;
+    (void)ap_util_write_atomic_file(k_wfm2_layout_tmp, k_wfm2_layout_path, k_wfm2_layout_dir,
+                                    &f, sizeof(f), 0600L, 1);
+}
+
+/* Resolves the LiveView layout for geom_idx 0..1: box placement inside the container and
+ * scale in halves. Bottom Right keeps the stock anchor (including the centered layout). */
+static void wfm2_lv_layout(uint32_t geom_idx, int32_t orig_x, uint8_t *place, uint8_t *scale2) {
+    if (geom_idx > 1u) {
+        *place = 0u;
+        *scale2 = 2u;
+        return;
+    }
+    wfm2_layout_load();
+    uint32_t pos = g_wfm2_layout.pos;
+    if (pos == WFM2_POS_BOTTOM_RIGHT) {
+        *place = (orig_x < 240) ? (uint8_t)WFM2_PLACE_CENTERED : 0u;
+    } else {
+        *place = (uint8_t)((((pos & WFM2_POS_LEFT_BIT) != 0u) ? WFM2_PLACE_LEFT : 0u)
+                         | (((pos & WFM2_POS_TOP_BIT) != 0u) ? WFM2_PLACE_TOP : 0u));
+    }
+    *scale2 = (uint8_t)(2u + g_wfm2_layout.size);
+}
+
+static inline int32_t wfm2_scale_len(int32_t v, uint8_t scale2) {
+    return (v * (int32_t)scale2) / 2;
 }
 
 static inline uint32_t wfm2_wire_valid(const struct wfm2_wire_frame *wf) {
@@ -590,11 +716,12 @@ static struct wfm2_ap_widget_cache *claim_widget_slot(uintptr_t widget) {
     return &g_wfm2_ap_state.widgets[idx];
 }
 
-static void wfm2_liveview_dims(uint32_t geom_idx, int32_t raw_w, int32_t raw_h,
+/* Display container size: the 217x101 LiveView container at the chosen scale, else the stock size. */
+static void wfm2_liveview_dims(uint32_t geom_idx, int32_t raw_w, int32_t raw_h, uint8_t scale2,
                                int32_t *out_w, int32_t *out_h) {
     if (geom_idx <= 1u) {
-        *out_w = WFM2_LV_CONTAINER_W;
-        *out_h = WFM2_LV_CONTAINER_H;
+        *out_w = wfm2_scale_len(WFM2_LV_CONTAINER_W, scale2);
+        *out_h = wfm2_scale_len(WFM2_LV_CONTAINER_H, scale2);
     } else {
         *out_w = raw_w;
         *out_h = raw_h;
@@ -602,33 +729,39 @@ static void wfm2_liveview_dims(uint32_t geom_idx, int32_t raw_w, int32_t raw_h,
 }
 
 static void wfm2_compute_plot_geom(uint32_t geom_idx, int32_t size_w, int32_t size_h,
-                                   uint8_t aspect_id, uint8_t centered,
+                                   uint8_t aspect_id, uint8_t place, uint8_t scale2,
                                    struct wfm2_plot_geom *g) {
     g->valid = 0u;
+    g->scale2 = scale2;
     if (geom_idx <= 1u) {
         if (size_w < 40 || size_h < 24) {
             return;
         }
         uint32_t aid = (aspect_id < WFM2_ASPECT_COUNT) ? aspect_id : WFM2_ASPECT_3_2;
-        int32_t plot_w = (int32_t)k_aspect_plot_w[aid];
-        int32_t plot_h = (int32_t)k_aspect_plot_h[aid];
-        int32_t box_w = plot_w + WFM2_LV_PAD_L + WFM2_LV_PAD_R;
-        int32_t box_h = plot_h + WFM2_LV_PAD_T + WFM2_LV_PAD_B;
+        int32_t plot_w = wfm2_scale_len((int32_t)k_aspect_plot_w[aid], scale2);
+        int32_t plot_h = wfm2_scale_len((int32_t)k_aspect_plot_h[aid], scale2);
+        int32_t box_w = wfm2_scale_len((int32_t)k_aspect_plot_w[aid] + WFM2_LV_PAD_L + WFM2_LV_PAD_R, scale2);
+        int32_t box_h = wfm2_scale_len((int32_t)k_aspect_plot_h[aid] + WFM2_LV_PAD_T + WFM2_LV_PAD_B, scale2);
         if (box_w > size_w || box_h > size_h) {
             return;
         }
-        int32_t box_x0 = (centered != 0u) ? ((size_w - box_w) / 2) : (size_w - box_w);
-        int32_t box_y0 = size_h - box_h;
+        int32_t box_x0 = size_w - box_w;
+        if ((place & WFM2_PLACE_LEFT) != 0u) {
+            box_x0 = 0;
+        } else if ((place & WFM2_PLACE_CENTERED) != 0u) {
+            box_x0 = (size_w - box_w) / 2;
+        }
+        int32_t box_y0 = ((place & WFM2_PLACE_TOP) != 0u) ? 0 : (size_h - box_h);
         g->box_x0 = box_x0;
         g->box_y0 = box_y0;
         g->box_w = box_w;
         g->box_h = box_h;
-        g->plot_x0 = box_x0 + WFM2_LV_PAD_L;
+        g->plot_x0 = box_x0 + wfm2_scale_len(WFM2_LV_PAD_L, scale2);
         g->plot_w = plot_w;
-        g->plot_y0 = box_y0 + WFM2_LV_PAD_T;
+        g->plot_y0 = box_y0 + wfm2_scale_len(WFM2_LV_PAD_T, scale2);
         g->plot_h = plot_h;
-        g->clip_bar_y = box_y0 + 3;
-        g->crush_bar_y = box_y0 + box_h - 4;
+        g->clip_bar_y = box_y0 + wfm2_scale_len(3, scale2);
+        g->crush_bar_y = box_y0 + box_h - wfm2_scale_len(4, scale2);
         g->valid = 1u;
         return;
     }
@@ -653,58 +786,75 @@ static void wfm2_compute_plot_geom(uint32_t geom_idx, int32_t size_w, int32_t si
     g->valid = (g->plot_w > 0 && g->plot_h > 0) ? 1u : 0u;
 }
 
+/* Sets rect *rect_idx and advances it; with sprite == NULL it only counts (wfm2_draw_wave dry run). */
 __attribute__((noinline))
 static void wfm2_emit_rect(void *sprite, uint16_t *rect_idx, uint16_t limit,
                            int32_t x, int32_t y, int32_t w, int32_t h, uint8_t cidx) {
     if (*rect_idx >= limit || w <= 0 || h <= 0) {
         return;
     }
-    struct ux_vec2 pos;
-    ap_plt_vec2_init(&pos, (float)x, (float)y);
-    ap_plt_set_rect_pos(sprite, *rect_idx, &pos);
-    ap_plt_set_rect_size(sprite, *rect_idx, (float)w, (float)h);
-    ap_plt_set_rect_color(sprite, *rect_idx, &g_wfm2_ap_state.palette[cidx]);
+    if (sprite != NULL) {
+        struct ux_vec2 pos;
+        ap_plt_vec2_init(&pos, (float)x, (float)y);
+        ap_plt_set_rect_pos(sprite, *rect_idx, &pos);
+        ap_plt_set_rect_size(sprite, *rect_idx, (float)w, (float)h);
+        ap_plt_set_rect_color(sprite, *rect_idx, &g_wfm2_ap_state.palette[cidx]);
+    }
     ++(*rect_idx);
 }
 
-static void wfm2_draw_digit_3x5(void *sprite, uint16_t *rect_idx, uint16_t limit,
+/* Emits the logical cell (dx, dy, dw, dh) of a glyph anchored at (x, y), scaling both edges so
+ * strokes stay seamless at 1.5x. */
+static void wfm2_emit_cell(void *sprite, uint16_t *rect_idx, uint16_t limit, uint8_t scale2,
+                           int32_t x, int32_t y, int32_t dx, int32_t dy, int32_t dw, int32_t dh,
+                           uint8_t cidx) {
+    int32_t sx = wfm2_scale_len(dx, scale2);
+    int32_t sy = wfm2_scale_len(dy, scale2);
+    wfm2_emit_rect(sprite, rect_idx, limit, x + sx, y + sy,
+                   wfm2_scale_len(dx + dw, scale2) - sx, wfm2_scale_len(dy + dh, scale2) - sy, cidx);
+}
+
+static void wfm2_draw_digit_3x5(void *sprite, uint16_t *rect_idx, uint16_t limit, uint8_t scale2,
                                 uint8_t ch, int32_t x, int32_t y, uint8_t cidx) {
     if (ch == '1') {
-        wfm2_emit_rect(sprite, rect_idx, limit, x, y, 1, 5, cidx);
+        wfm2_emit_cell(sprite, rect_idx, limit, scale2, x, y, 0, 0, 1, 5, cidx);
     } else if (ch == '0') {
-        wfm2_emit_rect(sprite, rect_idx, limit, x, y, 3, 1, cidx);
-        wfm2_emit_rect(sprite, rect_idx, limit, x, y + 4, 3, 1, cidx);
-        wfm2_emit_rect(sprite, rect_idx, limit, x, y + 1, 1, 3, cidx);
-        wfm2_emit_rect(sprite, rect_idx, limit, x + 2, y + 1, 1, 3, cidx);
+        wfm2_emit_cell(sprite, rect_idx, limit, scale2, x, y, 0, 0, 3, 1, cidx);
+        wfm2_emit_cell(sprite, rect_idx, limit, scale2, x, y, 0, 4, 3, 1, cidx);
+        wfm2_emit_cell(sprite, rect_idx, limit, scale2, x, y, 0, 1, 1, 3, cidx);
+        wfm2_emit_cell(sprite, rect_idx, limit, scale2, x, y, 2, 1, 1, 3, cidx);
     } else if (ch == '5') {
-        wfm2_emit_rect(sprite, rect_idx, limit, x, y, 3, 1, cidx);
-        wfm2_emit_rect(sprite, rect_idx, limit, x, y + 1, 1, 1, cidx);
-        wfm2_emit_rect(sprite, rect_idx, limit, x, y + 2, 3, 1, cidx);
-        wfm2_emit_rect(sprite, rect_idx, limit, x + 2, y + 3, 1, 1, cidx);
-        wfm2_emit_rect(sprite, rect_idx, limit, x, y + 4, 3, 1, cidx);
+        wfm2_emit_cell(sprite, rect_idx, limit, scale2, x, y, 0, 0, 3, 1, cidx);
+        wfm2_emit_cell(sprite, rect_idx, limit, scale2, x, y, 0, 1, 1, 1, cidx);
+        wfm2_emit_cell(sprite, rect_idx, limit, scale2, x, y, 0, 2, 3, 1, cidx);
+        wfm2_emit_cell(sprite, rect_idx, limit, scale2, x, y, 2, 3, 1, 1, cidx);
+        wfm2_emit_cell(sprite, rect_idx, limit, scale2, x, y, 0, 4, 3, 1, cidx);
     }
 }
 
-static void wfm2_draw_ire_labels(void *sprite, uint16_t *rect_idx, uint16_t limit,
+static void wfm2_draw_ire_labels(void *sprite, uint16_t *rect_idx, uint16_t limit, uint8_t scale2,
                                  int32_t right_x, int32_t y100_c, int32_t y50_c, int32_t y0_c) {
-    int32_t y = y100_c - 2;
-    wfm2_draw_digit_3x5(sprite, rect_idx, limit, '1', right_x - 8, y, WFM2_COL_LABEL_100);
-    wfm2_draw_digit_3x5(sprite, rect_idx, limit, '0', right_x - 6, y, WFM2_COL_LABEL_100);
-    wfm2_draw_digit_3x5(sprite, rect_idx, limit, '0', right_x - 2, y, WFM2_COL_LABEL_100);
+    int32_t d8 = wfm2_scale_len(8, scale2);
+    int32_t d6 = wfm2_scale_len(6, scale2);
+    int32_t d2 = wfm2_scale_len(2, scale2);
+    int32_t y = y100_c - d2;
+    wfm2_draw_digit_3x5(sprite, rect_idx, limit, scale2, '1', right_x - d8, y, WFM2_COL_LABEL_100);
+    wfm2_draw_digit_3x5(sprite, rect_idx, limit, scale2, '0', right_x - d6, y, WFM2_COL_LABEL_100);
+    wfm2_draw_digit_3x5(sprite, rect_idx, limit, scale2, '0', right_x - d2, y, WFM2_COL_LABEL_100);
 
-    y = y50_c - 2;
-    wfm2_draw_digit_3x5(sprite, rect_idx, limit, '5', right_x - 6, y, WFM2_COL_LABEL_50);
-    wfm2_draw_digit_3x5(sprite, rect_idx, limit, '0', right_x - 2, y, WFM2_COL_LABEL_50);
+    y = y50_c - d2;
+    wfm2_draw_digit_3x5(sprite, rect_idx, limit, scale2, '5', right_x - d6, y, WFM2_COL_LABEL_50);
+    wfm2_draw_digit_3x5(sprite, rect_idx, limit, scale2, '0', right_x - d2, y, WFM2_COL_LABEL_50);
 
-    y = y0_c - 2;
-    wfm2_draw_digit_3x5(sprite, rect_idx, limit, '0', right_x - 2, y, WFM2_COL_LABEL_0);
+    y = y0_c - d2;
+    wfm2_draw_digit_3x5(sprite, rect_idx, limit, scale2, '0', right_x - d2, y, WFM2_COL_LABEL_0);
 }
 
 static uint16_t wfm2_configure_static(void *sprite, uint32_t geom_idx,
                                       int32_t size_w, int32_t size_h,
-                                      uint8_t aspect_id, uint8_t centered) {
+                                      uint8_t aspect_id, uint8_t place, uint8_t scale2) {
     struct wfm2_plot_geom g;
-    wfm2_compute_plot_geom(geom_idx, size_w, size_h, aspect_id, centered, &g);
+    wfm2_compute_plot_geom(geom_idx, size_w, size_h, aspect_id, place, scale2, &g);
     if (!g.valid) {
         return 0u;
     }
@@ -728,10 +878,16 @@ static uint16_t wfm2_configure_static(void *sprite, uint32_t geom_idx,
     };
 
     if (geom_idx <= 1u) {
+        /* Lengths scale with the box; 1-px lines (frame, sheen, axis, guides, ticks) stay 1 px. */
         int32_t bx = g.box_x0;
         int32_t by = g.box_y0;
         int32_t bw = g.box_w;
         int32_t bh = g.box_h;
+        int32_t s1 = wfm2_scale_len(1, scale2);
+        int32_t s2 = wfm2_scale_len(2, scale2);
+        int32_t s3 = wfm2_scale_len(3, scale2);
+        int32_t s5 = wfm2_scale_len(5, scale2);
+        int32_t axis_x = bx + wfm2_scale_len(18, scale2);
         wfm2_emit_rect(sprite, &idx, limit, bx + 1, by + 1, bw - 2, bh - 2, WFM2_COL_GLASS_BG);
         wfm2_emit_rect(sprite, &idx, limit, bx, by, bw, 1, WFM2_COL_OUTER_FRAME);
         wfm2_emit_rect(sprite, &idx, limit, bx, by + bh - 1, bw, 1, WFM2_COL_OUTER_FRAME);
@@ -739,42 +895,43 @@ static uint16_t wfm2_configure_static(void *sprite, uint32_t geom_idx,
         wfm2_emit_rect(sprite, &idx, limit, bx + bw - 1, by + 1, 1, bh - 2, WFM2_COL_OUTER_FRAME);
         wfm2_emit_rect(sprite, &idx, limit, bx + 1, by + 1, bw - 2, 1, WFM2_COL_INNER_SHEEN);
 
-        wfm2_emit_rect(sprite, &idx, limit, bx, by, 5, 1, WFM2_COL_CORNER_L);
-        wfm2_emit_rect(sprite, &idx, limit, bx, by + 1, 1, 3, WFM2_COL_CORNER_L);
-        wfm2_emit_rect(sprite, &idx, limit, bx + bw - 5, by, 5, 1, WFM2_COL_CORNER_L);
-        wfm2_emit_rect(sprite, &idx, limit, bx + bw - 1, by + 1, 1, 3, WFM2_COL_CORNER_L);
-        wfm2_emit_rect(sprite, &idx, limit, bx, by + bh - 1, 5, 1, WFM2_COL_CORNER_L);
-        wfm2_emit_rect(sprite, &idx, limit, bx, by + bh - 4, 1, 3, WFM2_COL_CORNER_L);
-        wfm2_emit_rect(sprite, &idx, limit, bx + bw - 5, by + bh - 1, 5, 1, WFM2_COL_CORNER_L);
-        wfm2_emit_rect(sprite, &idx, limit, bx + bw - 1, by + bh - 4, 1, 3, WFM2_COL_CORNER_L);
+        wfm2_emit_rect(sprite, &idx, limit, bx, by, s5, 1, WFM2_COL_CORNER_L);
+        wfm2_emit_rect(sprite, &idx, limit, bx, by + 1, 1, s3, WFM2_COL_CORNER_L);
+        wfm2_emit_rect(sprite, &idx, limit, bx + bw - s5, by, s5, 1, WFM2_COL_CORNER_L);
+        wfm2_emit_rect(sprite, &idx, limit, bx + bw - 1, by + 1, 1, s3, WFM2_COL_CORNER_L);
+        wfm2_emit_rect(sprite, &idx, limit, bx, by + bh - 1, s5, 1, WFM2_COL_CORNER_L);
+        wfm2_emit_rect(sprite, &idx, limit, bx, by + bh - 1 - s3, 1, s3, WFM2_COL_CORNER_L);
+        wfm2_emit_rect(sprite, &idx, limit, bx + bw - s5, by + bh - 1, s5, 1, WFM2_COL_CORNER_L);
+        wfm2_emit_rect(sprite, &idx, limit, bx + bw - 1, by + bh - 1 - s3, 1, s3, WFM2_COL_CORNER_L);
 
-        wfm2_emit_rect(sprite, &idx, limit, bx + 18, g.plot_y0, 1, g.plot_h, WFM2_COL_AXIS_V);
+        wfm2_emit_rect(sprite, &idx, limit, axis_x, g.plot_y0, 1, g.plot_h, WFM2_COL_AXIS_V);
         for (uint32_t k = 0u; k < 5u; ++k) {
             wfm2_emit_rect(sprite, &idx, limit, g.plot_x0, ire_y[k], g.plot_w, 1, k_guide_cols[k]);
         }
-        int32_t rx_tick = bx + bw - 4;
+        int32_t rx_tick = bx + bw - wfm2_scale_len(4, scale2);
         for (uint32_t k = 0u; k < 5u; ++k) {
             if ((k & 1u) == 0u) {
-                wfm2_emit_rect(sprite, &idx, limit, bx + 15, ire_y[k], 3, 1, WFM2_COL_TICK_MAJOR);
-                wfm2_emit_rect(sprite, &idx, limit, rx_tick, ire_y[k], 1, 1, WFM2_COL_TICK_MINOR);
+                wfm2_emit_rect(sprite, &idx, limit, axis_x - s3, ire_y[k], s3, 1, WFM2_COL_TICK_MAJOR);
+                wfm2_emit_rect(sprite, &idx, limit, rx_tick, ire_y[k], s1, 1, WFM2_COL_TICK_MINOR);
             } else {
-                wfm2_emit_rect(sprite, &idx, limit, bx + 16, ire_y[k], 2, 1, WFM2_COL_TICK_MINOR);
-                wfm2_emit_rect(sprite, &idx, limit, rx_tick, ire_y[k], 2, 1, WFM2_COL_TICK_MINOR);
+                wfm2_emit_rect(sprite, &idx, limit, axis_x - s2, ire_y[k], s2, 1, WFM2_COL_TICK_MINOR);
+                wfm2_emit_rect(sprite, &idx, limit, rx_tick, ire_y[k], s2, 1, WFM2_COL_TICK_MINOR);
             }
         }
         int32_t third_x[2] = { g.plot_x0 + g.plot_w / 3, g.plot_x0 + (g.plot_w * 2) / 3 };
         for (uint32_t t = 0u; t < 2u; ++t) {
             wfm2_emit_rect(sprite, &idx, limit, third_x[t], by + 1, 1, 1, WFM2_COL_THIRD_MARK);
             wfm2_emit_rect(sprite, &idx, limit, third_x[t], by + bh - 2, 1, 1, WFM2_COL_THIRD_MARK);
-            wfm2_emit_rect(sprite, &idx, limit, third_x[t], ire_y[2] - 1, 1, 3, WFM2_COL_GUIDE_50);
+            wfm2_emit_rect(sprite, &idx, limit, third_x[t], ire_y[2] - s1, 1, 2 * s1 + 1, WFM2_COL_GUIDE_50);
         }
-        wfm2_draw_ire_labels(sprite, &idx, limit, bx + 13, ire_y[0], ire_y[2], ire_y[4]);
+        wfm2_draw_ire_labels(sprite, &idx, limit, scale2, bx + wfm2_scale_len(13, scale2),
+                             ire_y[0], ire_y[2], ire_y[4]);
         return idx;
     }
 
     if (size_w >= 260) {
         wfm2_emit_rect(sprite, &idx, limit, 17, g.plot_y0, 1, g.plot_h, WFM2_COL_AXIS_V);
-        wfm2_draw_ire_labels(sprite, &idx, limit, 12, ire_y[0] + 1, ire_y[2], ire_y[4] - 1);
+        wfm2_draw_ire_labels(sprite, &idx, limit, 2u, 12, ire_y[0] + 1, ire_y[2], ire_y[4] - 1);
         for (uint32_t k = 0u; k < 5u; ++k) {
             if ((k & 1u) == 0u) {
                 wfm2_emit_rect(sprite, &idx, limit, 14, ire_y[k], 3, 1, WFM2_COL_TICK_MAJOR);
@@ -808,6 +965,179 @@ static void wfm2_emit_span(void *sprite, uint16_t *rect_idx, uint16_t limit,
     }
     wfm2_emit_rect(sprite, rect_idx, limit,
                    (int32_t)sp->x0, y_top, (int32_t)sp->x1 - (int32_t)sp->x0, rh, sp->cidx);
+}
+
+/* Writes a column's samples (one per OPD row) as ascending brightness bins; returns the count. */
+__attribute__((noinline))
+static uint32_t wfm2_sorted_samples(const uint8_t cnt[WFM2_BINS], uint8_t out[WFM2_MAX_ROWS]) {
+    uint32_t n = 0u;
+    for (uint32_t b = 0u; b < WFM2_BINS; ++b) {
+        for (uint32_t k = 0u; k < cnt[b] && n < WFM2_MAX_ROWS; ++k) {
+            out[n++] = (uint8_t)b;
+        }
+    }
+    return n;
+}
+
+/* Bin counts of slice j (of `slices`) of column c. A slice centred on the column is the column
+ * itself. Off-centre slices move each sample toward the neighbouring column's sample of the same
+ * rank, in proportion to the slice's distance from the column centre (under half a column), so
+ * the trace slides between columns instead of stepping. */
+__attribute__((noinline))
+static const uint8_t *wfm2_slice_counts(const struct wfm2_wire_frame *wf, uint32_t c, uint32_t j,
+                                        uint32_t slices, const uint8_t col_cnt[WFM2_BINS],
+                                        uint8_t out[WFM2_BINS]) {
+    uint32_t centre2 = 2u * j + 1u; /* Slice centre in 1 / (2 * slices) column units */
+    uint32_t t = (centre2 > slices) ? centre2 - slices : slices - centre2;
+    uint32_t nb = (centre2 > slices) ? c + 1u : c - 1u; /* c - 1 wraps past col_end at c == 0 */
+    if (t == 0u || nb < wf->col_start || nb >= wf->col_end) {
+        return col_cnt;
+    }
+    uint8_t nb_cnt[WFM2_BINS];
+    wfm2_decode_col_stream(wf->col_stream[nb], wf->active_rows, nb_cnt);
+    uint8_t own[WFM2_MAX_ROWS];
+    uint8_t other[WFM2_MAX_ROWS];
+    uint32_t n = wfm2_sorted_samples(col_cnt, own);
+    if (wfm2_sorted_samples(nb_cnt, other) != n) {
+        return col_cnt;
+    }
+    uint32_t den = 2u * slices;
+#pragma clang loop vectorize(disable)
+    for (uint32_t b = 0u; b < WFM2_BINS; ++b) {
+        out[b] = 0u;
+    }
+    for (uint32_t i = 0u; i < n; ++i) {
+        uint32_t v = ((uint32_t)own[i] * (den - t) + (uint32_t)other[i] * t + slices) / den;
+        out[v]++;
+    }
+    return out;
+}
+
+/* Draws the waveform layer from rect index `rect_idx` and returns the next free index. Each
+ * column is drawn as `slices` sub-columns (1 = unsmoothed). With sprite == NULL nothing is drawn
+ * and the return value counts the rects the frame needs. */
+static uint16_t wfm2_draw_wave(void *sprite, uint16_t rect_idx, uint16_t limit,
+                               const struct wfm2_plot_geom *g, const struct wfm2_wire_frame *wf,
+                               uint32_t slices) {
+    uint32_t row_count = (g->plot_h <= (int32_t)WFM2_BINS) ? (uint32_t)g->plot_h : WFM2_BINS;
+    uint32_t active_rows = wf->active_rows;
+
+    struct wfm2_rle_span active_buf[2][WFM2_BINS];
+    struct wfm2_rle_span cur_spans[WFM2_BINS];
+    uint32_t buf_idx = 0u;
+    uint32_t prev_cnt = 0u;
+
+    for (uint32_t c = wf->col_start; c < wf->col_end; ++c) {
+        int32_t cx0 = g->plot_x0 + ((int32_t)c * g->plot_w) / (int32_t)WFM2_COLS;
+        int32_t cx1 = g->plot_x0 + ((int32_t)(c + 1u) * g->plot_w) / (int32_t)WFM2_COLS;
+        uint8_t col_cnt[WFM2_BINS];
+        wfm2_decode_col_stream(wf->col_stream[c], wf->active_rows, col_cnt);
+        for (uint32_t j = 0u; j < slices; ++j) {
+            uint16_t x0 = (uint16_t)(cx0 + ((int32_t)j * (cx1 - cx0)) / (int32_t)slices);
+            uint16_t x1 = (uint16_t)(cx0 + ((int32_t)(j + 1u) * (cx1 - cx0)) / (int32_t)slices);
+            if (x1 <= x0) {
+                continue;
+            }
+            uint8_t blend_cnt[WFM2_BINS];
+            const uint8_t *raw_cnt = wfm2_slice_counts(wf, c, j, slices, col_cnt, blend_cnt);
+
+            const uint8_t *row_cnt = raw_cnt;
+            uint8_t remap_cnt[WFM2_BINS];
+            if (row_count != WFM2_BINS) {
+                for (uint32_t r = 0u; r < row_count; ++r) {
+                    remap_cnt[r] = 0u;
+                }
+                for (uint32_t b = 0u; b < WFM2_BINS; ++b) {
+                    if (raw_cnt[b] != 0u) {
+                        uint32_t dst_r = (b * (row_count - 1u) + ((WFM2_BINS - 1u) >> 1u))
+                            / (WFM2_BINS - 1u);
+                        remap_cnt[dst_r] = (uint8_t)(remap_cnt[dst_r] + raw_cnt[b]);
+                    }
+                }
+                row_cnt = remap_cnt;
+            }
+
+            uint8_t cidxs[WFM2_BINS];
+            for (uint32_t r = 0u; r < row_count; ++r) {
+                uint8_t cnt = row_cnt[r];
+                uint32_t is_bridge = (cnt == 0u && r > 0u && r + 1u < row_count
+                                      && row_cnt[r - 1u] != 0u && row_cnt[r + 1u] != 0u) ? 1u : 0u;
+                uint32_t b_eq = (row_count == WFM2_BINS)
+                    ? r
+                    : ((r * (WFM2_BINS - 1u) + ((row_count - 1u) >> 1u)) / (row_count - 1u));
+                cidxs[r] = wfm2_row_to_cidx(b_eq, cnt, is_bridge, active_rows);
+            }
+
+            uint32_t cur_cnt = 0u;
+            uint32_t r = 0u;
+            while (r < row_count) {
+                uint8_t cidx = cidxs[r];
+                if (cidx == WFM2_COL_NONE) {
+                    ++r;
+                    continue;
+                }
+                uint32_t r_end = r;
+                while (r_end + 1u < row_count && cidxs[r_end + 1u] == cidx) {
+                    ++r_end;
+                }
+                cur_spans[cur_cnt].x0 = x0;
+                cur_spans[cur_cnt].x1 = x1;
+                cur_spans[cur_cnt].b_start = (uint8_t)r;
+                cur_spans[cur_cnt].b_end = (uint8_t)r_end;
+                cur_spans[cur_cnt].cidx = cidx;
+                cur_spans[cur_cnt].pad = 0u;
+                ++cur_cnt;
+                r = r_end + 1u;
+            }
+
+            struct wfm2_rle_span *prev = active_buf[buf_idx];
+            struct wfm2_rle_span *next = active_buf[buf_idx ^ 1u];
+            uint32_t next_cnt = 0u;
+            uint32_t pi = 0u;
+            uint32_t qi = 0u;
+
+            while (pi < prev_cnt && qi < cur_cnt) {
+                if (prev[pi].b_start == cur_spans[qi].b_start) {
+                    if (prev[pi].b_end == cur_spans[qi].b_end
+                        && prev[pi].cidx == cur_spans[qi].cidx
+                        && prev[pi].x1 == x0) {
+                        next[next_cnt] = prev[pi];
+                        next[next_cnt].x1 = x1;
+                        ++next_cnt;
+                    } else {
+                        wfm2_emit_span(sprite, &rect_idx, limit, g, row_count, &prev[pi]);
+                        next[next_cnt++] = cur_spans[qi];
+                    }
+                    ++pi;
+                    ++qi;
+                } else if (prev[pi].b_start < cur_spans[qi].b_start) {
+                    wfm2_emit_span(sprite, &rect_idx, limit, g, row_count, &prev[pi]);
+                    ++pi;
+                } else {
+                    next[next_cnt++] = cur_spans[qi];
+                    ++qi;
+                }
+            }
+            while (pi < prev_cnt) {
+                wfm2_emit_span(sprite, &rect_idx, limit, g, row_count, &prev[pi]);
+                ++pi;
+            }
+            while (qi < cur_cnt) {
+                next[next_cnt++] = cur_spans[qi];
+                ++qi;
+            }
+
+            buf_idx ^= 1u;
+            prev_cnt = next_cnt;
+        }
+    }
+
+    struct wfm2_rle_span *tail = active_buf[buf_idx];
+    for (uint32_t pi = 0u; pi < prev_cnt; ++pi) {
+        wfm2_emit_span(sprite, &rect_idx, limit, g, row_count, &tail[pi]);
+    }
+
+    return rect_idx;
 }
 
 static uint16_t wfm2_count_alert_runs(const struct wfm2_wire_frame *wf) {
@@ -872,7 +1202,8 @@ static uint32_t wfm2_restore_stock_if_needed(uint8_t *this_data) {
         entry->prev_rect_end = 0u;
         entry->draw_state = 0u;
         entry->aspect_id = 0u;
-        entry->centered = 0u;
+        entry->place = 0u;
+        entry->scale2 = 0u;
     }
 
     wfm2_native_setup_trampoline(this_data);
@@ -890,10 +1221,12 @@ static void wfm2_ap_setup_liveview(uint8_t *this_data) {
     int32_t raw_h = *(const int32_t *)(this_data + 0x1fcu);
     int32_t orig_x = *(const int32_t *)(vh + 0x1f0u);
     int32_t orig_y = *(const int32_t *)(vh + 0x1f4u);
-    uint8_t centered = (geom_idx <= 1u && orig_x < 240) ? 1u : 0u;
-    int32_t size_w = 0;
-    int32_t size_h = 0;
-    wfm2_liveview_dims(geom_idx, raw_w, raw_h, &size_w, &size_h);
+    uint8_t place = 0u;
+    uint8_t scale2 = 2u;
+    wfm2_lv_layout(geom_idx, orig_x, &place, &scale2);
+    int32_t disp_w = 0;
+    int32_t disp_h = 0;
+    wfm2_liveview_dims(geom_idx, raw_w, raw_h, scale2, &disp_w, &disp_h);
 
     uint8_t *sprite = this_data + 0x218u;
     uintptr_t records = sprite_records_if_ready(sprite);
@@ -915,18 +1248,20 @@ static void wfm2_ap_setup_liveview(uint8_t *this_data) {
             entry->prev_rect_end = 0u;
             entry->draw_state = 0u;
             entry->aspect_id = 0u;
-            entry->centered = 0u;
+            entry->place = 0u;
+            entry->scale2 = 0u;
         } else if (entry != NULL) {
             entry->widget = 0u;
             entry->records = 0u;
             entry->draw_state = 0u;
             entry->aspect_id = 0u;
-            entry->centered = 0u;
+            entry->place = 0u;
+            entry->scale2 = 0u;
             entry = NULL;
         }
     } else if (entry != NULL && entry->records == records) {
         if (entry->geom_idx == geom_idx && entry->raw_w == raw_w
-            && entry->raw_h == raw_h && entry->centered == centered) {
+            && entry->raw_h == raw_h && entry->place == place && entry->scale2 == scale2) {
             need_static_rects = 0u;
         } else {
             clear_tail_end = (entry->prev_rect_end >= entry->static_end)
@@ -941,14 +1276,15 @@ static void wfm2_ap_setup_liveview(uint8_t *this_data) {
         entry->prev_rect_end = WFM2_TOTAL_RECTS;
         entry->draw_state = 0u;
         entry->aspect_id = 0u;
-        entry->centered = 0u;
+        entry->place = 0u;
+        entry->scale2 = 0u;
         clear_tail_end = WFM2_TOTAL_RECTS;
     }
 
     if (need_static_rects != 0u && records != 0u) {
         uint8_t init_aspect = (geom_idx <= 1u) ? wfm2_peek_initial_aspect(geom_idx) : 0u;
-        uint16_t static_end = wfm2_configure_static(sprite, geom_idx, size_w, size_h,
-                                                    init_aspect, centered);
+        uint16_t static_end = wfm2_configure_static(sprite, geom_idx, disp_w, disp_h,
+                                                    init_aspect, place, scale2);
         for (uint16_t r = static_end; r < clear_tail_end; ++r) {
             ap_plt_set_rect_size(sprite, r, 0.0f, 0.0f);
         }
@@ -960,17 +1296,35 @@ static void wfm2_ap_setup_liveview(uint8_t *this_data) {
             entry->prev_rect_end = static_end;
             entry->draw_state = 0u;
             entry->aspect_id = init_aspect;
-            entry->centered = centered;
+            entry->place = place;
+            entry->scale2 = scale2;
         }
     }
 
     int32_t vh_x = orig_x;
     int32_t vh_y = orig_y;
     if (geom_idx <= 1u) {
-        int32_t dw = size_w - raw_w;
-        int32_t dh = size_h - raw_h;
-        vh_x = (vh_x >= 240) ? (vh_x - dw) : (vh_x - dw / 2);
-        vh_y -= dh;
+        if (g_wfm2_layout.pos == WFM2_POS_BOTTOM_RIGHT) {
+            int32_t dw = disp_w - raw_w;
+            int32_t dh = disp_h - raw_h;
+            vh_x = (vh_x >= 240) ? (vh_x - dw) : (vh_x - dw / 2);
+            vh_y -= dh;
+        } else {
+            /* Mirror the stock right/bottom margins onto the chosen corner. */
+            int32_t right = orig_x + raw_w;
+            int32_t bottom = orig_y + raw_h;
+            int32_t margin_x = (orig_x < 240 || right > WFM2_SCREEN_W)
+                ? WFM2_CORNER_MARGIN : (WFM2_SCREEN_W - right);
+            int32_t margin_y = (bottom > WFM2_SCREEN_H) ? 0 : (WFM2_SCREEN_H - bottom);
+            vh_x = ((place & WFM2_PLACE_LEFT) != 0u) ? margin_x : (WFM2_SCREEN_W - margin_x - disp_w);
+            vh_y = ((place & WFM2_PLACE_TOP) != 0u) ? margin_y : (bottom - disp_h);
+            if (vh_x > WFM2_SCREEN_W - disp_w) {
+                vh_x = WFM2_SCREEN_W - disp_w;
+            }
+            if (vh_y > WFM2_SCREEN_H - disp_h) {
+                vh_y = WFM2_SCREEN_H - disp_h;
+            }
+        }
         if (vh_x < 0) {
             vh_x = 0;
         }
@@ -993,7 +1347,7 @@ static void wfm2_ap_setup_liveview(uint8_t *this_data) {
 
     void (*vh_set_size)(void *, float, float) =
         (void (*)(void *, float, float))(*(const uintptr_t *)(vh_vtable + 0x58u));
-    vh_set_size(vh, (float)size_w, (float)size_h);
+    vh_set_size(vh, (float)disp_w, (float)disp_h);
 
     uintptr_t vtable = *(const uintptr_t *)this_data;
     int32_t pos_x = *(const int32_t *)(this_data + 0x1f0u);
@@ -1006,7 +1360,7 @@ static void wfm2_ap_setup_liveview(uint8_t *this_data) {
 
     void (*set_size_fn)(void *, float, float) =
         (void (*)(void *, float, float))(*(const uintptr_t *)(vtable + 0x58u));
-    set_size_fn(this_data, (float)size_w, (float)size_h);
+    set_size_fn(this_data, (float)disp_w, (float)disp_h);
 }
 
 static void wfm2_ap_update_liveview(uint8_t *this_data) {
@@ -1020,14 +1374,17 @@ static void wfm2_ap_update_liveview(uint8_t *this_data) {
     int32_t raw_w = *(const int32_t *)(this_data + 0x1f8u);
     int32_t raw_h = *(const int32_t *)(this_data + 0x1fcu);
     int32_t orig_x = *(const int32_t *)(vh + 0x1f0u);
-    uint8_t centered = (geom_idx <= 1u && orig_x < 240) ? 1u : 0u;
+    uint8_t place = 0u;
+    uint8_t scale2 = 2u;
+    wfm2_lv_layout(geom_idx, orig_x, &place, &scale2);
+    uint8_t smooth = (geom_idx <= 1u) ? g_wfm2_layout.smooth : 0u;
 
     uint8_t *sprite = this_data + 0x218u;
     uintptr_t records = sprite_records_if_ready(sprite);
     struct wfm2_ap_widget_cache *entry = find_widget_slot((uintptr_t)this_data);
     if (records == 0u || entry == NULL || entry->records != records
         || entry->geom_idx != geom_idx || entry->raw_w != raw_w
-        || entry->raw_h != raw_h || entry->centered != centered) {
+        || entry->raw_h != raw_h || entry->place != place || entry->scale2 != scale2) {
         wfm2_ap_setup_liveview(this_data);
         records = sprite_records_if_ready(sprite);
         entry = find_widget_slot((uintptr_t)this_data);
@@ -1038,11 +1395,16 @@ static void wfm2_ap_update_liveview(uint8_t *this_data) {
 
     int32_t size_w = 0;
     int32_t size_h = 0;
-    wfm2_liveview_dims(geom_idx, raw_w, raw_h, &size_w, &size_h);
+    wfm2_liveview_dims(geom_idx, raw_w, raw_h, scale2, &size_w, &size_h);
 
     wfm2_ensure_palette();
     uint8_t cur_orient = wfm2_current_screen_orient();
     wfm2_sync_orient_if_needed(cur_orient, 0u);
+
+    if (entry->smooth != smooth) {
+        entry->smooth = smooth;
+        entry->draw_state = 0u; /* Redraw the current frame with the new Smoothing state */
+    }
 
     struct wfm2_wire_frame wf;
     enum wfm2_snapshot_status snap = fetch_snapshot(&wf,
@@ -1085,12 +1447,12 @@ static void wfm2_ap_update_liveview(uint8_t *this_data) {
 
     if (geom_idx <= 1u && wf.aspect_id != entry->aspect_id) {
         static_end = wfm2_configure_static(sprite, geom_idx, size_w, size_h,
-                                           wf.aspect_id, centered);
+                                           wf.aspect_id, place, scale2);
         entry->static_end = static_end;
     }
 
     struct wfm2_plot_geom g;
-    wfm2_compute_plot_geom(geom_idx, size_w, size_h, wf.aspect_id, centered, &g);
+    wfm2_compute_plot_geom(geom_idx, size_w, size_h, wf.aspect_id, place, scale2, &g);
     if (!g.valid) {
         return;
     }
@@ -1099,115 +1461,20 @@ static void wfm2_ap_update_liveview(uint8_t *this_data) {
     uint16_t alert_runs = wfm2_count_alert_runs(&wf);
     uint16_t wave_limit = (alert_runs < WFM2_TOTAL_RECTS)
         ? (uint16_t)(WFM2_TOTAL_RECTS - alert_runs) : 0u;
-    uint16_t rect_idx = static_end;
-    uint32_t row_count = (g.plot_h <= (int32_t)WFM2_BINS) ? (uint32_t)g.plot_h : WFM2_BINS;
-    uint32_t active_rows = wf.active_rows;
-
-    struct wfm2_rle_span active_buf[2][WFM2_BINS];
-    struct wfm2_rle_span cur_spans[WFM2_BINS];
-    uint32_t buf_idx = 0u;
-    uint32_t prev_cnt = 0u;
-
-    for (uint32_t c = wf.col_start; c < wf.col_end; ++c) {
-        uint16_t x0 = (uint16_t)(g.plot_x0 + ((int32_t)c * g.plot_w) / (int32_t)WFM2_COLS);
-        uint16_t x1 = (uint16_t)(g.plot_x0 + ((int32_t)(c + 1u) * g.plot_w) / (int32_t)WFM2_COLS);
-
-        uint8_t row_cnt[WFM2_BINS];
-        if (row_count == WFM2_BINS) {
-            wfm2_decode_col_stream(wf.col_stream[c], wf.active_rows, row_cnt);
-        } else {
-            uint8_t raw_cnt[WFM2_BINS];
-            wfm2_decode_col_stream(wf.col_stream[c], wf.active_rows, raw_cnt);
-            for (uint32_t r = 0u; r < row_count; ++r) {
-                row_cnt[r] = 0u;
-            }
-            for (uint32_t b = 0u; b < WFM2_BINS; ++b) {
-                if (raw_cnt[b] != 0u) {
-                    uint32_t dst_r = (b * (row_count - 1u) + ((WFM2_BINS - 1u) >> 1u))
-                        / (WFM2_BINS - 1u);
-                    row_cnt[dst_r] = (uint8_t)(row_cnt[dst_r] + raw_cnt[b]);
-                }
-            }
+    uint32_t slices = 1u;
+    if (smooth != 0u) {
+        /* Up to one slice per ~2 px of column width, reduced until the frame fits the Sprite. */
+        int32_t col_w = g.plot_w / (int32_t)WFM2_COLS;
+        slices = (col_w >= 3) ? (uint32_t)((col_w + 1) / 2) : 1u;
+        if (slices > WFM2_SMOOTH_MAX_SLICES) {
+            slices = WFM2_SMOOTH_MAX_SLICES;
         }
-
-        uint8_t cidxs[WFM2_BINS];
-        for (uint32_t r = 0u; r < row_count; ++r) {
-            uint8_t cnt = row_cnt[r];
-            uint32_t is_bridge = (cnt == 0u && r > 0u && r + 1u < row_count
-                                  && row_cnt[r - 1u] != 0u && row_cnt[r + 1u] != 0u) ? 1u : 0u;
-            uint32_t b_eq = (row_count == WFM2_BINS)
-                ? r
-                : ((r * (WFM2_BINS - 1u) + ((row_count - 1u) >> 1u)) / (row_count - 1u));
-            cidxs[r] = wfm2_row_to_cidx(b_eq, cnt, is_bridge, active_rows);
+        while (slices > 1u
+               && wfm2_draw_wave(NULL, static_end, 0xffffu, &g, &wf, slices) > wave_limit) {
+            --slices;
         }
-
-        uint32_t cur_cnt = 0u;
-        uint32_t r = 0u;
-        while (r < row_count) {
-            uint8_t cidx = cidxs[r];
-            if (cidx == WFM2_COL_NONE) {
-                ++r;
-                continue;
-            }
-            uint32_t r_end = r;
-            while (r_end + 1u < row_count && cidxs[r_end + 1u] == cidx) {
-                ++r_end;
-            }
-            cur_spans[cur_cnt].x0 = x0;
-            cur_spans[cur_cnt].x1 = x1;
-            cur_spans[cur_cnt].b_start = (uint8_t)r;
-            cur_spans[cur_cnt].b_end = (uint8_t)r_end;
-            cur_spans[cur_cnt].cidx = cidx;
-            cur_spans[cur_cnt].pad = 0u;
-            ++cur_cnt;
-            r = r_end + 1u;
-        }
-
-        struct wfm2_rle_span *prev = active_buf[buf_idx];
-        struct wfm2_rle_span *next = active_buf[buf_idx ^ 1u];
-        uint32_t next_cnt = 0u;
-        uint32_t pi = 0u;
-        uint32_t qi = 0u;
-
-        while (pi < prev_cnt && qi < cur_cnt) {
-            if (prev[pi].b_start == cur_spans[qi].b_start) {
-                if (prev[pi].b_end == cur_spans[qi].b_end
-                    && prev[pi].cidx == cur_spans[qi].cidx
-                    && prev[pi].x1 == x0) {
-                    next[next_cnt] = prev[pi];
-                    next[next_cnt].x1 = x1;
-                    ++next_cnt;
-                } else {
-                    wfm2_emit_span(sprite, &rect_idx, wave_limit, &g, row_count, &prev[pi]);
-                    next[next_cnt++] = cur_spans[qi];
-                }
-                ++pi;
-                ++qi;
-            } else if (prev[pi].b_start < cur_spans[qi].b_start) {
-                wfm2_emit_span(sprite, &rect_idx, wave_limit, &g, row_count, &prev[pi]);
-                ++pi;
-            } else {
-                next[next_cnt++] = cur_spans[qi];
-                ++qi;
-            }
-        }
-        while (pi < prev_cnt) {
-            wfm2_emit_span(sprite, &rect_idx, wave_limit, &g, row_count, &prev[pi]);
-            ++pi;
-        }
-        while (qi < cur_cnt) {
-            next[next_cnt++] = cur_spans[qi];
-            ++qi;
-        }
-
-        buf_idx ^= 1u;
-        prev_cnt = next_cnt;
     }
-
-    struct wfm2_rle_span *tail = active_buf[buf_idx];
-    for (uint32_t pi = 0u; pi < prev_cnt; ++pi) {
-        wfm2_emit_span(sprite, &rect_idx, wave_limit, &g, row_count, &tail[pi]);
-    }
+    uint16_t rect_idx = wfm2_draw_wave(sprite, static_end, wave_limit, &g, &wf, slices);
 
     /* Layer 3: Horizontally-merged 1px top clip (red) and bottom crush (cyan) alerts */
     for (uint32_t is_crush = 0u; is_crush < 2u; ++is_crush) {
@@ -1228,7 +1495,7 @@ static void wfm2_ap_update_liveview(uint8_t *this_data) {
             int32_t x1 = g.plot_x0 + ((int32_t)(c_end + 1u) * g.plot_w) / (int32_t)WFM2_COLS;
             int32_t bw = x1 - x0;
             wfm2_emit_rect(sprite, &rect_idx, WFM2_TOTAL_RECTS,
-                           x0, bar_y, (bw > 0) ? bw : 1, 1, col_id);
+                           x0, bar_y, (bw > 0) ? bw : 1, wfm2_scale_len(1, g.scale2), col_id);
             c = c_end + 1u;
         }
     }
@@ -1270,4 +1537,77 @@ void wfm2_ap_update_dispatch(uint8_t *this_data) {
     }
     wfm2_sync_enable_if_needed(1u, 0u);
     wfm2_ap_update_liveview(this_data);
+}
+
+/* Setup > Display Option > Waveform Position (MID 0x043f), Waveform Size (MID 0x043d) and
+ * Waveform Smoothing (MID 0x0442).
+ * The builder points each MenuDB leaf's get/set/commit/disabled at these callbacks and skips
+ * Sony's PRM commit for these leaves (wfm2_menu_commit_bypass), so no NV parameter is written. */
+__attribute__((visibility("default")))
+uint32_t wfm2_menu_pos_get(void) {
+    wfm2_layout_load();
+    return g_wfm2_layout.pos;
+}
+
+__attribute__((visibility("default")))
+void wfm2_menu_pos_set(uint32_t raw) {
+    wfm2_layout_load();
+    wfm2_layout_store(raw, g_wfm2_layout.size, g_wfm2_layout.smooth);
+}
+
+__attribute__((visibility("default")))
+void wfm2_menu_pos_commit(uint32_t alias) {
+    wfm2_menu_pos_set(alias - WFM2_MENU_POS_ALIAS0);
+}
+
+__attribute__((visibility("default")))
+int wfm2_menu_pos_disabled(void) {
+    return 0;
+}
+
+__attribute__((visibility("default")))
+uint32_t wfm2_menu_size_get(void) {
+    wfm2_layout_load();
+    return g_wfm2_layout.size;
+}
+
+__attribute__((visibility("default")))
+void wfm2_menu_size_set(uint32_t raw) {
+    wfm2_layout_load();
+    wfm2_layout_store(g_wfm2_layout.pos, raw, g_wfm2_layout.smooth);
+}
+
+__attribute__((visibility("default")))
+void wfm2_menu_size_commit(uint32_t alias) {
+    wfm2_menu_size_set(alias - WFM2_MENU_SIZE_ALIAS0);
+}
+
+__attribute__((visibility("default")))
+int wfm2_menu_size_disabled(void) {
+    return 0;
+}
+
+/* Waveform Smoothing (MID 0x0442) keeps the stock option order: raw 0 = On, raw 1 = Off. */
+__attribute__((visibility("default")))
+uint32_t wfm2_menu_smooth_get(void) {
+    wfm2_layout_load();
+    return (g_wfm2_layout.smooth != 0u) ? 0u : 1u;
+}
+
+__attribute__((visibility("default")))
+void wfm2_menu_smooth_set(uint32_t raw) {
+    wfm2_layout_load();
+    if (raw <= 1u) {
+        wfm2_layout_store(g_wfm2_layout.pos, g_wfm2_layout.size, (raw == 0u) ? 1u : 0u);
+    }
+}
+
+__attribute__((visibility("default")))
+void wfm2_menu_smooth_commit(uint32_t alias) {
+    wfm2_menu_smooth_set(alias - WFM2_MENU_SMOOTH_ALIAS0);
+}
+
+__attribute__((visibility("default")))
+int wfm2_menu_smooth_disabled(void) {
+    return 0;
 }
