@@ -1684,10 +1684,11 @@ BIG6_BINDINGS: dict[str, int] = {
     'big6_system_mode_word': 0x07fdb4b8,  # read by the system-mode getter 0x028ecdf8 (3 = movie)
 }
 BIG6_GC_ROOTS = ['big6_home_state_ret', 'big6_swipe_down_ret']
-BIG6_HOME_CK_SLOT = 0x03f33450      # HOME (didx 0x524) in the custom-key table's Selection/Memo group
+BIG6_HOME_KEY = 0x58a  # master-table key of HOME (leaf 0x05908e00); custom-key slots start with this key, not an index
+BIG6_HOME_CK_SLOT = 0x03f92e68      # HOME in the custom-key table's Setup > Operation Customize group
 BIG6_CK_A7IV_KEYS = BIG6_HOME_CK_SLOT + 4 + 19 * 14  # the A7 IV's 14 menu-type bytes (model column 19)
-# Stock HOME has the stills menu types 0, 1 (Control Dial) and 5 (dials, Control Wheel, Custom Buttons 1-6); their
-# movie counterparts are 6, 7 and 11 (menu type = byte + 8, read by 0x01c17b78).
+# Stock HOME has no menu type on the A7 IV. Display My Menu, its neighbour, has the stills types 0, 1, 5 and the movie
+# types 6, 7, 11 (menu type = byte + 8, read by 0x01c17b78); HOME gets only the movie ones.
 BIG6_CK_MOVIE_KEYS = (6, 7, 11)
 BIG6_SHOOTING_SCREEN_PAGE = 0x0593bb90  # Setup > Touch Operation > Shooting Screen, 9 children, hidden on the A7 IV
 BIG6_SHOOTING_SCREEN_LEAF = 0x059560d0  # its child [0], didx 0x3fc
@@ -1710,9 +1711,9 @@ def patch_big6_home(getva, putva) -> None:
     for getter, body in ((BIG6_HOME_STATE_GETTER, BIG6_HOME_STATE_GETTER_BODY),
                          (BIG6_SWIPE_DOWN_GETTER, BIG6_SWIPE_DOWN_GETTER_BODY)):
         assert getva(getter, 20) == bytes.fromhex(body), f'record getter @ {getter:#x}'
-    assert getva(0x050dc1c0, 16) == struct.pack('<QQ', 0x58a, 0x05908e00), 'HOME master entry'
-    assert getva(BIG6_HOME_CK_SLOT, 4) == struct.pack('<I', 0x524), 'HOME custom-key slot'
-    assert getva(BIG6_CK_A7IV_KEYS, 14) == bytes.fromhex('0101000000010000000000000000'), 'HOME A7 IV key types'
+    assert getva(0x050dc1c0, 16) == struct.pack('<QQ', BIG6_HOME_KEY, 0x05908e00), 'HOME master entry'
+    assert getva(BIG6_HOME_CK_SLOT, 4) == struct.pack('<I', BIG6_HOME_KEY), 'HOME custom-key slot'
+    assert getva(BIG6_CK_A7IV_KEYS, 14) == bytes(14), 'HOME A7 IV key types'
     for k in BIG6_CK_MOVIE_KEYS:
         putva(BIG6_CK_A7IV_KEYS + k, b'\x01')
     page = BIG6_SHOOTING_SCREEN_PAGE
