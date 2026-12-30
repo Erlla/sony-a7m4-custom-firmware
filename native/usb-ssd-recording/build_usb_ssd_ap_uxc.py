@@ -1685,8 +1685,10 @@ BIG6_BINDINGS: dict[str, int] = {
 }
 BIG6_GC_ROOTS = ['big6_home_state_ret', 'big6_swipe_down_ret']
 BIG6_HOME_CK_SLOT = 0x03f33450      # HOME (didx 0x524) in the custom-key table's Selection/Memo group
-BIG6_CK_A7IV_KEYS = BIG6_HOME_CK_SLOT + 4 + 19 * 14  # the A7 IV's 14 key-type bytes (model column 19)
-BIG6_CK_MOVIE_KEYS = (6, 7, 11)     # key types of the movie custom keys (Rec Frame Rate's on the A7 IV)
+BIG6_CK_A7IV_KEYS = BIG6_HOME_CK_SLOT + 4 + 19 * 14  # the A7 IV's 14 menu-type bytes (model column 19)
+# Stock HOME has the stills menu types 0, 1 (Control Dial) and 5 (dials, Control Wheel, Custom Buttons 1-6); their
+# movie counterparts are 6, 7 and 11 (menu type = byte + 8, read by 0x01c17b78).
+BIG6_CK_MOVIE_KEYS = (6, 7, 11)
 BIG6_SHOOTING_SCREEN_PAGE = 0x0593bb90  # Setup > Touch Operation > Shooting Screen, 9 children, hidden on the A7 IV
 BIG6_SHOOTING_SCREEN_LEAF = 0x059560d0  # its child [0], didx 0x3fc
 BIG6_SWIPE_DOWN_LEAF = 0x0593dab8       # its child [5], didx 0x401
