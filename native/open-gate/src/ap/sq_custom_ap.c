@@ -481,16 +481,17 @@ static uint32_t g_sq_diag_nm_slot_writes;
 static uint32_t g_sq_mr_pre_bad_shd;
 static uint32_t g_sq_cp_fmt_bad_shd;
 
-/* Pure ARMv8.0 entry-hook continuations replaying exact displaced first instructions:
- * - og_movie_adapter_before_cp_format (+0 = 0x093aa598): sub sp, sp, #0x90 (ff4302d1)
- * - port_og_mr_cp_pre (+0 = 0x093a6cc4): sub sp, sp, #0xb0 (ffc302d1) */
+/* Pure ARMv8.0 entry-hook continuations replaying exact displaced first instructions
+ * (movie_adapter.c compiled with -fno-omit-frame-pointer):
+ *   - og_movie_adapter_before_cp_format (+0): sub sp, sp, #0xa0 (ff8302d1)
+ *   - port_og_mr_cp_pre                 (+0): sub sp, sp, #0xc0 (ff0303d1) */
 __asm__(
     ".section .text.sq_before_cp_format_orig_cont,\"ax\",@progbits\n"
     ".balign 4\n"
     ".hidden sq_before_cp_format_orig_cont\n"
     ".type sq_before_cp_format_orig_cont, %function\n"
     "sq_before_cp_format_orig_cont:\n"
-    "  sub sp, sp, #0x90\n"
+    "  sub sp, sp, #0xa0\n"
     "  b orig_before_cp_format_plus4\n"
     ".size sq_before_cp_format_orig_cont, . - sq_before_cp_format_orig_cont\n"
     ".section .text.sq_mr_cp_pre_orig_cont,\"ax\",@progbits\n"
@@ -498,7 +499,7 @@ __asm__(
     ".hidden sq_mr_cp_pre_orig_cont\n"
     ".type sq_mr_cp_pre_orig_cont, %function\n"
     "sq_mr_cp_pre_orig_cont:\n"
-    "  sub sp, sp, #0xb0\n"
+    "  sub sp, sp, #0xc0\n"
     "  b orig_port_og_mr_cp_pre_plus4\n"
     ".size sq_mr_cp_pre_orig_cont, . - sq_mr_cp_pre_orig_cont\n"
 );

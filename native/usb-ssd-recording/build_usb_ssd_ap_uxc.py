@@ -14,7 +14,8 @@ and extends all 34 shared string_*.uxc banks with localized strings for:
   - Method 30: 3.5mm Mic-In LTC Timecode Jam-Sync & S&Q Free-Run TC Catch-Up (0x0204E918..0x0204E923)
   - Method 20: Waveform Position / Size presets & Waveform Smoothing (0x0204E924..0x0204E933)
   - Method 31: Shutter angle on the dial (Sony's own Shutter Mode item and strings, no new UXC strings)
-  - Method 33: Frame Guides (0x0204E934..0x0204E940)
+  - Method 32: BIG6 Home screen in movie & scan-mode badge (0x0204E934..0x0204E935)
+  - Method 33: Frame Guides (0x0204E936..0x0204E942)
 
 All baseline firmware inputs (appFw.so, ap_build.json, module.elf, string_*.uxc)
 are supplied via CLI; no Sony firmware binaries are bundled in this repository.
@@ -80,6 +81,7 @@ COMPILE_FLAGS = [
     '-mbranch-protection=none',
     '-fpie',
     '-Oz',
+    '-fno-omit-frame-pointer',
     '-g',
     '-std=c11',
     '-Wall', '-Wextra', '-Werror',
@@ -115,6 +117,7 @@ WFM2_COMPILE_FLAGS = [
     '-mbranch-protection=none',
     '-fpie',
     '-Os',
+    '-fno-omit-frame-pointer',
     '-g',
     '-std=c11',
     '-Wall', '-Wextra', '-Werror',
@@ -923,17 +926,20 @@ USB_UXC_STRINGS: dict[int, dict[str, str]] = {
         'ja': '入：中・大サイズで滑らかに表示します。切：測定した列をそのまま表示します。',
         'en': 'On: smoother trace at Medium and Large. Off: draws the measured columns as they are.',
     },
-    # Method 33: Frame Guides page, its 8 aspect-ratio items and their help (13 strings: 0x0204e934..0x0204e940)
-    0x0204e934: {'sc': '画幅参考线', 'tc': '畫幅參考線', 'ja': 'フレームガイド', 'en': 'Frame Guides'},
-    0x0204e935: {
+    # Method 32: BIG6 Home screen (scr7286_0001) scan-mode badge strings (2 SIDs -> 139 total custom UXC SIDs across 34 languages)
+    0x0204e934: {'sc': 'OG', 'tc': 'OG', 'ja': 'OG', 'en': 'OG'},
+    0x0204e935: {'sc': '1.2x', 'tc': '1.2x', 'ja': '1.2x', 'en': '1.2x'},
+    # Method 33: Frame Guides page, its 8 aspect-ratio items and their help (13 strings: 0x0204e936..0x0204e942)
+    0x0204e936: {'sc': '画幅参考线', 'tc': '畫幅參考線', 'ja': 'フレームガイド', 'en': 'Frame Guides'},
+    0x0204e937: {
         'sc': '在标记显示开启时，同时显示多个画幅比例参考线。',
         'tc': '在標記顯示開啟時，同時顯示多個畫幅比例參考線。',
         'ja': 'マーカー表示が入のとき、複数のアスペクト比のガイドを同時に表示します。',
         'en': 'Shows several aspect-ratio frame guides at once while Marker Display is On.',
     },
-    **{sid: {'en': ratio} for sid, ratio in zip(range(0x0204e936, 0x0204e93e),
+    **{sid: {'en': ratio} for sid, ratio in zip(range(0x0204e938, 0x0204e940),
                                                  ('16:9', '9:16', '4:5', '1:1', '4:3', '17:9', '1.85:1', '2.39:1'))},
-    0x0204e93e: {
+    0x0204e940: {
         'sc': '标记显示开启时显示此画幅参考线。中心标记、安全区域或参考框关闭时才有空余线条可用。',
         'tc': '標記顯示開啟時顯示此畫幅參考線。中心標記、安全區域或參考框關閉時才有空餘線條可用。',
         'ja': 'マーカー表示が入のとき、このフレームガイドを表示します。センターマーカー、セーフティーゾーン、'
@@ -941,9 +947,9 @@ USB_UXC_STRINGS: dict[int, dict[str, str]] = {
         'en': 'Shows this frame guide while Marker Display is On. Guides use the lines of Center Marker, '
               'Safety Zone and Guideframe while those are Off.',
     },
-    0x0204e93f: {'sc': '不显示此画幅参考线。', 'tc': '不顯示此畫幅參考線。', 'ja': 'このフレームガイドを表示しません。',
+    0x0204e941: {'sc': '不显示此画幅参考线。', 'tc': '不顯示此畫幅參考線。', 'ja': 'このフレームガイドを表示しません。',
                  'en': 'Does not display this frame guide.'},
-    0x0204e940: {'sc': '显示此画幅参考线。', 'tc': '顯示此畫幅參考線。', 'ja': 'このフレームガイドを表示します。',
+    0x0204e942: {'sc': '显示此画幅参考线。', 'tc': '顯示此畫幅參考線。', 'ja': 'このフレームガイドを表示します。',
                  'en': 'Displays this frame guide.'},
 }
 
@@ -1701,12 +1707,22 @@ BIG6_HOME_STATE_GETTER = 0x02930d00  # adrp/add/add/add x0 -> home_screen_state 
 BIG6_HOME_STATE_GETTER_BODY = 'e0b402b0008034910068479100603391c0035fd6'
 BIG6_SWIPE_DOWN_GETTER = 0x028fa6d8  # adrp/add/add/add x0 -> Swipe Down record 0x07ff13f8; ret
 BIG6_SWIPE_DOWN_GETTER_BODY = '80b602f000803491008c409100601b91c0035fd6'
+BIG6_SCAN_BADGE_TAIL = 0x024033e4    # scr7286_0001_presenter::update_apsc_s35 epilogue: ldp x19,x20; str w1,[x0,#0x30]; ldp x29,x30; ret
+BIG6_SCAN_BADGE_TAIL_BODY = 'f35341a9013000b9fd7bc7a8c0035fd6'
+BIG6_SCAN_BADGE_HOOK = 0x024033f0
+# Widget 0x1f (scan-mode badge view_string, style 0x02066025 left-aligned, font 0x0207a02e = 26 px):
+# At 26 px, "1.2x" is 48.3 px (UniversOTS) / 52.0 px (HeiseiKakuGothW5 / MYingHeiC), which clips at stock w=48.
+# Widen w = 48 (0x30) -> 54 (0x36) in both translucent (0x04295cbc) and opaque (0x042966e4) tables;
+# x=132 + w=54 = 186 still leaves a 2 px gap before widget [0x0f] (bitrate) at x=188.
+BIG6_SCAN_BADGE_LAYOUT_ENTRIES = (0x04295cbc, 0x042966e4)
+BIG6_SCAN_BADGE_NEIGHBOR_ENTRIES = (0x0429597c, 0x042963a4)
 BIG6_HOOKS = ((BIG6_HOME_STATE_GETTER + 0x10, 'c0035fd6', 'big6_home_state_ret', False),
-              (BIG6_SWIPE_DOWN_GETTER + 0x10, 'c0035fd6', 'big6_swipe_down_ret', False))
+              (BIG6_SWIPE_DOWN_GETTER + 0x10, 'c0035fd6', 'big6_swipe_down_ret', False),
+              (BIG6_SCAN_BADGE_HOOK, 'c0035fd6', 'big6_scan_badge_ret', False))
 BIG6_BINDINGS: dict[str, int] = {
     'big6_system_mode_word': 0x07fdb4b8,  # read by the system-mode getter 0x028ecdf8 (3 = movie)
 }
-BIG6_GC_ROOTS = ['big6_home_state_ret', 'big6_swipe_down_ret']
+BIG6_GC_ROOTS = ['big6_home_state_ret', 'big6_swipe_down_ret', 'big6_scan_badge_ret']
 BIG6_HOME_KEY = 0x58a  # master-table key of HOME (leaf 0x05908e00); custom-key slots start with this key, not an index
 BIG6_HOME_CK_SLOT = 0x03f92e68      # HOME in the custom-key table's Setup > Operation Customize group
 BIG6_CK_A7IV_KEYS = BIG6_HOME_CK_SLOT + 4 + 19 * 14  # the A7 IV's 14 menu-type bytes (model column 19)
@@ -1729,8 +1745,8 @@ BIG6_NOPS = (
 
 def patch_big6_home(getva, putva) -> None:
     """List HOME for the movie custom keys, show Setup > Touch Operation > Shooting Screen with Swipe Down as its only
-    item, keep both settings out of the backup and let swipe up close the screen. The getters move through BIG6_HOOKS
-    and the page's child slot through BIG6_RELA."""
+    item, keep both settings out of the backup, let swipe up close the screen, and widen scan-mode badge widget 0x1f
+    from 48 to 54 px. The getter/badge hooks move through BIG6_HOOKS and the page's child slot through BIG6_RELA."""
     for getter, body in ((BIG6_HOME_STATE_GETTER, BIG6_HOME_STATE_GETTER_BODY),
                          (BIG6_SWIPE_DOWN_GETTER, BIG6_SWIPE_DOWN_GETTER_BODY)):
         assert getva(getter, 20) == bytes.fromhex(body), f'record getter @ {getter:#x}'
@@ -1760,6 +1776,74 @@ def patch_big6_home(getva, putva) -> None:
     for va, old_hex, what in BIG6_NOPS:
         assert getva(va, 4) == bytes.fromhex(old_hex), what
         putva(va, bytes.fromhex('1f2003d5'))
+    assert getva(BIG6_SCAN_BADGE_TAIL, 16) == bytes.fromhex(BIG6_SCAN_BADGE_TAIL_BODY), 'BIG6 update_apsc_s35 tail'
+    for entry_va, nbr_va in zip(BIG6_SCAN_BADGE_LAYOUT_ENTRIES, BIG6_SCAN_BADGE_NEIGHBOR_ENTRIES):
+        assert getva(entry_va, 12) == struct.pack('<3I', 2, 0x020064e2, 0x02066025), f'BIG6 badge widget @ {entry_va:#x}'
+        assert getva(entry_va + 0x24, 12) == struct.pack('<3I', 0x001f0000, 0x00d50084, 0x00260030), \
+            f'BIG6 badge rect @ {entry_va:#x}'
+        assert getva(nbr_va + 0x28, 4) == struct.pack('<I', 0x00d500bc), f'BIG6 neighbor [0x0f] xy @ {nbr_va:#x}'
+        putva(entry_va + 0x2c, struct.pack('<I', 0x00260036))  # w: 48 -> 54 (x=132..186, 2 px gap before x=188)
+
+
+def _is_x29_or_w29_reg(ins, reg_id: int) -> bool:
+    from capstone.arm64 import ARM64_REG_W29, ARM64_REG_X29
+    return reg_id in (ARM64_REG_X29, ARM64_REG_W29) or ins.reg_name(reg_id).lower() in ('x29', 'w29', 'fp')
+
+
+def _writes_x29_or_w29(ins) -> bool:
+    from capstone.arm64 import ARM64_OP_MEM, ARM64_OP_REG
+    if getattr(ins, 'writeback', False):
+        if any(o.type == ARM64_OP_MEM and _is_x29_or_w29_reg(ins, o.mem.base) for o in ins.operands):
+            return True
+    m = ins.mnemonic.lower()
+    if m in ('cmp', 'cmn', 'tst', 'cbz', 'cbnz', 'tbz', 'tbnz',
+             'str', 'strb', 'strh', 'stp', 'stnp', 'stur', 'sturb', 'sturh',
+             'stlr', 'stlrb', 'stlrh', 'prfm', 'br', 'blr', 'ret'):
+        return False
+    if not ins.operands:
+        return False
+    dest_ops = ins.operands[:2] if m in ('ldp', 'ldpsw', 'ldnp', 'ldaxp', 'ldxp') else ins.operands[:1]
+    return any(o.type == ARM64_OP_REG and _is_x29_or_w29_reg(ins, o.reg) for o in dest_ops)
+
+
+def _is_std_fp_x29_write(ins) -> bool:
+    from capstone.arm64 import ARM64_OP_MEM
+    if getattr(ins, 'writeback', False):
+        if any(o.type == ARM64_OP_MEM and _is_x29_or_w29_reg(ins, o.mem.base) for o in ins.operands):
+            return False
+    m = ins.mnemonic.lower()
+    op = ins.op_str.lower()
+    if m == 'ldp' and op.startswith(('x29, x30, [sp', 'fp, lr, [sp')):
+        return True
+    if m == 'ldr' and op.startswith(('x29, [sp', 'fp, [sp')):
+        return True
+    if m == 'mov' and op in ('x29, sp', 'fp, sp'):
+        return True
+    if m == 'add' and op.startswith(('x29, sp,', 'fp, sp,')):
+        return True
+    return False
+
+
+def self_test_x29_guardrail(md) -> None:
+    """Self-test the Capstone x29/w29/fp write detector across 12 positive and negative ARM64 encodings."""
+    for label, word, want_write, want_std_fp in (
+        ('mov x29, x0',               0xaa0003fd, True,  False),
+        ('adrp x29, #0x1000',         0x9000001d, True,  False),
+        ('ldr x29, [x0]',             0xf940001d, True,  False),
+        ('ldp x0, x29, [sp]',         0xa94077e0, True,  False),
+        ('str x0, [x29, #-16]!',      0xf81f0fa0, True,  False),
+        ('stp x0, x1, [x29], #16',    0xa88107a0, True,  False),
+        ('stxr w29, x0, [x1]',        0xc81d7c20, True,  False),
+        ('add x29, sp, #0x20',        0x910083fd, True,  True),
+        ('mov x29, sp',               0x910003fd, True,  True),
+        ('ldp x29, x30, [sp, #0x20]', 0xa9427bfd, True,  True),
+        ('stp x29, x30, [sp, #0x20]', 0xa9027bfd, False, False),
+        ('cmp x29, #0',               0xf10003bf, False, False),
+    ):
+        ti = next(md.disasm(struct.pack('<I', word), 0x1000))
+        assert _writes_x29_or_w29(ti) == want_write and _is_std_fp_x29_write(ti) == want_std_fp, (
+            label, ti.mnemonic, ti.op_str,
+        )
 
 
 # Method 33: Frame Guides (native/frame-guides/). Shooting > Marker Display gets a "Frame Guides" page of eight On / Off
@@ -1801,7 +1885,7 @@ FRAME_GUIDES_LEAVES = (
     (0x90, 0x22b, 11, 0x1201f5, 0x1c353cc, 0x1c38b70, 0x1cce314, 0x1c7c82c),
 )
 FRAME_GUIDES_PAGE_CHILDREN = (0x597bc90, 0x5948b78, 0x5944098, 0x5944158, 0x594e308, 0x594e3c8, 0x5960280, 0x5917848)
-FRAME_GUIDES_SIDS = range(0x0204e934, 0x0204e941)  # page title / help, 8 guide titles, item help, Off / On help
+FRAME_GUIDES_SIDS = range(0x0204e936, 0x0204e943)  # page title / help, 8 guide titles, item help, Off / On help
 FRAME_GUIDES_BINDINGS: dict[str, int] = {
     'frame_guides_stock_guideframe': 0x018ad0f8,
     'frame_guides_set_line': 0x018acbb4,
@@ -1870,7 +1954,7 @@ def patch_frame_guides(getva, putva) -> None:
     assert getva(page, 8) == struct.pack('<II', 0x0200a926, 0x02008b8c), 'Time-lapse Settings title / help'
     assert getva(page + 0x0c, 8) == struct.pack('<II', 0x2e3, 0x2e3), 'Time-lapse Settings screens'
     assert getva(page + 0x60, 8) == struct.pack('<HHI', 0, 0, 33), 'Time-lapse Settings shown / children'
-    putva(page, struct.pack('<II', 0x0204e934, 0x0204e935))
+    putva(page, struct.pack('<II', 0x0204e936, 0x0204e937))
     putva(page + 0x0c, struct.pack('<II', 0x2d7, 0x4cf))  # Sony's plain sub-page screens (Auto/Manual Swt. Set.)
     putva(page + 0x60, b'\x01\x00')
     putva(page + 0x64, u32(8))
@@ -1888,15 +1972,15 @@ def patch_frame_guides(getva, putva) -> None:
         assert getva(leaf + 0x60, 4) == u32(0x020044d6), f'leaf {leaf:#x} icon'
         prm = key + FRAME_GUIDES_STOCK_PRM_BASE
         assert getva(leaf + 0x64, 8) == struct.pack('<II', prm, 0x469c), f'leaf {leaf:#x} PRM / apid'
-        putva(leaf, u32(0x0204e936 + i))
-        putva(leaf + 0x0c, u32(0x0204e93e))
+        putva(leaf, u32(0x0204e938 + i))
+        putva(leaf + 0x0c, u32(0x0204e940))
         putva(leaf + 0x24, u32(0x4cf))
         putva(leaf + 0x52, b'\x01\x00')
         putva(leaf + 0x60, u32(0xffffffff))
         putva(leaf + 0x64, struct.pack('<II', FRAME_GUIDES_NO_PRM, FRAME_GUIDES_NO_APID))
         # Stock rows: the leaf's bit rate, then '-' (value 26, +0x30 = 0x100 + the leaf's place among the keys 0x89..)
-        for k, (old_value, old_flags, title, help_) in enumerate(((value0, 0, 0x0200a00f, 0x0204e93f),
-                                                                    (26, 0x100 + key - 0x89, 0x0200a024, 0x0204e940))):
+        for k, (old_value, old_flags, title, help_) in enumerate(((value0, 0, 0x0200a00f, 0x0204e941),
+                                                                    (26, 0x100 + key - 0x89, 0x0200a024, 0x0204e942))):
             row = rows + 0x80 * k
             assert getva(row, 8) == struct.pack('<II', off_alias + k, off_alias + k), f'row {row:#x} alias'
             assert getva(row + 0x30, 8) == struct.pack('<II', old_flags, old_value), f'row {row:#x} value'
@@ -2785,29 +2869,99 @@ def compile_stage1c_module(zig_exe: str, work_dir: Path, chain: dict) -> tuple[b
     bss_sz = bss_sec['sh_size'] if bss_sec is not None else 0
     syms = {s.name: s['st_value'] for s in symtab.iter_symbols() if s.name and s['st_value']}
 
-    # Verify Cortex-A53 ARMv8.0 instruction safety (scan ALL linked STT_FUNC code ranges):
+    # Verify Cortex-A53 ARMv8.0 instruction safety & AArch64 x29 FP-chain integrity across ALL linked STT_FUNC:
     #   - 0 ARMv8.1 LSE & 0 ARMv8.3 RCPC across EVERY function in PH[28]
     #   - 0 compiler_rt memcpy/memset/memmove leaks
     #   - Strict 0 FP/SIMD across EVERY linked function EXCEPT the 2 explicitly-allowed FP TUs
     #     (wfm2_ap.c / wfm2_ap_hooks.S and me_dbl_ghost.c), catching any compiler_rt NEON leak
+    #   - x29 FP-chain guardrail: 0 non-FP writes to x29/w29 across ALL linked PH[28] functions,
+    #     balanced x29 save/restore in drec_es_flush_pre_hook, and valid 16B-aligned FP frame setup
+    #     before bl cdng_og_native_menu_commit_orig_cont in cdng_og_native_menu_commit_entry_hook
     for forbidden_rt in ('memcpy', 'memset', 'memmove'):
         if forbidden_rt in syms and RX_VA <= syms[forbidden_rt] < RX_VA + len(code):
             raise RuntimeError(f'Forbidden compiler_rt symbol linked into PH[28]: {forbidden_rt} @ {syms[forbidden_rt]:#x}')
     md = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
-    for s in symtab.iter_symbols():
+    md.detail = True
+    self_test_x29_guardrail(md)
+
+    orig_cont_va = syms['cdng_og_native_menu_commit_orig_cont']
+    commit_hook_stp_pc = None
+    commit_hook_setfp_pc = None
+    commit_hook_bl_cont_pcs: list[int] = []
+    commit_hook_checked = False
+    drec_flush_checked = False
+    drec_flush_stp_x29_pc = None
+    drec_flush_ldp_x29_pc = None
+    rx_end = RX_VA + len(code)
+    sym_list = list(symtab.iter_symbols())
+    func_ranges: list[tuple[str, int, int]] = []
+    sized_intervals: list[tuple[int, int]] = []
+    all_sym_vas = sorted({s['st_value'] for s in sym_list if RX_VA <= s['st_value'] <= rx_end})
+    for s in sym_list:
         if s['st_info']['type'] == 'STT_FUNC' and s['st_size'] > 0:
             va = s['st_value']
             sz = s['st_size']
-            if RX_VA <= va and va + sz <= RX_VA + len(code):
-                strict_no_fp = s.name not in fp_allowed_funcs
-                for ins in md.disasm(code[va - RX_VA:va - RX_VA + sz], va):
-                    mnem = ins.mnemonic.lower()
-                    if mnem.startswith(FORBIDDEN_LSE_PREFIXES):
-                        raise RuntimeError(f'Forbidden LSE insn @ {ins.address:#x} ({s.name}): {ins.mnemonic} {ins.op_str}')
-                    if mnem.startswith(FORBIDDEN_RCPC_PREFIXES):
-                        raise RuntimeError(f'Forbidden RCPC insn @ {ins.address:#x} ({s.name}): {ins.mnemonic} {ins.op_str}')
-                    if strict_no_fp and _is_fp_simd_insn(ins):
-                        raise RuntimeError(f'Forbidden FP/SIMD insn @ {ins.address:#x} ({s.name}): {ins.mnemonic} {ins.op_str}')
+            if RX_VA <= va and va + sz <= rx_end:
+                func_ranges.append((s.name, va, sz))
+                sized_intervals.append((va, va + sz))
+    for s in sym_list:
+        if s['st_info']['type'] == 'STT_FUNC' and s['st_size'] == 0:
+            va = s['st_value']
+            if RX_VA <= va < rx_end and not any(lo <= va < hi for lo, hi in sized_intervals):
+                nxt = next((v for v in all_sym_vas if v > va), rx_end)
+                if nxt > va:
+                    func_ranges.append((s.name, va, nxt - va))
+
+    for fn_name, va, sz in func_ranges:
+        strict_no_fp = fn_name not in fp_allowed_funcs
+        if fn_name == 'cdng_og_native_menu_commit_entry_hook':
+            commit_hook_checked = True
+        elif fn_name == 'drec_es_flush_pre_hook':
+            drec_flush_checked = True
+        for ins in md.disasm(code[va - RX_VA:va - RX_VA + sz], va):
+            mnem = ins.mnemonic.lower()
+            op = ins.op_str.lower()
+            if mnem.startswith(FORBIDDEN_LSE_PREFIXES):
+                raise RuntimeError(f'Forbidden LSE insn @ {ins.address:#x} ({fn_name}): {ins.mnemonic} {ins.op_str}')
+            if mnem.startswith(FORBIDDEN_RCPC_PREFIXES):
+                raise RuntimeError(f'Forbidden RCPC insn @ {ins.address:#x} ({fn_name}): {ins.mnemonic} {ins.op_str}')
+            if strict_no_fp and _is_fp_simd_insn(ins):
+                raise RuntimeError(f'Forbidden FP/SIMD insn @ {ins.address:#x} ({fn_name}): {ins.mnemonic} {ins.op_str}')
+            if fn_name == 'drec_es_flush_pre_hook':
+                if mnem == 'stp' and op in ('x18, x29, [sp, #0x80]', 'x18, fp, [sp, #0x80]'):
+                    drec_flush_stp_x29_pc = ins.address
+                elif mnem == 'ldp' and op in ('x18, x29, [sp, #0x80]', 'x18, fp, [sp, #0x80]') and drec_flush_stp_x29_pc is not None:
+                    drec_flush_ldp_x29_pc = ins.address
+                    continue  # balanced asm save/restore of x29 before tail-branch to r358_es_flush_tramp
+            if _writes_x29_or_w29(ins) and not _is_std_fp_x29_write(ins):
+                raise RuntimeError(f'Forbidden non-FP x29/w29 write @ {ins.address:#x} ({fn_name}): {ins.mnemonic} {ins.op_str}')
+            if fn_name == 'cdng_og_native_menu_commit_entry_hook':
+                if mnem == 'stp' and op.startswith(('x29, x30, [sp', 'fp, lr, [sp')):
+                    if commit_hook_stp_pc is None:
+                        commit_hook_stp_pc = ins.address
+                elif (mnem == 'mov' and op in ('x29, sp', 'fp, sp')) or (mnem == 'add' and op.startswith(('x29, sp,', 'fp, sp,'))):
+                    if mnem == 'add':
+                        imm_s = op.split('#', 1)[1].strip()
+                        imm_v = int(imm_s, 0)
+                        assert (imm_v & 0xf) == 0, f'Unaligned FP offset {imm_v:#x} in {fn_name}'
+                    if commit_hook_setfp_pc is None:
+                        commit_hook_setfp_pc = ins.address
+                elif mnem == 'bl':
+                    w_bl = struct.unpack_from('<I', code, ins.address - RX_VA)[0]
+                    if decode_branch_target(w_bl, ins.address) == orig_cont_va:
+                        commit_hook_bl_cont_pcs.append(ins.address)
+    assert commit_hook_checked and drec_flush_checked, (commit_hook_checked, drec_flush_checked)
+    assert drec_flush_stp_x29_pc is not None and drec_flush_ldp_x29_pc is not None and drec_flush_stp_x29_pc < drec_flush_ldp_x29_pc, (
+        f'drec_es_flush_pre_hook missing balanced x29 save/restore: stp={drec_flush_stp_x29_pc}, ldp={drec_flush_ldp_x29_pc}'
+    )
+    assert commit_hook_stp_pc is not None and commit_hook_setfp_pc is not None and commit_hook_bl_cont_pcs, (
+        f'cdng_og_native_menu_commit_entry_hook missing FP frame or orig_cont BL: '
+        f'stp={commit_hook_stp_pc}, setfp={commit_hook_setfp_pc}, bls={commit_hook_bl_cont_pcs}'
+    )
+    assert commit_hook_stp_pc < commit_hook_setfp_pc < min(commit_hook_bl_cont_pcs), (
+        f'cdng_og_native_menu_commit_entry_hook FP setup must precede bl orig_cont: '
+        f'stp={commit_hook_stp_pc:#x}, setfp={commit_hook_setfp_pc:#x}, bl={min(commit_hook_bl_cont_pcs):#x}'
+    )
 
     return code, bss_sz, syms
 
@@ -3697,12 +3851,12 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
         (0x035ed3e8, '60024039', 'lenswb_ap_osal_rx_hook',             False), # AP inbound 0x80020002 OSAL Rx (0xE7 LWBC)
         (0x035e7aa0, '3f0000b9', 'blbt_ap_set_bulb_timer_hook',        False), # sequence_set_bulb_timer (0xE6 BLBT OP_SET)
         (0x035e7aa8, '3f0000b9', 'blbt_ap_cancel_bulb_timer_hook',     False), # sequence_cancel_bulb_timer (0xE6 BLBT OP_CANCEL)
-        (t['og_35k_hd_active'], 'fe0f1ff8', 'sq_og_35k_hd_active_hook', False), # og_35k_hd_active -> PH[28]
-        (t['orig_port_og_mr_cp_pre'], 'ffc302d1', 'sq_mr_cp_pre_entry_hook', False), # port_og_mr_cp_pre entry -> PH[28]
-        (t['orig_og_movie_adapter_before_cp_format'], 'ff4302d1', 'sq_before_cp_format_entry_hook', False), # before_cp_format entry -> PH[28]
-        (t['og_native_menu_commit'], 'ff4303d1', 'cdng_og_native_menu_commit_entry_hook', False), # og_native_menu_commit entry -> PH[28]
+        (t['og_35k_hd_active'], 'fd7bbfa9', 'sq_og_35k_hd_active_hook', False), # og_35k_hd_active -> PH[28]
+        (t['orig_port_og_mr_cp_pre'], 'ff0303d1', 'sq_mr_cp_pre_entry_hook', False), # port_og_mr_cp_pre entry -> PH[28]
+        (t['orig_og_movie_adapter_before_cp_format'], 'ff8302d1', 'sq_before_cp_format_entry_hook', False), # before_cp_format entry -> PH[28]
+        (t['og_native_menu_commit'], 'ff8303d1', 'cdng_og_native_menu_commit_entry_hook', False), # og_native_menu_commit entry -> PH[28]
         *SHUTTER_ANGLE_HOOKS,  # angle-availability getter, direct setter's +0x16 read, dial step, set_shut_drive
-        *BIG6_HOOKS,           # home_screen_state and Swipe Down record getters' ret
+        *BIG6_HOOKS,           # home_screen_state / Swipe Down getters & scan-mode badge ret
     ]
     for pc, exp_hex, sym_name, link in raw_branch_hooks:
         actual = getva(pc, 4)
@@ -3977,12 +4131,18 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
         'output_bytes': len(final_bytes),
         'rx_va': hex(RX_VA),
         'rx_bytes': len(code),
+        'rx_max_bytes': RX_MAX,
+        'rx_free_bytes': RX_MAX - len(code),
+        'x29_fp_guardrail_passed': True,
         'rw_va': hex(RW_VA),
         'rw_bss_bytes': bss_sz,
         'branch_hooks': len(branch_hooks) + len(raw_branch_hooks),
         'rela_updates': len(rela_updates) + len(rela_const_updates) + len(rela_moves),
         'has_playback_lut': chain['has_playback_lut'],
         'opt_owner_03eb07a0_intact': True,
+        'wfm2_layout_enabled': True,
+        'shutter_angle_ap_enabled': True,
+        'big6_home_enabled': True,
         'main_chain_targets': {k: hex(v) for k, v in sorted(t.items())},
         'mpr_cb_hook_pcs': [hex(pc) for pc in chain['mpr_cb_sites']],
         'dcal_pre_reg_site': hex(chain['dcal_pre_reg_site']),
@@ -4036,6 +4196,7 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
             'log_profile_', 'g_lp_', 'me_dbl_', 'g_me', 'g_ghost', 'g_banner',
             'lenswb_', 'g_lwb', 'blbt_', 'g_blbt',
             'sq_', 'g_sq_', 'ltc_', 'g_ltc', 'drec_', 'g_drec',
+            'shutter_angle_', 'big6_',
         ))},
     }
 
@@ -4141,7 +4302,7 @@ def append_uxc_strings(data: bytes, additions: dict[int, str]) -> bytes:
 
 
 def extend_usb_uxc_bank(data: bytes, filename: str) -> bytes:
-    """Append all 150 localized Stage 1C strings (0x0204E8A5..0x0204E940, sparse 0x0204E8CC..CF & 0x0204E8F1..F2)."""
+    """Append all 152 localized Stage 1C strings (0x0204E8A5..0x0204E942, sparse 0x0204E8CC..CF & 0x0204E8F1..F2)."""
     if 'simplifiedchinese' in filename:
         lang = 'sc'
     elif 'traditionalchinese' in filename:

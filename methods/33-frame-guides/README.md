@@ -56,7 +56,7 @@ flowchart LR
 - **源码**：[`native/frame-guides/frame_guides_ap.c`](../../native/frame-guides/frame_guides_ap.c) 与 [`frame_guides_hooks.S`](../../native/frame-guides/frame_guides_hooks.S)，由 [`build_usb_ssd_ap_uxc.py`](../../native/usb-ssd-recording/build_usb_ssd_ap_uxc.py) 中的 `FRAME_GUIDES_*` 接入：
   - `patch_frame_guides`：页面、其分组槽位、两张键 → 分组表、8 个叶节点及其 16 行，以及延时摄影键重定向。每处修改都先校验原厂字节。
   - `0x018ad868` 处 1 个分支钩子（`FRAME_GUIDES_HOOK`），叶节点 / 页面回调经 RELA 重定向（`FRAME_GUIDES_RELA`）。叶节点回调接入 Stage 1C 菜单提交旁路链。
-  - 13 条新字串（`0x0204e934`–`0x0204e940`），写入全部 34 个语言字串库。
+  - 13 条新字串（`0x0204e936`–`0x0204e942`），写入全部 34 个语言字串库。
 - **验证**（A7 IV，基于 v0.1.7-alpha2 包）：
   - 视频模式、16:9 录制下，依次开启 `16:9`、`9:16` 与 `1:1`。每次变更都进入设置函数并发送宽高比标记通知，所有开启的参考线同时绘制在实时取景画面上（追踪：绘制掩码 `0x0b`，8 对空闲线条）。
 - **边界**：

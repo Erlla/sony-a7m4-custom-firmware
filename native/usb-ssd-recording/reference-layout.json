@@ -133,11 +133,15 @@
       "native/bulb-timer/blbt_ap.c",
       "native/ltc-timecode-jam-sync/ltc_sync_ap.c",
       "native/open-gate/src/ap/sq_custom_ap.c",
-      "native/uncropped-4k60-ff/src/ap/direct_rec_4kff_ap.c"
+      "native/uncropped-4k60-ff/src/ap/direct_rec_4kff_ap.c",
+      "native/shutter-angle/shutter_angle_ap.S",
+      "native/big6-home/big6_home_ap.S"
     ],
     "builder": "native/usb-ssd-recording/build_usb_ssd_ap_uxc.py",
     "phdr_slots": "PH[28] RX @ 0x09400000 (off 0x05fc0000), PH[29] RW @ 0x09420000 (off 0x05fe0000)",
     "gc_sections_enabled": true,
+    "frame_pointer_preserved": true,
+    "x29_fp_guardrail": true,
     "zero_custom_osd_or_popup": true,
     "setup_usb_group": {
       "va": "0x0510c5a8",
@@ -174,9 +178,11 @@
     "vtb_vis_cache_bypass_rela": "0x058f9118 (sq_cached_option_visible_hook)",
     "csnd_100ms_policy_cadence_patches": ["0x09049108", "0x08fb0cc4", "0x08fb06d8"],
     "drec_ue_check_file7_hooks": ["0x09307608", "0x0930b34c"],
+    "big6_scan_badge_hook": "0x024033f0",
+    "big6_scan_badge_widget_width_px": {"old": 48, "new": 54, "vas": ["0x04295ce8", "0x04296710"]},
     "uxc_strings": {
-      "range": "0x0204e8a5..0x0204e940",
-      "count": 150,
+      "range": "0x0204e8a5..0x0204e942",
+      "count": 152,
       "usb_ssd_range": "0x0204e8a5..0x0204e8bf",
       "usb_ssd_count": 27,
       "waveform_level_range": "0x0204e8c0..0x0204e8c7",
@@ -195,7 +201,9 @@
       "ltc_count": 12,
       "waveform_layout_range": "0x0204e924..0x0204e933",
       "waveform_layout_count": 16,
-      "frame_guides_range": "0x0204e934..0x0204e940",
+      "big6_scan_badge_range": "0x0204e934..0x0204e935",
+      "big6_scan_badge_count": 2,
+      "frame_guides_range": "0x0204e936..0x0204e942",
       "frame_guides_count": 13,
       "unused_sids": ["0x0204e8cc", "0x0204e8cd", "0x0204e8ce", "0x0204e8cf", "0x0204e8f1", "0x0204e8f2"],
       "banks": 34
@@ -210,7 +218,7 @@
     "cohosted_method30_manifest": "native/ltc-timecode-jam-sync/reference-layout.json"
   },
   "verification": {
-    "offline_emulation": "Stage 1A mock-root state machine (incl. sysfs queue-ready wait, noop sched, VBUS-drop abort, ARMv8.0 LL/SC cross-process seqlock + FUTEX mailbox, --no-log parity), 8-gate 54-struct uas.ko ABI audit, Stage 1B Unicorn ARM64 (14/14 Common incl. 4 KiB USB_PIN_AIO_MIN_BYTES RU-split AIO & 0x0239c0 VPG pgMode preservation hook; 11/11 Detect incl. 1000/100 ms dynamic cycle), and Stage 1C 2x-ASLR Unicorn ARM64 (Methods 19/20/22/23/25-30 menus, main_cp_power_suspend ordering & 121 UXC strings) verified; Method 20 layout rows add 16 strings (137 total).",
+    "offline_emulation": "Stage 1A mock-root state machine (incl. sysfs queue-ready wait, noop sched, VBUS-drop abort, ARMv8.0 LL/SC cross-process seqlock + FUTEX mailbox, --no-log parity), 8-gate 54-struct uas.ko ABI audit, Stage 1B Unicorn ARM64 (14/14 Common incl. 4 KiB USB_PIN_AIO_MIN_BYTES RU-split AIO & 0x0239c0 VPG pgMode preservation hook; 11/11 Detect incl. 1000/100 ms dynamic cycle), and Stage 1C 2x-ASLR Unicorn ARM64 (Methods 19/20/22/23/25-32 menus, -fno-omit-frame-pointer & Capstone x29/fp guardrail, BIG6 scan-mode badge OG/FF/1.2x & 54 px width, main_cp_power_suspend ordering & 139 UXC strings) verified.",
     "on_camera_verified": true,
     "verification_notes": "USB-C SSD mount/recording, UASP 32-stream uas.ko, BOT 4096 KiB fallback, queue sysfs-ready/noop/nr_requests=128/rq_affinity=1 tuning, 480 Mbps auto-retrain, 3-layer hot-unplug hardening, zero-copy 1 MiB UASP AIO, UPIN 0x80200 pinned-wring async DNG (4 KiB sub-2MiB RU-split + 0x0239c0 VPG pgMode preservation), cross-process FUTEX idle daemon, dynamic MediaDetect cycle, and Warm Suspend/Resume quiesce are verified on-camera and via offline Unicorn regression."
   }

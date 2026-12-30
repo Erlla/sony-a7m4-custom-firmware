@@ -8,10 +8,6 @@
 extern void *memcpy(void *, const void *, size_t);
 extern int og_event_runtime_start(uint64_t build_id);
 extern int previous_mpr_init(const void *);
-extern int previous_mpr_set_movie_param_1(const void *);
-extern int previous_mpr_set_movie_param_2(const void *);
-extern int previous_mpr_enter_rec(const void *);
-extern int previous_mpr_exit_rec(const void *);
 extern void previous_sequence_assign(void *, uint32_t, uint64_t, void *);
 extern void port_mpr_enter_callback(const void *);
 extern void port_mpr_stopped_callback(const void *);
@@ -153,26 +149,14 @@ static const void *maybe_rewrite_movie_param(const void *input, unsigned char co
     return copy;
 }
 
-static int mpr_set_movie_param_common(const void *input, uint32_t idx)
+/* R310 single-hop caller-x29 hooks (port_mpr_set_movie_param_1/2, port_mpr_enter_rec,
+ * port_mpr_exit_rec) live in src/ap/event_bridge.S so caller x29/sp/x30/x0..x7 are strictly restored
+ * before transferring to R310 (0x09306340/0x093064f4/0x09308bf8/0x09308dac), while this TU stays
+ * compiled with -fno-omit-frame-pointer. */
+const void *port_mpr_set_movie_param_prepare(const void *input, unsigned char copy[0x1d8])
 {
     og_movie_adapter_on_native_activity();
-    _Alignas(8) unsigned char copy[0x1d8];
-    const void *arg = maybe_rewrite_movie_param(input, copy);
-    return idx ? previous_mpr_set_movie_param_2(arg) : previous_mpr_set_movie_param_1(arg);
-}
-int port_mpr_set_movie_param_1(const void *input) { return mpr_set_movie_param_common(input, 0u); }
-int port_mpr_set_movie_param_2(const void *input) { return mpr_set_movie_param_common(input, 1u); }
-
-int port_mpr_enter_rec(const void *input)
-{
-    og_movie_adapter_on_native_activity();
-    return previous_mpr_enter_rec(input);
-}
-
-int port_mpr_exit_rec(const void *input)
-{
-    og_movie_adapter_on_native_activity();
-    return previous_mpr_exit_rec(input);
+    return maybe_rewrite_movie_param(input, copy);
 }
 
 void port_trace_mpr_callback(const uint32_t *payload, unsigned id)

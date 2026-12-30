@@ -80,6 +80,74 @@ port_sequence_return:
     b previous_sequence_return
     .size port_sequence_return,.-port_sequence_return
 
+/* All 4 R310 single-hop caller-x29-sensitive hooks live in hand-written assembly so
+ * event_bridge.c stays compiled with -fno-omit-frame-pointer without breaking
+ * R310's single-hop caller FP checks:
+ *   - 0x09306340 / 0x093064f4 (mpr_SetMovieRecParam) -> 0x0930b77c -> 0x0930b5b0 requires
+ *     [x29, #8] == 0x035a7af8 AND x28 - [[x29], #0x10] == 0x2b0 (x28 is callee-saved).
+ *     Fast path (x0 == saved_x0: 4K FF / Stock / Legacy OG / 5.8K): restores x0..x7, x29, x30, sp
+ *     and tail-branches `b previous_mpr_set_movie_param_1/2` with 100% unmodified Sony frame.
+ *     Slow path (x0 != saved_x0: HEVC OG_35K_HS_* stack copy): keeps x0 = copy ptr, restores x1..x7
+ *     AND restores Sony's caller x29 via `ldr x29, [sp]` strictly BEFORE `bl previous_mpr_set_movie_param_1/2`.
+ *   - 0x09308bf8 / 0x09308dac (mpr_EnterRec / mpr_ExitRec) -> 0x09308a60 requires BOTH
+ *     [x29, #8] == 0x035a7b78/0x035a7bb8 AND x29 + 0x68 == x0 (saved arg0).
+ *     Saves/restores x0..x7 + x29, x30 + sp and tail-branches `b previous_mpr_enter_rec/exit_rec`. */
+    .macro mpr_set_movie_param_hook name,target
+    .global \name
+    .type \name,%function
+\name:
+    sub sp,sp,#0x240
+    stp x29,x30,[sp]
+    mov x29,sp
+    stp x0,x1,[sp,#0x10]
+    stp x2,x3,[sp,#0x20]
+    stp x4,x5,[sp,#0x30]
+    stp x6,x7,[sp,#0x40]
+    add x1,sp,#0x50
+    bl port_mpr_set_movie_param_prepare
+    ldr x9,[sp,#0x10]
+    ldp x6,x7,[sp,#0x40]
+    ldp x4,x5,[sp,#0x30]
+    ldp x2,x3,[sp,#0x20]
+    ldr x1,[sp,#0x18]
+    cmp x0,x9
+    b.ne 1f
+    ldp x29,x30,[sp]
+    add sp,sp,#0x240
+    b \target
+1:
+    ldr x29,[sp]
+    bl \target
+    ldp x29,x30,[sp]
+    add sp,sp,#0x240
+    ret
+    .size \name,.-\name
+    .endm
+    mpr_set_movie_param_hook port_mpr_set_movie_param_1,previous_mpr_set_movie_param_1
+    mpr_set_movie_param_hook port_mpr_set_movie_param_2,previous_mpr_set_movie_param_2
+
+    .macro mpr_rec_activity_hook name,target
+    .global \name
+    .type \name,%function
+\name:
+    stp x29,x30,[sp,#-0x50]!
+    mov x29,sp
+    stp x0,x1,[sp,#0x10]
+    stp x2,x3,[sp,#0x20]
+    stp x4,x5,[sp,#0x30]
+    stp x6,x7,[sp,#0x40]
+    bl og_movie_adapter_on_native_activity
+    ldp x6,x7,[sp,#0x40]
+    ldp x4,x5,[sp,#0x30]
+    ldp x2,x3,[sp,#0x20]
+    ldp x0,x1,[sp,#0x10]
+    ldp x29,x30,[sp],#0x50
+    b \target
+    .size \name,.-\name
+    .endm
+    mpr_rec_activity_hook port_mpr_enter_rec,previous_mpr_enter_rec
+    mpr_rec_activity_hook port_mpr_exit_rec,previous_mpr_exit_rec
+
 /* Patch at R358 fn_9306e84 (0x9306f04): accept BOTH R358's UI wrapper return addr (x12=0x93073fc)
  * AND OpenGate's Phase-3 FF commit bridge return addr (og_r358_commit_ff_ret).
  * Leaf-safe: preserves x30 and all registers except x13 (clobbered on nomatch at 0x9306f0c). */

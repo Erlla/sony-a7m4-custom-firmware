@@ -56,7 +56,7 @@ Center / Safety Zone / Guideframe"]
 - **Source**: [`native/frame-guides/frame_guides_ap.c`](../../native/frame-guides/frame_guides_ap.c) and [`frame_guides_hooks.S`](../../native/frame-guides/frame_guides_hooks.S), wired by `FRAME_GUIDES_*` in [`build_usb_ssd_ap_uxc.py`](../../native/usb-ssd-recording/build_usb_ssd_ap_uxc.py):
   - `patch_frame_guides`: the page, its group slot, both key → group tables, the 8 leaves and their 16 rows, and the Time-lapse key redirect. Each change is checked against its stock bytes.
   - 1 branch hook at `0x018ad868` (`FRAME_GUIDES_HOOK`) and the leaf / page callbacks through RELA (`FRAME_GUIDES_RELA`). The leaf callbacks chain into the Stage 1C menu commit bypass.
-  - 13 new strings (`0x0204e934`–`0x0204e940`) in all 34 language banks.
+  - 13 new strings (`0x0204e936`–`0x0204e942`) in all 34 language banks.
 - **Validation** (on an A7 IV, on top of the v0.1.7-alpha2 package):
   - In movie with 16:9 recording, `16:9`, `9:16` and `1:1` were turned On one after another. Each change reached the setter, sent the Aspect Marker notice, and all enabled guides were drawn together on the live view. Traced: mask `0x0b` drawn, 8 free line pairs.
 - **Boundaries**:
