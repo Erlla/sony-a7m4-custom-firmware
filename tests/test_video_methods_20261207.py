@@ -1052,8 +1052,8 @@ def test_methods_25_to_30_and_sq_direct_rec_updates():
     # 1. Root README feature count (33 with Method 32) and bilingual links for Methods 25..30
     readme_zh = (ROOT / "README.md").read_text("utf-8")
     readme_en = (ROOT / "README.en.md").read_text("utf-8")
-    assert "**33 项固件新增功能" in readme_zh
-    assert "**33 custom firmware features" in readme_en
+    assert "**34 项固件新增功能" in readme_zh
+    assert "**34 custom firmware features" in readme_en
 
     new_method_dirs = [
         "methods/25-arri-red-custom-log",
@@ -1564,7 +1564,13 @@ def test_method32_big6_home_docs_wiring_and_table_patch():
         ap.patch_big6_home(getva, put)  # refuses an already-patched image
 
 
-def test_method33_frame_guides_wiring_and_table_patch():
+def test_method33_frame_guides_docs_wiring_and_table_patch():
+    readme_zh = (ROOT / "README.md").read_text("utf-8")
+    readme_en = (ROOT / "README.en.md").read_text("utf-8")
+    for doc in ("README.md", "README.en.md"):
+        assert (ROOT / "methods/33-frame-guides" / doc).exists()
+    assert "methods/33-frame-guides/README.md" in readme_zh
+    assert "methods/33-frame-guides/README.en.md" in readme_en
     ap_path = ROOT / "native/usb-ssd-recording/build_usb_ssd_ap_uxc.py"
     ap_src = ap_path.read_text("utf-8")
     for name in ("**FRAME_GUIDES_BINDINGS", "*FRAME_GUIDES_GC_ROOTS", "FRAME_GUIDES_HOOK,", "**FRAME_GUIDES_RELA,",
