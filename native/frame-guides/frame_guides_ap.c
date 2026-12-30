@@ -10,7 +10,10 @@
  *
  * A guide is drawn like Sony's aspect marker (0x018acf24): the ratio is corrected for the panel's pixel aspect
  * (display type at +0x228: 0 = 4:3, 2 = 3:2, else 16:9), compared with the frame rect at +0x208 with Sony's 0.01
- * margin, and drawn as two 4-px lines, 2 px either side of the edge, with line style 0. The arithmetic is exact
+ * margin, and drawn as two 4-px lines, 2 px either side of the edge, with line style 0. Unlike Sony's marker, the lines
+ * run across the whole panel, not only the frame: the frame is centred on the panel, so the panel spans
+ * 0..2x + w by 0..2y + h. In 16:9 recording on the 3:2 LCD the frame is a band across the panel's width, so a guide
+ * narrower than 16:9 (9:16, 4:5, 1:1, 4:3) would otherwise stop at the band's top and bottom. The arithmetic is exact
  * integer arithmetic instead of Sony's doubles, rounded the same way (half away from zero); where the exact margin is
  * a whole half, Sony's double can land just below it, so a line may sit 1 px from where Sony would put it.
  *
@@ -104,7 +107,8 @@ static uint32_t word_at(const void *widget, uint32_t off)
     return *(const volatile uint32_t *)((const uint8_t *)widget + off);
 }
 
-/* Two lines for one guide on lines (line, line + 1), as Sony's pillarbox 0x018acd24 / letterbox 0x018ace28 draw. */
+/* Two lines for one guide on lines (line, line + 1), placed as Sony's pillarbox 0x018acd24 / letterbox 0x018ace28
+ * place them, each running across the whole panel. */
 static void draw_guide(void *widget, const int32_t *rect, uint32_t guide, uint32_t line)
 {
     int64_t x = rect[0], y = rect[1], w = rect[2], h = rect[3];
@@ -124,15 +128,15 @@ static void draw_guide(void *widget, const int32_t *rect, uint32_t guide, uint32
         int32_t m = round_div(w * b - h * a, 2 * b);
         first[0] = (int32_t)x + m - 2;
         second[0] = (int32_t)(x + w) - m - 2;
-        first[1] = second[1] = (int32_t)y;
+        first[1] = second[1] = 0;
         first[2] = second[2] = LINE_WIDTH;
-        first[3] = second[3] = (int32_t)h;
+        first[3] = second[3] = (int32_t)(2 * y + h);
     } else {                               /* horizontal lines */
         int32_t m = round_div(h * a - w * b, 2 * a);
-        first[0] = second[0] = (int32_t)x;
+        first[0] = second[0] = 0;
         first[1] = (int32_t)y + m - 2;
         second[1] = (int32_t)(y + h) - m - 2;
-        first[2] = second[2] = (int32_t)w;
+        first[2] = second[2] = (int32_t)(2 * x + w);
         first[3] = second[3] = LINE_WIDTH;
     }
     frame_guides_set_line(widget, line, 1u, first, 0u);
