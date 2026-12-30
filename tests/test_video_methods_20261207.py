@@ -5,6 +5,7 @@ import importlib.util
 import json
 from pathlib import Path
 import py_compile
+import shutil
 import struct
 import sys
 
@@ -1047,11 +1048,11 @@ def test_standby_power_opt_method24_and_v665_v674_sync():
 
 
 def test_methods_25_to_30_and_sq_direct_rec_updates():
-    # 1. Root README feature count (31) and bilingual links for Methods 25..30
+    # 1. Root README feature count (32 with Method 31) and bilingual links for Methods 25..30
     readme_zh = (ROOT / "README.md").read_text("utf-8")
     readme_en = (ROOT / "README.en.md").read_text("utf-8")
-    assert "**31 项固件新增功能" in readme_zh
-    assert "**31 custom firmware features" in readme_en
+    assert "**32 项固件新增功能" in readme_zh
+    assert "**32 custom firmware features" in readme_en
 
     new_method_dirs = [
         "methods/25-arri-red-custom-log",
@@ -1341,9 +1342,49 @@ def test_footprint_optimizations_jpeg_neon_and_live_cdng_timecode():
         assert list(sraw_mod.encode_smpte_timecode_bytes(1, 60000, 1001, start_tc_packed=0xA3595969))[:4] == [0x40, 0x00, 0x00, 0x00]
 
 
+def _load_og_cp_builder():
+    spec = importlib.util.spec_from_file_location("og_cp_builder_m31", OG_DIR / "build_og_cp_avcam.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
+def test_method31_shutter_angle_docs_and_ap_wiring():
+    readme_zh = (ROOT / "README.md").read_text("utf-8")
+    readme_en = (ROOT / "README.en.md").read_text("utf-8")
+    for doc in ("README.md", "README.en.md"):
+        assert (ROOT / "methods/31-shutter-angle" / doc).exists()
+    assert "methods/31-shutter-angle/README.md" in readme_zh
+    assert "methods/31-shutter-angle/README.en.md" in readme_en
+
+    ap_builder = (ROOT / "native/usb-ssd-recording/build_usb_ssd_ap_uxc.py").read_text("utf-8")
+    for name in ("SHUTTER_ANGLE_GATE_HOOK", "SHUTTER_ANGLE_VALUE_CHECK_HOOK", "SHUTTER_ANGLE_STEP_HOOK",
+                 "SHUTTER_ANGLE_SHUT_DRIVE_HOOK", "*SHUTTER_ANGLE_HOOKS", "**SHUTTER_ANGLE_RELA",
+                 "**SHUTTER_ANGLE_BINDINGS", "*SHUTTER_ANGLE_GC_ROOTS", "patch_shutter_angle_menu(getva, putva)"):
+        assert name in ap_builder, name
+    assert "'shutter_angle_shut_drive'" in ap_builder and "'shutter_angle_mode_commit'" in ap_builder
+
+    cp = _load_og_cp_builder()
+    assert cp.SHUTTER_ANGLE_CP_CAVE == (0x00BA4980, 0x00BA4A00)
+    assert [(va, pre) for va, pre, _ in cp.SHUTTER_ANGLE_CP_PATCHES] == [(0x00305100, "4ef2d05c"),
+                                                                        (0x002E6752, "fff72db9")]
+    assert "--no-shutter-angle" in (OG_DIR / "build_og_cp_avcam.py").read_text("utf-8")
 
 
-
-
+@pytest.mark.skipif(shutil.which("zig") is None, reason="needs Zig 0.14.1 on PATH")
+def test_method31_shutter_angle_cp_stage_bytes():
+    """The CP stage writes the 44 bytes camera-tested on top of v0.1.7-alpha2 and refuses a non-stock site."""
+    cp = _load_og_cp_builder()
+    base, (lo, hi) = cp.CP_BASE, cp.SHUTTER_ANGLE_CP_CAVE
+    image = bytearray(hi - base + 0x100)
+    for va, pre, _ in cp.SHUTTER_ANGLE_CP_PATCHES:
+        image[va - base:va - base + 4] = bytes.fromhex(pre)
+    result = cp.build_shutter_angle_cp(image, shutil.which("zig"))
+    assert result["code_bytes"] == 40
+    assert image[lo - base:lo - base + 40].hex() == (
+        "4bf6be12c0f24812417aa52906d1817ac37a41ea0321118001207047002111804ef2d05c60f7ae9b")
+    assert not any(image[lo - base + 40:hi - base])
+    assert image[0x00305100 - base:0x00305104 - base].hex() == "9ff03e9c"  # b.w 0x00ba4980
+    assert image[0x002E6752 - base:0x002E6756 - base].hex() == "fff716b9"  # b.w 0x002e5982
+    with pytest.raises(AssertionError):
+        cp.build_shutter_angle_cp(image, shutil.which("zig"))  # cave no longer zero
