@@ -814,14 +814,14 @@ static uint8_t           g_cdng_sq_was_slot0;
 static uint32_t          g_cdng_sq_slot0_debounce;
 
 /* Pure ARMv8.0 entry-hook continuation replaying exact displaced first instruction:
- * - og_native_menu_commit (+0 = 0x093a4744): sub sp, sp, #0xd0 (ff4303d1) */
+ *   - og_native_menu_commit (+0, compiled with -fno-omit-frame-pointer): sub sp, sp, #0xe0 (ff8303d1) */
 __asm__(
     ".section .text.cdng_og_native_menu_commit_orig_cont,\"ax\",@progbits\n"
     ".balign 4\n"
     ".hidden cdng_og_native_menu_commit_orig_cont\n"
     ".type cdng_og_native_menu_commit_orig_cont, %function\n"
     "cdng_og_native_menu_commit_orig_cont:\n"
-    "  sub sp, sp, #0xd0\n"
+    "  sub sp, sp, #0xe0\n"
     "  b orig_og_native_menu_commit_plus4\n"
     ".size cdng_og_native_menu_commit_orig_cont, . - cdng_og_native_menu_commit_orig_cont\n"
     ".text\n"

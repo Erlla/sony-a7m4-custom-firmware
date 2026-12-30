@@ -678,10 +678,12 @@ def test_k60_copy1_zero_sp_delta_fix_and_method19_usb_ssd(tmp_path: Path):
     assert layout["verification"]["on_camera_verified"] is True
     assert layout["stage1c_ap_menu"]["zero_custom_osd_or_popup"] is True
     uxc_meta = layout["stage1c_ap_menu"]["uxc_strings"]
-    assert uxc_meta["count"] == 137
+    assert uxc_meta["count"] == 139
     assert uxc_meta["usb_ssd_count"] == 27
     assert uxc_meta["waveform_level_count"] == 8
     assert uxc_meta["waveform_layout_count"] == 16
+    assert uxc_meta["big6_scan_badge_count"] == 2
+    assert uxc_meta["big6_scan_badge_range"] == "0x0204e934..0x0204e935"
     assert uxc_meta["hsb_count"] == 4
     assert uxc_meta["cdng_count"] == 45
     assert uxc_meta["unused_sids"] == [
@@ -734,10 +736,10 @@ def test_k60_copy1_zero_sp_delta_fix_and_method19_usb_ssd(tmp_path: Path):
     for builder in ("build_uas_kmod.py", "build_usb_ssd_daemon.py", "build_usb_ssd_media.py", "build_usb_ssd_ap_uxc.py"):
         py_compile.compile(str(usb_dir / builder), doraise=True)
 
-    # Round-trip test of shared UXC extension (Methods 19..30; sparse holes strictly absent)
+    # Round-trip test of shared UXC extension (Methods 19..32; sparse holes strictly absent)
     og_uxc_mod = _load_module("build_og_uxc_m19", OG_DIR / "build_og_uxc.py")
     usb_ap_mod = _load_module("build_usb_ssd_ap_uxc", usb_dir / "build_usb_ssd_ap_uxc.py")
-    assert len(usb_ap_mod.USB_UXC_STRINGS) == 137
+    assert len(usb_ap_mod.USB_UXC_STRINGS) == 139
     base_common = _make_synthetic_common_uxc(count=10, first_rid=0x0204E886)
     _, after_og = og_uxc_mod.extend_shared_uxc(base_common, "string_simplifiedchinese.uxc")
     after_usb_sc = usb_ap_mod.extend_usb_uxc_bank(after_og, "string_simplifiedchinese.uxc")
@@ -1240,9 +1242,9 @@ def test_methods_25_to_30_and_sq_direct_rec_updates():
     assert "#define CAP 16u" in shutter_c and "queue.busy_ticks = 0;" in shutter_c
     assert "0x01564fa0" in shutter_ld
 
-    # 10. Verify extended 137-string shared UXC bank in build_usb_ssd_ap_uxc.py (incl. Japanese USB SSD, HSB help & Method 20 layout rows)
+    # 10. Verify extended 139-string shared UXC bank in build_usb_ssd_ap_uxc.py (incl. Japanese USB SSD, HSB help, Method 20 layout & BIG6 badge)
     usb_ap_mod = _load_module("build_usb_ssd_ap_uxc_m25_30", ROOT / "native/usb-ssd-recording/build_usb_ssd_ap_uxc.py")
-    assert len(usb_ap_mod.USB_UXC_STRINGS) == 137
+    assert len(usb_ap_mod.USB_UXC_STRINGS) == 139
     assert "-Xclang" in usb_ap_mod.COMPILE_FLAGS and "-neon" in usb_ap_mod.COMPILE_FLAGS and "-fp-armv8" in usb_ap_mod.COMPILE_FLAGS
     og_uxc_mod = _load_module("build_og_uxc_m25_30", OG_DIR / "build_og_uxc.py")
     base_common = _make_synthetic_common_uxc(count=10, first_rid=0x0204E886)
@@ -1515,14 +1517,20 @@ def test_method32_big6_home_docs_wiring_and_table_patch():
                  "'big6_home_ap.S'"):
         assert name in ap_src, name
     big6_s = (ROOT / "native/big6-home/big6_home_ap.S").read_text("utf-8")
-    for sym in ("big6_home_state_ret:", "big6_swipe_down_ret:"):
-        assert sym in big6_s
+    for sym in ("big6_home_state_ret:", "big6_swipe_down_ret:", "big6_scan_badge_ret:",
+                "og_movie_adapter_active_mode", "og_r358_ff_active", "#0xe934", "#0xe935", "#0x64e8"):
+        assert sym in big6_s, sym
     ap = _load_module("build_usb_ssd_ap_uxc_big6", ap_path)
     assert [(va, old, sym) for va, old, sym, _ in ap.BIG6_HOOKS] == [
-        (0x02930D10, "c0035fd6", "big6_home_state_ret"), (0x028FA6E8, "c0035fd6", "big6_swipe_down_ret")]
+        (0x02930D10, "c0035fd6", "big6_home_state_ret"),
+        (0x028FA6E8, "c0035fd6", "big6_swipe_down_ret"),
+        (0x024033F0, "c0035fd6", "big6_scan_badge_ret"),
+    ]
+    assert ap.BIG6_GC_ROOTS == ["big6_home_state_ret", "big6_swipe_down_ret", "big6_scan_badge_ret"]
     assert ap.BIG6_BINDINGS == {"big6_system_mode_word": 0x07FDB4B8}
+    assert ap.BIG6_SCAN_BADGE_LAYOUT_ENTRIES == (0x04295CBC, 0x042966E4)
 
-    # Stock bytes patch_big6_home checks, as in alpha2's appFw.so
+    # Stock bytes patch_big6_home checks
     mem: dict[int, int] = {}
 
     def put(va: int, data: bytes) -> None:
@@ -1531,6 +1539,11 @@ def test_method32_big6_home_docs_wiring_and_table_patch():
 
     put(ap.BIG6_HOME_STATE_GETTER, bytes.fromhex(ap.BIG6_HOME_STATE_GETTER_BODY))
     put(ap.BIG6_SWIPE_DOWN_GETTER, bytes.fromhex(ap.BIG6_SWIPE_DOWN_GETTER_BODY))
+    put(ap.BIG6_SCAN_BADGE_TAIL, bytes.fromhex(ap.BIG6_SCAN_BADGE_TAIL_BODY))
+    for entry_va, nbr_va in zip(ap.BIG6_SCAN_BADGE_LAYOUT_ENTRIES, ap.BIG6_SCAN_BADGE_NEIGHBOR_ENTRIES):
+        put(entry_va, struct.pack("<3I", 2, 0x020064E2, 0x02066025))
+        put(entry_va + 0x24, struct.pack("<3I", 0x001F0000, 0x00D50084, 0x00260030))
+        put(nbr_va + 0x28, struct.pack("<I", 0x00D500BC))
     put(0x050DC1C0, struct.pack("<QQ", 0x58A, 0x05908E00))
     put(0x03F92E68, struct.pack("<I", 0x58A))
     put(0x03F92E68 + 4 + 19 * 14, bytes(14))
@@ -1560,5 +1573,85 @@ def test_method32_big6_home_docs_wiring_and_table_patch():
     assert [getva(rows + k * 0x80 + 0x6A, 2) for k in range(2)] == [b"\x01\x00"] * 2
     for va, _, _ in ap.BIG6_NOPS:
         assert getva(va, 4) == bytes.fromhex("1f2003d5")
+    # Widget 0x1f width widened 48 (0x30) -> 54 (0x36) in both translucent & opaque tables
+    assert getva(0x04295CE8, 4) == struct.pack("<I", 0x00260036)
+    assert getva(0x04296710, 4) == struct.pack("<I", 0x00260036)
     with pytest.raises(AssertionError):
         ap.patch_big6_home(getva, put)  # refuses an already-patched image
+
+    # UXC round-trip for the 2 BIG6 scan-mode badge strings (0x0204E934 "OG", 0x0204E935 "1.2x")
+    og_uxc_mod = _load_module("build_og_uxc_big6_badge", OG_DIR / "build_og_uxc.py")
+    base_common = _make_synthetic_common_uxc(count=10, first_rid=0x0204E886)
+    for fname in (
+        "string_simplifiedchinese.uxc",
+        "string_traditionalchinese.uxc",
+        "string_japanese.uxc",
+        "string_english.uxc",
+    ):
+        _, after_og = og_uxc_mod.extend_shared_uxc(base_common, fname)
+        after_all = ap.extend_usb_uxc_bank(after_og, fname)
+        parsed = ap.parse_uxc(after_all)
+        assert parsed[0x0204E934] == "OG"
+        assert parsed[0x0204E935] == "1.2x"
+
+
+def test_x29_frame_pointer_preservation_and_r310_single_hop_trampolines():
+    # 1. Mainline event_bridge.c / event_bridge.S R310 single-hop caller-x29 trampolines
+    evb_c = (OG_DIR / "src" / "ap" / "event_bridge.c").read_text("utf-8")
+    evb_s = (OG_DIR / "src" / "ap" / "event_bridge.S").read_text("utf-8")
+    assert "port_mpr_set_movie_param_prepare(" in evb_c
+    assert "port_mpr_set_movie_param_1(" not in evb_c
+    assert "port_mpr_enter_rec(" not in evb_c
+    for snippet in (
+        ".macro mpr_set_movie_param_hook name,target",
+        "bl port_mpr_set_movie_param_prepare",
+        "ldr x29,[sp]\n    bl \\target",
+        "mpr_set_movie_param_hook port_mpr_set_movie_param_1,previous_mpr_set_movie_param_1",
+        "mpr_set_movie_param_hook port_mpr_set_movie_param_2,previous_mpr_set_movie_param_2",
+        ".macro mpr_rec_activity_hook name,target",
+        "ldp x29,x30,[sp],#0x50\n    b \\target",
+        "mpr_rec_activity_hook port_mpr_enter_rec,previous_mpr_enter_rec",
+        "mpr_rec_activity_hook port_mpr_exit_rec,previous_mpr_exit_rec",
+    ):
+        assert snippet in evb_s, snippet
+
+    og_manifest = json.loads((OG_DIR / "reference-layout.json").read_text("utf-8"))
+    fp_meta = og_manifest["ap"]["frame_pointer_preservation"]
+    assert fp_meta["compiler_flag"] == "-fno-omit-frame-pointer"
+    assert len(fp_meta["fp_protected_tus"]) == 5
+    for rel in fp_meta["fp_protected_tus"]:
+        assert (ROOT / rel).exists(), rel
+    assert fp_meta["r310_single_hop_x29_trampolines"]["prepare_helper"] == "port_mpr_set_movie_param_prepare"
+
+    # 2. Displaced -fno-omit-frame-pointer prologues in Stage 1C C stubs & builder
+    cdng_c = (ROOT / "native" / "cinemadng-raw-video" / "cdng_menu_hooks.c").read_text("utf-8")
+    sq_c = (OG_DIR / "src" / "ap" / "sq_custom_ap.c").read_text("utf-8")
+    assert "sub sp, sp, #0xe0" in cdng_c and "sub sp, sp, #0xd0" not in cdng_c
+    assert "sub sp, sp, #0xa0" in sq_c and "sub sp, sp, #0xc0" in sq_c
+
+    ap_path = ROOT / "native" / "usb-ssd-recording" / "build_usb_ssd_ap_uxc.py"
+    ap_src = ap_path.read_text("utf-8")
+    ap = _load_module("build_usb_ssd_ap_uxc_x29", ap_path)
+    assert "-fno-omit-frame-pointer" in ap.COMPILE_FLAGS
+    assert "-fno-omit-frame-pointer" in ap.WFM2_COMPILE_FLAGS
+    for preimage in ("'fd7bbfa9'", "'ff0303d1'", "'ff8302d1'", "'ff8303d1'"):
+        assert preimage in ap_src, preimage
+    for guard_sym in ("self_test_x29_guardrail", "drec_es_flush_pre_hook", "cdng_og_native_menu_commit_entry_hook"):
+        assert guard_sym in ap_src, guard_sym
+
+    # 3. Stage 1C manifest sources & metadata
+    usb_manifest = json.loads((ROOT / "native" / "usb-ssd-recording" / "reference-layout.json").read_text("utf-8"))
+    s1c_meta = usb_manifest["stage1c_ap_menu"]
+    assert s1c_meta["frame_pointer_preserved"] is True
+    assert s1c_meta["x29_fp_guardrail"] is True
+    assert s1c_meta["big6_scan_badge_hook"] == "0x024033f0"
+    assert s1c_meta["big6_scan_badge_widget_width_px"]["new"] == 54
+    assert "native/shutter-angle/shutter_angle_ap.S" in s1c_meta["sources"]
+    assert "native/big6-home/big6_home_ap.S" in s1c_meta["sources"]
+
+    # 4. Execute the 12-case Capstone x29/w29/fp guardrail self-test directly
+    from capstone import CS_ARCH_ARM64, CS_MODE_ARM, Cs
+
+    md = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
+    md.detail = True
+    ap.self_test_x29_guardrail(md)

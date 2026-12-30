@@ -74,6 +74,29 @@
       "0x35f8e30": {"entry": "port_cp_movie_format", "chain_target": "0x35ed6e0"},
       "0x35f8e44": {"entry": "port_cp_movie_format_epilogue", "original_bytes": "f35341a9"}
     },
+    "frame_pointer_preservation": {
+      "fp_protected_tus": [
+        "native/open-gate/src/ap/native_menu.c",
+        "native/open-gate/src/ap/movie_adapter.c",
+        "native/open-gate/src/ap/movie_port.c",
+        "native/open-gate/src/ap/event_bridge.c",
+        "native/open-gate/src/ap/ap_media_dual_paths.c"
+      ],
+      "compiler_flag": "-fno-omit-frame-pointer",
+      "r310_single_hop_x29_trampolines": {
+        "source": "native/open-gate/src/ap/event_bridge.S",
+        "prepare_helper": "port_mpr_set_movie_param_prepare",
+        "tail_and_hevc_copy_hooks": {
+          "port_mpr_set_movie_param_1": "0x09306340",
+          "port_mpr_set_movie_param_2": "0x093064f4"
+        },
+        "tail_only_hooks": {
+          "port_mpr_enter_rec": "0x09308bf8",
+          "port_mpr_exit_rec": "0x09308dac",
+          "port_cp_movie_format": "0x035ed6e0"
+        }
+      }
+    },
     "str_power_lifecycle_hooks": {
       "purpose": "STR Suspend / Boot / Resume / Power-Off-Cancel CP-ready lifecycle hooks across Photo, Movie, and Playback modes",
       "0x34b84dc": {"entry": "port_seq_power_off_enter", "chain_target": "0x34b8060"},
