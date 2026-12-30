@@ -678,7 +678,7 @@ def test_k60_copy1_zero_sp_delta_fix_and_method19_usb_ssd(tmp_path: Path):
     assert layout["verification"]["on_camera_verified"] is True
     assert layout["stage1c_ap_menu"]["zero_custom_osd_or_popup"] is True
     uxc_meta = layout["stage1c_ap_menu"]["uxc_strings"]
-    assert uxc_meta["count"] == 137
+    assert uxc_meta["count"] == 150
     assert uxc_meta["usb_ssd_count"] == 27
     assert uxc_meta["waveform_level_count"] == 8
     assert uxc_meta["waveform_layout_count"] == 16
@@ -737,7 +737,7 @@ def test_k60_copy1_zero_sp_delta_fix_and_method19_usb_ssd(tmp_path: Path):
     # Round-trip test of shared UXC extension (Methods 19..30; sparse holes strictly absent)
     og_uxc_mod = _load_module("build_og_uxc_m19", OG_DIR / "build_og_uxc.py")
     usb_ap_mod = _load_module("build_usb_ssd_ap_uxc", usb_dir / "build_usb_ssd_ap_uxc.py")
-    assert len(usb_ap_mod.USB_UXC_STRINGS) == 137
+    assert len(usb_ap_mod.USB_UXC_STRINGS) == 150
     base_common = _make_synthetic_common_uxc(count=10, first_rid=0x0204E886)
     _, after_og = og_uxc_mod.extend_shared_uxc(base_common, "string_simplifiedchinese.uxc")
     after_usb_sc = usb_ap_mod.extend_usb_uxc_bank(after_og, "string_simplifiedchinese.uxc")
@@ -1240,9 +1240,9 @@ def test_methods_25_to_30_and_sq_direct_rec_updates():
     assert "#define CAP 16u" in shutter_c and "queue.busy_ticks = 0;" in shutter_c
     assert "0x01564fa0" in shutter_ld
 
-    # 10. Verify extended 137-string shared UXC bank in build_usb_ssd_ap_uxc.py (incl. Japanese USB SSD, HSB help & Method 20 layout rows)
+    # 10. Verify extended 150-string shared UXC bank in build_usb_ssd_ap_uxc.py (incl. Japanese USB SSD, HSB help & Method 20 layout rows)
     usb_ap_mod = _load_module("build_usb_ssd_ap_uxc_m25_30", ROOT / "native/usb-ssd-recording/build_usb_ssd_ap_uxc.py")
-    assert len(usb_ap_mod.USB_UXC_STRINGS) == 137
+    assert len(usb_ap_mod.USB_UXC_STRINGS) == 150
     assert "-Xclang" in usb_ap_mod.COMPILE_FLAGS and "-neon" in usb_ap_mod.COMPILE_FLAGS and "-fp-armv8" in usb_ap_mod.COMPILE_FLAGS
     og_uxc_mod = _load_module("build_og_uxc_m25_30", OG_DIR / "build_og_uxc.py")
     base_common = _make_synthetic_common_uxc(count=10, first_rid=0x0204E886)
@@ -1562,3 +1562,4 @@ def test_method32_big6_home_docs_wiring_and_table_patch():
         assert getva(va, 4) == bytes.fromhex("1f2003d5")
     with pytest.raises(AssertionError):
         ap.patch_big6_home(getva, put)  # refuses an already-patched image
+
