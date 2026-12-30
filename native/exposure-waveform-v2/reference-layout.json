@@ -92,7 +92,7 @@
       },
       "layout_rows": {
         "group_slots": "Group 0x3a[5..11] reordered to 0x043e, 0x0440, 0x0441, 0x0443, 0x043f, 0x043d, 0x0442",
-        "owner_map_page_moves": {"0x043f": "0x13e -> 0x13f", "0x043d": "0x13b -> 0x13f"},
+        "opt_owner_03eb07a0_preserved": "100% stock byte-identical (0x03eb07a0..0x03ebb658 is std::map<option_id, owner_pub_id>, not MenuDB pages; Group 0x3a[5..11] reorders existing Group 0x3a leaves 0x043f/0x043d/0x0442)",
         "commit_bypass": "wfm2_menu_commit_bypass @ 0x050bbec4 (skips PRM commit, chains to cdng_menu_commit_bypass)",
         "settings_file": "/setting/wfm2_layout.dat (magic, pos, size, check = pos ^ size ^ smooth ^ 0xa5, smooth)",
         "position": {"mid": "0x043f", "desc_va": "0x05928450", "dormant_apid": "0x0817", "options_va": "0x04017f70 (4: Bottom Right, Bottom Left, Top Right, Top Left)"},

@@ -21,7 +21,11 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "wfm2_protocol.h"
-#include "../open-gate/src/ap/ap_common_util.h"
+#if defined(__has_include) && !__has_include("stage1c_util.h")
+#include "../usb-ssd-recording/stage1c_util.h"
+#else
+#include "stage1c_util.h"
+#endif
 
 #define WFM2_AP_READY_BIT       0x80000000u
 /* Tight non-truncating Sprite slot upper bound for WFM3 (48 cols x 89 bins, <= 30 samples/col):
@@ -352,7 +356,7 @@ static void wfm2_layout_load(void) {
     g_wfm2_layout.size = (uint8_t)WFM2_SIZE_SMALL;
     g_wfm2_layout.smooth = 0u;
     struct wfm2_layout_file f;
-    if (ap_util_read_exact_file(k_wfm2_layout_path, &f, sizeof(f))
+    if (s1c_read_vfs_exact(k_wfm2_layout_path, &f, sizeof(f))
         && f.magic == WFM2_LAYOUT_MAGIC
         && f.pos < WFM2_POS_COUNT
         && f.size < WFM2_SIZE_COUNT
@@ -380,8 +384,8 @@ static void wfm2_layout_store(uint32_t pos, uint32_t size, uint32_t smooth) {
     f.size = (uint8_t)size;
     f.check = (uint8_t)(pos ^ size ^ smooth ^ 0xa5u);
     f.smooth = (uint8_t)smooth;
-    (void)ap_util_write_atomic_file(k_wfm2_layout_tmp, k_wfm2_layout_path, k_wfm2_layout_dir,
-                                    &f, sizeof(f), 0600L, 1);
+    (void)s1c_write_atomic_vfs(k_wfm2_layout_tmp, k_wfm2_layout_path, k_wfm2_layout_dir,
+                               &f, sizeof(f), 0600L);
 }
 
 /* Resolves the LiveView layout for geom_idx 0..1: box placement inside the container and
@@ -1204,6 +1208,7 @@ static uint32_t wfm2_restore_stock_if_needed(uint8_t *this_data) {
         entry->aspect_id = 0u;
         entry->place = 0u;
         entry->scale2 = 0u;
+        entry->smooth = 0u;
     }
 
     wfm2_native_setup_trampoline(this_data);
@@ -1250,6 +1255,7 @@ static void wfm2_ap_setup_liveview(uint8_t *this_data) {
             entry->aspect_id = 0u;
             entry->place = 0u;
             entry->scale2 = 0u;
+            entry->smooth = 0u;
         } else if (entry != NULL) {
             entry->widget = 0u;
             entry->records = 0u;
@@ -1257,6 +1263,7 @@ static void wfm2_ap_setup_liveview(uint8_t *this_data) {
             entry->aspect_id = 0u;
             entry->place = 0u;
             entry->scale2 = 0u;
+            entry->smooth = 0u;
             entry = NULL;
         }
     } else if (entry != NULL && entry->records == records) {
@@ -1278,6 +1285,7 @@ static void wfm2_ap_setup_liveview(uint8_t *this_data) {
         entry->aspect_id = 0u;
         entry->place = 0u;
         entry->scale2 = 0u;
+        entry->smooth = 0u;
         clear_tail_end = WFM2_TOTAL_RECTS;
     }
 

@@ -678,9 +678,10 @@ def test_k60_copy1_zero_sp_delta_fix_and_method19_usb_ssd(tmp_path: Path):
     assert layout["verification"]["on_camera_verified"] is True
     assert layout["stage1c_ap_menu"]["zero_custom_osd_or_popup"] is True
     uxc_meta = layout["stage1c_ap_menu"]["uxc_strings"]
-    assert uxc_meta["count"] in (84, 121)
+    assert uxc_meta["count"] == 137
     assert uxc_meta["usb_ssd_count"] == 27
     assert uxc_meta["waveform_level_count"] == 8
+    assert uxc_meta["waveform_layout_count"] == 16
     assert uxc_meta["hsb_count"] == 4
     assert uxc_meta["cdng_count"] == 45
     assert uxc_meta["unused_sids"] == [
@@ -736,7 +737,7 @@ def test_k60_copy1_zero_sp_delta_fix_and_method19_usb_ssd(tmp_path: Path):
     # Round-trip test of shared UXC extension (Methods 19..30; sparse holes strictly absent)
     og_uxc_mod = _load_module("build_og_uxc_m19", OG_DIR / "build_og_uxc.py")
     usb_ap_mod = _load_module("build_usb_ssd_ap_uxc", usb_dir / "build_usb_ssd_ap_uxc.py")
-    assert len(usb_ap_mod.USB_UXC_STRINGS) in (84, 121)
+    assert len(usb_ap_mod.USB_UXC_STRINGS) == 137
     base_common = _make_synthetic_common_uxc(count=10, first_rid=0x0204E886)
     _, after_og = og_uxc_mod.extend_shared_uxc(base_common, "string_simplifiedchinese.uxc")
     after_usb_sc = usb_ap_mod.extend_usb_uxc_bank(after_og, "string_simplifiedchinese.uxc")
@@ -1239,9 +1240,9 @@ def test_methods_25_to_30_and_sq_direct_rec_updates():
     assert "#define CAP 16u" in shutter_c and "queue.busy_ticks = 0;" in shutter_c
     assert "0x01564fa0" in shutter_ld
 
-    # 10. Verify extended 121-string shared UXC bank in build_usb_ssd_ap_uxc.py (incl. Japanese USB SSD & updated HSB help)
+    # 10. Verify extended 137-string shared UXC bank in build_usb_ssd_ap_uxc.py (incl. Japanese USB SSD, HSB help & Method 20 layout rows)
     usb_ap_mod = _load_module("build_usb_ssd_ap_uxc_m25_30", ROOT / "native/usb-ssd-recording/build_usb_ssd_ap_uxc.py")
-    assert len(usb_ap_mod.USB_UXC_STRINGS) == 121
+    assert len(usb_ap_mod.USB_UXC_STRINGS) == 137
     assert "-Xclang" in usb_ap_mod.COMPILE_FLAGS and "-neon" in usb_ap_mod.COMPILE_FLAGS and "-fp-armv8" in usb_ap_mod.COMPILE_FLAGS
     og_uxc_mod = _load_module("build_og_uxc_m25_30", OG_DIR / "build_og_uxc.py")
     base_common = _make_synthetic_common_uxc(count=10, first_rid=0x0204E886)
@@ -1388,3 +1389,113 @@ def test_method31_shutter_angle_cp_stage_bytes():
     assert image[0x002E6752 - base:0x002E6756 - base].hex() == "fff716b9"  # b.w 0x002e5982
     with pytest.raises(AssertionError):
         cp.build_shutter_angle_cp(image, shutil.which("zig"))  # cave no longer zero
+
+
+def test_method20_waveform_layout_wiring_and_03eb07a0_guard():
+    usb_ap_path = ROOT / "native" / "usb-ssd-recording" / "build_usb_ssd_ap_uxc.py"
+    usb_ap_src = usb_ap_path.read_text("utf-8")
+    usb_ap_mod = _load_module("build_usb_ssd_ap_uxc_wfm2_layout", usb_ap_path)
+
+    # 1. Method 20 layout leaves, callbacks, bindings, GC roots, and Group 0x3a[5..11] slot reorder
+    assert usb_ap_mod.WFM2_MENU_POS_LEAF == 0x05928450
+    assert usb_ap_mod.WFM2_MENU_SIZE_LEAF == 0x05913FB8
+    assert usb_ap_mod.WFM2_MENU_SMOOTH_LEAF == 0x05932710
+    assert len(usb_ap_mod.WFM2_LAYOUT_RELA) == 12
+    assert len(usb_ap_mod.WFM2_LAYOUT_GROUP_SLOTS) == 7
+    assert [row[3] for row in usb_ap_mod.WFM2_LAYOUT_GROUP_SLOTS] == [
+        0x043E, 0x0440, 0x0441, 0x0443, 0x043F, 0x043D, 0x0442,
+    ]
+    assert "wfm2_menu_commit_bypass" in usb_ap_mod.WFM2_LAYOUT_GC_ROOTS
+    assert usb_ap_mod.WFM2_LAYOUT_BINDINGS["wfm2_menu_commit_skip_ret"] == 0x01C15604
+
+    # 2. Strict 0x03eb07a0..0x03ebb658 immutability: zero mutations permitted (no WFM2_LAYOUT_PAGE_MOVES)
+    assert not hasattr(usb_ap_mod, "WFM2_LAYOUT_PAGE_MOVES")
+    assert not hasattr(usb_ap_mod, "WFM2_LAYOUT_PAGE")
+    assert "WFM2_LAYOUT_PAGE_MOVES" not in usb_ap_src
+    assert "WFM2_LAYOUT_PAGE" not in usb_ap_src
+    assert "bytes(out[opt_owner_off:opt_owner_off + 0xaeb8]) == raw[opt_owner_off:opt_owner_off + 0xaeb8]" in usb_ap_src
+    assert "getva(0x03eb2988, 8) == struct.pack('<II', 0x043d, 0x013b)" in usb_ap_src
+    assert "getva(0x03eb2998, 8) == struct.pack('<II', 0x043f, 0x013e)" in usb_ap_src
+
+    # Execute patch_wfm2_layout_menu against synthetic memory and verify zero writes to 0x03eb07a0..0x03ebb658
+    mem: dict[int, int] = {}
+
+    def put_u32(va: int, val: int) -> None:
+        for i, b in enumerate(struct.pack("<I", val)):
+            mem[va + i] = b
+
+    def put_bytes(va: int, data: bytes) -> None:
+        for i, b in enumerate(data):
+            mem[va + i] = b
+
+    for leaf, exp_t, exp_h, exp_cnt, opts, opt_va0, alias0, dis0 in (
+        (0x05928450, 0x021C63DB, 0x021C63CC, 7, 4, 0x04017F70, 0x0CCE, 0x00120AC4),
+        (0x05913FB8, 0x021C6E17, 0x021C6E16, 3, 3, 0x03FEA070, 0x0CC9, 0x00120ABF),
+        (0x05932710, 0x021C6534, 0x021C6531, 2, 2, 0x04025170, 0x0CDC, 0x00120AD2),
+    ):
+        put_u32(leaf, exp_t)
+        put_u32(leaf + 0x0C, exp_h)
+        put_bytes(leaf + 0x52, b"\x00\x00")
+        put_u32(leaf + 0x54, exp_cnt)
+        for k in range(opts):
+            opt_va = opt_va0 + k * 0x80
+            put_u32(opt_va, alias0 + k)
+            put_u32(opt_va + 0x34, k)
+            put_u32(opt_va + 0x74, dis0 + k)
+    put_bytes(0x0510BD10, struct.pack("<Q", 13))
+    for slot_va, old_mid, old_leaf, _, _ in usb_ap_mod.WFM2_LAYOUT_GROUP_SLOTS:
+        put_bytes(slot_va, struct.pack("<3Q", old_mid, old_leaf, 0))
+
+    writes: list[tuple[int, int]] = []
+
+    def getva(va: int, n: int) -> bytes:
+        return bytes(mem[va + i] for i in range(n))
+
+    def putva(va: int, data: bytes) -> None:
+        writes.append((va, va + len(data)))
+        put_bytes(va, data)
+
+    slot_relas = usb_ap_mod.patch_wfm2_layout_menu(getva, putva)
+    assert len(slot_relas) == 7
+    for lo, hi in writes:
+        assert hi <= 0x03EB07A0 or lo >= 0x03EBB658, f"Unexpected write into 0x03eb07a0 map: {lo:#x}..{hi:#x}"
+
+    # 3. AP C/ASM sources & manifest: stage1c_util.h VFS I/O, /setting/wfm2_layout.dat, commit bypass, smooth reset
+    wfm_dir = ROOT / "native" / "exposure-waveform-v2"
+    wfm_c = (wfm_dir / "wfm2_ap.c").read_text("utf-8")
+    wfm_s = (wfm_dir / "wfm2_ap_hooks.S").read_text("utf-8")
+    wfm_layout = json.loads((wfm_dir / "reference-layout.json").read_text("utf-8"))
+
+    assert "stage1c_util.h" in wfm_c
+    assert "s1c_read_vfs_exact(" in wfm_c
+    assert "s1c_write_atomic_vfs(" in wfm_c
+    assert "ap_common_util.h" not in wfm_c
+    assert "ap_util_read_exact_file" not in wfm_c
+    assert "ap_util_write_atomic_file" not in wfm_c
+    assert "/setting/wfm2_layout.dat" in wfm_c
+    restore_start = wfm_c.index("wfm2_restore_stock_if_needed(")
+    restore_end = wfm_c.index("wfm2_ap_setup_liveview(", restore_start)
+    assert "entry->smooth = 0u;" in wfm_c[restore_start:restore_end]
+    assert "wfm2_menu_commit_bypass:" in wfm_s
+
+    layout_rows = wfm_layout["ap"]["display_option_menu"]["layout_rows"]
+    assert "owner_map_page_moves" not in layout_rows
+    assert "0x03eb07a0..0x03ebb658" in layout_rows["opt_owner_03eb07a0_preserved"]
+    assert wfm_layout["ap"]["uxc_strings"]["layout_count"] == 16
+
+    # 4. UXC round-trip for the 16 Method 20 layout strings (0x0204E924..0x0204E933)
+    og_uxc_mod = _load_module("build_og_uxc_wfm2_layout", OG_DIR / "build_og_uxc.py")
+    base_common = _make_synthetic_common_uxc(count=10, first_rid=0x0204E886)
+    for fname, exp_pos, exp_size, exp_smooth in (
+        ("string_simplifiedchinese.uxc", "波形图位置", "波形图大小", "波形图平滑"),
+        ("string_traditionalchinese.uxc", "波形圖位置", "波形圖大小", "波形圖平滑"),
+        ("string_japanese.uxc", "波形モニター位置", "波形モニターサイズ", "波形モニタースムージング"),
+        ("string_english.uxc", "Waveform Position", "Waveform Size", "Waveform Smoothing"),
+    ):
+        _, after_og = og_uxc_mod.extend_shared_uxc(base_common, fname)
+        after_all = usb_ap_mod.extend_usb_uxc_bank(after_og, fname)
+        parsed = usb_ap_mod.parse_uxc(after_all)
+        assert parsed[0x0204E924] == exp_pos
+        assert parsed[0x0204E92B] == exp_size
+        assert parsed[0x0204E931] == exp_smooth
+        assert 0x0204E933 in parsed
