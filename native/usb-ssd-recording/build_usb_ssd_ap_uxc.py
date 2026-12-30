@@ -1698,7 +1698,7 @@ BIG6_SWIPE_DOWN_ROWS = 0x04030270       # Open Home Screen (0), Off (1)
 # icons and appear nowhere else in the MenuDB: the page keeps only Swipe Down, so its child [0] slot points at it.
 BIG6_RELA = {BIG6_SHOOTING_SCREEN_PAGE + 0x78: (BIG6_SHOOTING_SCREEN_LEAF, BIG6_SWIPE_DOWN_LEAF, True)}
 BIG6_NOPS = (
-    (0x02981800, '012807b9', 'home_screen_state backup save'),   # str w1, [x0, #0x728]: keep the state in RAM
+    (0x02981800, '012807b9', 'home_screen_state backup save'),   # str w1, [x0, #0x728]: our movie-only state stays out of it
     (0x02b218f8, '012001b9', 'Swipe Down backup save'),          # str w1, [x0, #0x120]: stock hides the item
     (0x02400aa4, '16020035', 'BIG6 swipe-up exit gate'),         # cbnz w22: swipe up always closes the screen
 )
@@ -3370,7 +3370,7 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
     # 2n. Method 31: Shutter angle on the dial: show Shutter Mode (MID 441) and its Speed / Angle rows
     patch_shutter_angle_menu(getva, putva)
 
-    # 2o. Method 32: BIG6 Home screen: HOME on the movie custom keys, Shooting Screen > Swipe Down, RAM-only settings
+    # 2o. Method 32: BIG6 Home screen: HOME on the movie custom keys, Shooting Screen > Swipe Down, no backup-save stores
     patch_big6_home(getva, putva)
 
     # 3. Minimal Branch Hooks (shared cdng->usb(+hsb)->main chains + CDNG REC/APS-C + USB + WFM2)
