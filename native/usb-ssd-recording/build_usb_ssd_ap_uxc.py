@@ -44,6 +44,7 @@ LENSWB_DIR = NATIVE_ROOT / 'third-party-lens-wb'
 BLBT_DIR = NATIVE_ROOT / 'bulb-timer'
 LTC_DIR = NATIVE_ROOT / 'ltc-timecode-jam-sync'
 SHUTTER_ANGLE_DIR = NATIVE_ROOT / 'shutter-angle'
+BIG6_DIR = NATIVE_ROOT / 'big6-home'
 OG_AP_DIR = NATIVE_ROOT / 'open-gate' / 'src' / 'ap'
 FF_AP_DIR = NATIVE_ROOT / 'uncropped-4k60-ff' / 'src' / 'ap'
 
@@ -1669,6 +1670,75 @@ def patch_shutter_angle_menu(getva, putva) -> None:
             putva(row + 0x74, struct.pack('<I', 0x00121086))  # never disabled
 
 
+# Method 32: BIG6 Home screen in movie (native/big6-home/big6_home_ap.S). Sony's scr7286_0001 opens on the HOME events
+# 0x02160028 / 0x02160029, sent by the HOME custom-key function and by a swipe down when Shooting Screen > Swipe Down is
+# "Open Home Screen". The two record getters' `ret` branch to entries that clear the inhibit bytes the open-Home routine
+# 0x01bc3f84 and the Swipe Down item read.
+BIG6_HOME_STATE_GETTER = 0x02930d00  # adrp/add/add/add x0 -> home_screen_state record 0x081a89f8; ret
+BIG6_HOME_STATE_GETTER_BODY = 'e0b402b0008034910068479100603391c0035fd6'
+BIG6_SWIPE_DOWN_GETTER = 0x028fa6d8  # adrp/add/add/add x0 -> Swipe Down record 0x07ff13f8; ret
+BIG6_SWIPE_DOWN_GETTER_BODY = '80b602f000803491008c409100601b91c0035fd6'
+BIG6_HOOKS = ((BIG6_HOME_STATE_GETTER + 0x10, 'c0035fd6', 'big6_home_state_ret', False),
+              (BIG6_SWIPE_DOWN_GETTER + 0x10, 'c0035fd6', 'big6_swipe_down_ret', False))
+BIG6_BINDINGS: dict[str, int] = {
+    'big6_system_mode_word': 0x07fdb4b8,  # read by the system-mode getter 0x028ecdf8 (3 = movie)
+}
+BIG6_GC_ROOTS = ['big6_home_state_ret', 'big6_swipe_down_ret']
+BIG6_HOME_KEY = 0x58a  # master-table key of HOME (leaf 0x05908e00); custom-key slots start with this key, not an index
+BIG6_HOME_CK_SLOT = 0x03f92e68      # HOME in the custom-key table's Setup > Operation Customize group
+BIG6_CK_A7IV_KEYS = BIG6_HOME_CK_SLOT + 4 + 19 * 14  # the A7 IV's 14 menu-type bytes (model column 19)
+# Stock HOME has no menu type on the A7 IV. Display My Menu, its neighbour, has the stills types 0, 1, 5 and the movie
+# types 6, 7, 11 (menu type = byte + 8, read by 0x01c17b78); HOME gets only the movie ones.
+BIG6_CK_MOVIE_KEYS = (6, 7, 11)
+BIG6_SHOOTING_SCREEN_PAGE = 0x0593bb90  # Setup > Touch Operation > Shooting Screen, 9 children, hidden on the A7 IV
+BIG6_SHOOTING_SCREEN_LEAF = 0x059560d0  # its child [0], didx 0x3fc
+BIG6_SWIPE_DOWN_LEAF = 0x0593dab8       # its child [5], didx 0x401
+BIG6_SWIPE_DOWN_ROWS = 0x04030270       # Open Home Screen (0), Off (1)
+# The page's other 8 children (Footer Icon Touch, Swipe Right / Left / Up, ...) belong to bodies with touch function
+# icons and appear nowhere else in the MenuDB: the page keeps only Swipe Down, so its child [0] slot points at it.
+BIG6_RELA = {BIG6_SHOOTING_SCREEN_PAGE + 0x78: (BIG6_SHOOTING_SCREEN_LEAF, BIG6_SWIPE_DOWN_LEAF, True)}
+BIG6_NOPS = (
+    (0x02981800, '012807b9', 'home_screen_state backup save'),   # str w1, [x0, #0x728]: our movie-only state stays out of it
+    (0x02b218f8, '012001b9', 'Swipe Down backup save'),          # str w1, [x0, #0x120]: stock hides the item
+    (0x02400aa4, '16020035', 'BIG6 swipe-up exit gate'),         # cbnz w22: swipe up always closes the screen
+)
+
+
+def patch_big6_home(getva, putva) -> None:
+    """List HOME for the movie custom keys, show Setup > Touch Operation > Shooting Screen with Swipe Down as its only
+    item, keep both settings out of the backup and let swipe up close the screen. The getters move through BIG6_HOOKS
+    and the page's child slot through BIG6_RELA."""
+    for getter, body in ((BIG6_HOME_STATE_GETTER, BIG6_HOME_STATE_GETTER_BODY),
+                         (BIG6_SWIPE_DOWN_GETTER, BIG6_SWIPE_DOWN_GETTER_BODY)):
+        assert getva(getter, 20) == bytes.fromhex(body), f'record getter @ {getter:#x}'
+    assert getva(0x050dc1c0, 16) == struct.pack('<QQ', BIG6_HOME_KEY, 0x05908e00), 'HOME master entry'
+    assert getva(BIG6_HOME_CK_SLOT, 4) == struct.pack('<I', BIG6_HOME_KEY), 'HOME custom-key slot'
+    assert getva(BIG6_CK_A7IV_KEYS, 14) == bytes(14), 'HOME A7 IV key types'
+    for k in BIG6_CK_MOVIE_KEYS:
+        putva(BIG6_CK_A7IV_KEYS + k, b'\x01')
+    page = BIG6_SHOOTING_SCREEN_PAGE
+    assert getva(page + 0x60, 2) == b'\x00\x00', 'Shooting Screen page already shown'
+    assert getva(page + 0x64, 4) == struct.pack('<I', 9), 'Shooting Screen children'
+    assert getva(page + 0x70, 16) == struct.pack('<QQ', 0x3fc, BIG6_SHOOTING_SCREEN_LEAF), \
+        'Shooting Screen child [0]'
+    assert getva(page + 0xc0, 16) == struct.pack('<QQ', 0x401, BIG6_SWIPE_DOWN_LEAF), 'Shooting Screen child [5]'
+    putva(page + 0x60, b'\x01\x00')
+    putva(page + 0x64, struct.pack('<I', 1))
+    putva(page + 0x70, struct.pack('<Q', 0x401))
+    leaf = BIG6_SWIPE_DOWN_LEAF
+    assert getva(leaf + 0x52, 2) == b'\x00\x00', 'Swipe Down already shown'
+    assert getva(leaf + 0x54, 12) == struct.pack('<IQ', 2, BIG6_SWIPE_DOWN_ROWS), 'Swipe Down rows'
+    putva(leaf + 0x52, b'\x01\x00')
+    for k in range(2):
+        row = BIG6_SWIPE_DOWN_ROWS + k * 0x80
+        assert getva(row + 0x34, 4) == struct.pack('<I', k), f'Swipe Down row {k}'
+        assert getva(row + 0x6a, 2) == b'\x00\x00', f'Swipe Down row {k} already shown'
+        putva(row + 0x6a, b'\x01\x00')
+    for va, old_hex, what in BIG6_NOPS:
+        assert getva(va, 4) == bytes.fromhex(old_hex), what
+        putva(va, bytes.fromhex('1f2003d5'))
+
+
 def encode_branch(pc: int, target: int, link: bool) -> bytes:
     delta = target - pc
     assert (delta & 3) == 0, f'unaligned branch {pc:#x} -> {target:#x}'
@@ -2082,6 +2152,8 @@ def compile_stage1c_module(zig_exe: str, work_dir: Path, chain: dict) -> tuple[b
         'orig_og_native_menu_commit_plus4': t['og_native_menu_commit'] + 4,
         # Method 31: Shutter angle on the dial (shutter_angle_ap.S)
         **SHUTTER_ANGLE_BINDINGS,
+        # Method 32: BIG6 Home screen (big6_home_ap.S)
+        **BIG6_BINDINGS,
         # Method 30: 3.5mm Mic-In LTC Jam-Sync (ltc_sync_ap.c) bindings
         'ltc_plt_osal_dynamic_id': 0x017164f0,
         # Sony udate RTC + manual TC preset & TC run set vtable targets
@@ -2240,6 +2312,7 @@ def compile_stage1c_module(zig_exe: str, work_dir: Path, chain: dict) -> tuple[b
         (BLBT_DIR / 'blbt_ap.c',              'blbt_ap.c',            COMPILE_FLAGS_OUT,       BLBT_DIR),
         (LTC_DIR / 'ltc_sync_ap.c',           'ltc_sync_ap.c',        COMPILE_FLAGS_NOINL_OUT, LTC_DIR),
         (SHUTTER_ANGLE_DIR / 'shutter_angle_ap.S', 'shutter_angle_ap.S', COMPILE_FLAGS,         SHUTTER_ANGLE_DIR),
+        (BIG6_DIR / 'big6_home_ap.S',          'big6_home_ap.S',       COMPILE_FLAGS,           BIG6_DIR),
     ]
     forbidden_fp_mnems = (
         'fadd', 'fsub', 'fmul', 'fdiv', 'fmadd', 'fmsub', 'fmov', 'fcmp', 'fcvt',
@@ -2438,6 +2511,8 @@ def compile_stage1c_module(zig_exe: str, work_dir: Path, chain: dict) -> tuple[b
         'sq_diag_get_nm_mr_slot_loaded', 'sq_diag_get_nm_mr_slot_tag',
         # Method 31: Shutter angle on the dial
         *SHUTTER_ANGLE_GC_ROOTS,
+        # Method 32: BIG6 Home screen
+        *BIG6_GC_ROOTS,
         # Method 30: 3.5mm Mic-In LTC Jam-Sync (ltc_sync_ap.c) hooks, decoder & diagnostics
         'ltc_menu_get', 'ltc_menu_set', 'ltc_menu_disabled',
         'ltc_menu_value_text', 'ltc_menu_help_sid', 'ltc_menu_caution_hook',
@@ -3295,6 +3370,9 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
     # 2n. Method 31: Shutter angle on the dial: show Shutter Mode (MID 441) and its Speed / Angle rows
     patch_shutter_angle_menu(getva, putva)
 
+    # 2o. Method 32: BIG6 Home screen: HOME on the movie custom keys, Shooting Screen > Swipe Down, no backup-save stores
+    patch_big6_home(getva, putva)
+
     # 3. Minimal Branch Hooks (shared cdng->usb(+hsb)->main chains + CDNG REC/APS-C + USB + WFM2)
     branch_hooks: list[tuple[int, int, str, bool]] = [
         # Leaf disabled/non-clickable caution & inhibit caution thunk (cdng -> usb -> main)
@@ -3420,6 +3498,7 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
         (t['orig_og_movie_adapter_before_cp_format'], 'ff4302d1', 'sq_before_cp_format_entry_hook', False), # before_cp_format entry -> PH[28]
         (t['og_native_menu_commit'], 'ff4303d1', 'cdng_og_native_menu_commit_entry_hook', False), # og_native_menu_commit entry -> PH[28]
         *SHUTTER_ANGLE_HOOKS,  # angle-availability getter, direct setter's +0x16 read, dial step, set_shut_drive
+        *BIG6_HOOKS,           # home_screen_state and Swipe Down record getters' ret
     ]
     for pc, exp_hex, sym_name, link in raw_branch_hooks:
         actual = getva(pc, 4)
@@ -3589,6 +3668,8 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
         0x5914610: (0x3febe70, t['og_cdng_res_rows'], True),
         # Method 20 layout presets: Group 0x3a slots 5..11 leaf pointers
         **wfm2_layout_slot_relas,
+        # Method 32: Shooting Screen page child [0] -> Swipe Down
+        **BIG6_RELA,
     }
     # Exact 1-to-1 RELA moves (ZERO added/removed RELAs!):
     #   - Setup > USB [5..8] (4 entries)
