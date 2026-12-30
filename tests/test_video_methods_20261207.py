@@ -1563,3 +1563,116 @@ def test_method32_big6_home_docs_wiring_and_table_patch():
     with pytest.raises(AssertionError):
         ap.patch_big6_home(getva, put)  # refuses an already-patched image
 
+
+def test_method33_frame_guides_wiring_and_table_patch():
+    ap_path = ROOT / "native/usb-ssd-recording/build_usb_ssd_ap_uxc.py"
+    ap_src = ap_path.read_text("utf-8")
+    for name in ("**FRAME_GUIDES_BINDINGS", "*FRAME_GUIDES_GC_ROOTS", "FRAME_GUIDES_HOOK,", "**FRAME_GUIDES_RELA,",
+                 "**FRAME_GUIDES_RELA_CONST,", "chain_rela_moves(rela_moves, FRAME_GUIDES_RELA_MOVES)",
+                 "patch_frame_guides(getva, putva)", "'frame_guides_ap.c'", "'frame_guides_hooks.S'",
+                 "'wfm2_prev_menu_commit_bypass = frame_guides_menu_commit_bypass;'",
+                 "'frame_guides_prev_menu_commit_bypass = cdng_menu_commit_bypass;'"):
+        assert name in ap_src, name
+    fg_dir = ROOT / "native/frame-guides"
+    fg_c = (fg_dir / "frame_guides_ap.c").read_text("utf-8")
+    fg_s = (fg_dir / "frame_guides_hooks.S").read_text("utf-8")
+    assert "frame_guides_menu_commit_bypass:" in fg_s and "#(8 * 0xc0)" in fg_s
+    assert "uint32_t frame_guides_draw_tail(void *widget, const int32_t *rect)" in fg_c
+    ap = _load_module("build_usb_ssd_ap_uxc_guides", ap_path)
+    for sym in ap.FRAME_GUIDES_GC_ROOTS:
+        assert sym in fg_c or f"{sym}:" in fg_s or sym[:-1] + "##i" in fg_c, sym
+    assert ap.FRAME_GUIDES_HOOK == (0x018AD868, 0x018AD0F8, "frame_guides_draw_tail", False)
+    assert ap.FRAME_GUIDES_BINDINGS == {
+        "frame_guides_stock_guideframe": 0x018AD0F8, "frame_guides_set_line": 0x018ACBB4,
+        "frame_guides_notify": 0x0256C714, "frame_guides_leaf_va": 0x0595FB00, "frame_guides_commit_skip_ret": 0x01C15604}
+    sids = list(ap.FRAME_GUIDES_SIDS)
+    assert sids == list(range(0x0204E934, 0x0204E941)) and all(s in ap.USB_UXC_STRINGS for s in sids)
+    assert [ap.USB_UXC_STRINGS[s]["en"] for s in range(0x0204E936, 0x0204E93E)] == [
+        "16:9", "9:16", "4:5", "1:1", "4:3", "17:9", "1.85:1", "2.39:1"]
+
+    page, leaf0, rows0 = 0x0595C8A0, 0x0595FB00, 0x04077F70
+    keys = [0x8D, 0x8C, 0x8B, 0x8A, 0x89, 0x92, 0x91, 0x90]
+    aliases = [0x225, 0x223, 0x221, 0x21F, 0x21D, 0x22F, 0x22D, 0x22B]
+    # Stock bytes patch_frame_guides checks, as in alpha2's appFw.so
+    mem: dict[int, int] = {}
+
+    def put(va: int, data: bytes) -> None:
+        for i, b in enumerate(data):
+            mem[va + i] = b
+
+    def getva(va: int, n: int) -> bytes:
+        return bytes(mem[va + i] for i in range(n))
+
+    put(0x050FE7F8, struct.pack("<IIQ", 0x0E, 0x02006055, 9))
+    put(0x050FBFB8, struct.pack("<IIQ", 0x00, 0x0200606E, 29))
+    marker = [(0x1A4, 0x059010F8, 0), (0x1A5, 0x05902880, 0), (0x1A6, 0x05909880, 0), (0x1A7, 0x05909340, 0)]
+    for i, slot in enumerate(marker):
+        put(0x050FE880 + 0x18 * i, struct.pack("<3Q", *slot))
+    put(0x050FC160, struct.pack("<3Q", 0x78, 0, page))
+    for key, group in [(0x78, 0x00), (0x1A4, 0x0E), *[(k, 0x00) for k in keys]]:
+        for table in (0x08FBA800, 0x03EBB658):
+            put(table + 8 * key, struct.pack("<II", key, group))
+    put(page, struct.pack("<II", 0x0200A926, 0x02008B8C))
+    put(page + 0x0C, struct.pack("<II", 0x2E3, 0x2E3))
+    put(page + 0x60, struct.pack("<HHI", 0, 0, 33))
+    values = [4, 3, 2, 1, 0, 16, 15, 11]
+    for i in range(8):
+        leaf, rows = leaf0 + 0xC0 * i, rows0 + 0x100 * i
+        put(page + 0x70 + 16 * i, struct.pack("<Q", 0x79 + i))
+        put(leaf, struct.pack("<I", 0x0200A558))
+        put(leaf + 0x0C, struct.pack("<I", 0x02008B8A))
+        put(leaf + 0x14, struct.pack("<I", 0x78))
+        put(leaf + 0x20, struct.pack("<III", 0x2ED, 0xD4, 0x00010100))
+        put(leaf + 0x52, struct.pack("<HIQ", 0, 2, rows))
+        put(leaf + 0x60, struct.pack("<I", 0x020044D6))
+        for k in range(2):
+            row = rows + 0x80 * k
+            put(row, struct.pack("<II", aliases[i] + k, aliases[i] + k))
+            put(row + 0x30, struct.pack("<II", (0x100 + keys[i] - 0x89) if k else 0, 26 if k else values[i]))
+            put(row + 0x6A, b"\x00\x00")
+            put(row + 0x74, struct.pack("<I", ap.FRAME_GUIDES_LEAVES[i][3] + k))
+
+    ap.patch_frame_guides(getva, put)
+    # Marker Display: ..., Aspect Marker, Safety Zone, Guideframe, Frame Guides; the hidden 0x1a4 leaf takes group 0 [17]
+    assert getva(0x050FE880, 4 * 24) == b"".join(struct.pack("<3Q", *s) for s in (
+        (0x1A5, 0x05902880, 0), (0x1A6, 0x05909880, 0), (0x1A7, 0x05909340, 0), (0x78, 0, page)))
+    assert getva(0x050FC160, 24) == struct.pack("<3Q", 0x1A4, 0x059010F8, 0)
+    for key, group in [(0x78, 0x0E), (0x1A4, 0x00), *[(k, 0x0E) for k in keys]]:
+        for table in (0x08FBA800, 0x03EBB658):
+            assert getva(table + 8 * key, 8) == struct.pack("<II", key, group)
+    assert getva(page, 8) == struct.pack("<II", 0x0204E934, 0x0204E935)
+    assert getva(page + 0x0C, 8) == struct.pack("<II", 0x2D7, 0x4CF)
+    assert getva(page + 0x60, 8) == struct.pack("<HHI", 1, 0, 8)
+    for i in range(8):
+        leaf, rows = leaf0 + 0xC0 * i, rows0 + 0x100 * i
+        assert getva(page + 0x70 + 16 * i, 8) == struct.pack("<Q", keys[i])
+        assert getva(leaf, 4) == struct.pack("<I", 0x0204E936 + i)
+        assert getva(leaf + 0x0C, 4) == struct.pack("<I", 0x0204E93E)
+        assert getva(leaf + 0x24, 4) == struct.pack("<I", 0x4CF)
+        assert getva(leaf + 0x52, 2) == b"\x01\x00" and getva(leaf + 0x60, 4) == b"\xff" * 4
+        for k, (title, help_) in enumerate(((0x0200A00F, 0x0204E93F), (0x0200A024, 0x0204E940))):
+            row = rows + 0x80 * k
+            assert getva(row + 0x08, 4) == struct.pack("<I", title)
+            assert getva(row + 0x10, 4) == struct.pack("<I", help_)
+            assert getva(row + 0x20, 8) == b"\xff" * 8
+            assert getva(row + 0x30, 8) == struct.pack("<II", 0, k)  # Off = 0, On = 1
+            assert getva(row + 0x6A, 2) == b"\x01\x00"
+            assert getva(row + 0x74, 4) == struct.pack("<I", 0x00121086)
+    with pytest.raises(AssertionError):
+        ap.patch_frame_guides(getva, put)  # refuses an already-patched image
+
+    # Pointers: the item callbacks, the page's disabled callback, Sony's always-available predicate and the slot moves
+    assert ap.FRAME_GUIDES_RELA[page + 0x30] == (0x1C7E384, "frame_guides_menu_disabled", True)
+    assert ap.FRAME_GUIDES_RELA[leaf0 + 0x78] == (0x1C38A08, "frame_guides_get0", True)
+    assert ap.FRAME_GUIDES_RELA[leaf0 + 7 * 0xC0 + 0x88] == (0x1CD7410, "frame_guides_commit7", True)
+    assert len(ap.FRAME_GUIDES_RELA) == 33 and len(ap.FRAME_GUIDES_RELA_CONST) == 19
+    assert ap.FRAME_GUIDES_RELA_CONST[0x050FE888] == (0x059010F8, 0x05902880, True)
+    assert ap.FRAME_GUIDES_RELA_CONST[leaf0 + 0x70] == (0x1C35204, 0x1C9EFBC, True)
+    assert ap.FRAME_GUIDES_RELA_CONST[page + 0x78 + 16 * 7] == (0x5917848, leaf0 + 7 * 0xC0, True)
+    assert ap.FRAME_GUIDES_RELA_MOVES == {
+        0x050FE8D0: (0x05909340, 0x050FC168, 0x059010F8), 0x050FC170: (page, 0x050FE8D8, page)}
+    # In the Stage 1C build the page's RELA is still at its pre-permutation slot: the moves compose
+    p0 = {0x050FC148: (page, 0x050FC170, page), 0x050FC168: (0x05929CB8, 0x050FC0E8, 0x05929CB8)}
+    assert ap.chain_rela_moves(p0, ap.FRAME_GUIDES_RELA_MOVES) == {
+        0x050FC148: (page, 0x050FE8D8, page), 0x050FC168: (0x05929CB8, 0x050FC0E8, 0x05929CB8),
+        0x050FE8D0: (0x05909340, 0x050FC168, 0x059010F8)}
