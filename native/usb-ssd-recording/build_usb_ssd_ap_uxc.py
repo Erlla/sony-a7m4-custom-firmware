@@ -15,6 +15,7 @@ and extends all 34 shared string_*.uxc banks with localized strings for:
   - Method 20: Waveform Position / Size presets & Waveform Smoothing (0x0204E924..0x0204E933)
   - Method 31: Shutter angle on the dial (Sony's own Shutter Mode item and strings, no new UXC strings)
   - Method 32: BIG6 Home screen in movie & scan-mode badge (0x0204E934..0x0204E935)
+  - Method 33: Frame Guides in Aspect Marker (Sony's own Aspect Marker strings, no new UXC strings)
 
 All baseline firmware inputs (appFw.so, ap_build.json, module.elf, string_*.uxc)
 are supplied via CLI; no Sony firmware binaries are bundled in this repository.
@@ -1823,6 +1824,190 @@ def self_test_x29_guardrail(md) -> None:
         )
 
 
+# Method 33: Frame Guides (native/frame-guides/). Shooting > Marker Display > Aspect Marker becomes a page of fifteen
+# On / Off items, one per ratio of Sony's Aspect Marker (9:16, 4:5, 1:1, 4:3, 13:9, 14:9, 15:9, 16:9, 17:9, 1.66:1,
+# 1.85:1, 1.91:1, 2:1, 2.35:1, 2.39:1), so several ratios show at once, drawn by Sony's marker widget while Marker
+# Display is On. The tail jump of the widget's update (0x018ad868, b 0x018ad0f8 = the guideframe draw) goes to
+# frame_guides_draw_tail, which runs the guideframe draw and then draws the enabled guides on the free marker lines.
+# The page is Sony's Time-lapse Settings page (key 0x78, Image Quality/Rec group slot 17), hidden on the A7 IV; its
+# items are Time-lapse Record Setting leaves with two rows each, in two contiguous runs. None of them is registered by
+# Sony's MenuDB_ctor, listed in the custom-key table or shown on the A7 IV. Page and items carry Sony's own Aspect
+# Marker strings, so no UXC string is added. The page takes Sony's Aspect Marker slot in the Marker Display group (0xe);
+# Sony's single-choice Aspect Marker leaf (key 0x1a5) takes the page's old slot and is hidden on the A7 IV.
+FRAME_GUIDES_DIR = NATIVE_ROOT / 'frame-guides'
+FRAME_GUIDES_HOOK = (0x018ad868, 0x018ad0f8, 'frame_guides_draw_tail', False)  # branch hook (site, old target, ...)
+FRAME_GUIDES_PAGE = 0x0595c8a0       # Time-lapse Settings, 33 children
+FRAME_GUIDES_PAGE_KEY = 0x78
+FRAME_GUIDES_ASPECT_MARKER = (0x1a5, 0x05902880)  # Sony's Aspect Marker: key, leaf (16 rows at 0x04011070)
+FRAME_GUIDES_STOCK_COMMIT = 0x01cd7410
+FRAME_GUIDES_STOCK_VISIBLE = 0x01c9efbc  # Sony's "always available" predicate (leaf +0x70), used by Guideframe
+# The Time-lapse leaves carry PRM key + 0x503 (leaf +0x64 and every row's +0x38) and apid 0x469c (leaf +0x68). The
+# guides keep their state in our own file, so they drop both for the sentinels Sony's self-managed items use: "no PRM"
+# 0x3b98 and apid 0x4e21 (Rating, Magnification, ...).
+FRAME_GUIDES_STOCK_PRM_BASE = 0x503
+FRAME_GUIDES_NO_PRM = 0x3b98
+FRAME_GUIDES_NO_APID = 0x4e21
+# Sony's menu resolves keys 0x81..0x98 (Time-lapse "Record Setting", one leaf per recording format) to the leaf that
+# matches the current Time-lapse format before acting on them (0x1c076c0: sub w3, w1, #0x81; cmp w3, #0x17; b.hi
+# keep-key). OK on any guide therefore opened key 0x84, which is inhibited (camera trace: lrsn 3 84 from 0x221dcf0).
+# The A7 IV never shows Time-lapse, so the b.hi becomes a plain b and every key resolves to itself.
+FRAME_GUIDES_FAMILY_BRANCH = (0x01c0771c, bytes.fromhex('68feff54'), bytes.fromhex('f3ffff17'))  # b.hi -> b 0x1c076e8
+# Per guide (mask bit i, Sony's Aspect Marker row i + 1): key, leaf, rows, Off row alias, stock row-0 value and
+# disable rule, stock +0x70 / get / set / disabled. Guides 0..9 and 10..14 are each one run of leaves 0xc0 apart.
+FRAME_GUIDES_LEAVES = (
+    (0x8d, 0x0595fb00, 0x04077f70, 0x225, 4, 0x1201ef, 0x1c35204, 0x1c38a08, 0x1cce4a0, 0x1c7ca24),
+    (0x8c, 0x0595fbc0, 0x04078070, 0x223, 3, 0x1201ed, 0x1c35194, 0x1c38990, 0x1cce524, 0x1c7cacc),
+    (0x8b, 0x0595fc80, 0x04078170, 0x221, 2, 0x1201eb, 0x1c35124, 0x1c38918, 0x1cce5a8, 0x1c7cb74),
+    (0x8a, 0x0595fd40, 0x04078270, 0x21f, 1, 0x1201e9, 0x1c350b4, 0x1c388a0, 0x1cce62c, 0x1c7cc1c),
+    (0x89, 0x0595fe00, 0x04078370, 0x21d, 0, 0x1201e7, 0x1c35044, 0x1c38828, 0x1cce6b0, 0x1c7ccc4),
+    (0x92, 0x0595fec0, 0x04078470, 0x22f, 16, 0x1201f9, 0x1c354ac, 0x1c38c60, 0x1cce20c, 0x1c7c6dc),
+    (0x91, 0x0595ff80, 0x04078570, 0x22d, 15, 0x1201f7, 0x1c3543c, 0x1c38be8, 0x1cce290, 0x1c7c784),
+    (0x90, 0x05960040, 0x04078670, 0x22b, 11, 0x1201f5, 0x1c353cc, 0x1c38b70, 0x1cce314, 0x1c7c82c),
+    (0x8f, 0x05960100, 0x04078770, 0x229, 7, 0x1201f3, 0x1c3535c, 0x1c38af8, 0x1cce398, 0x1c7c8d4),
+    (0x8e, 0x059601c0, 0x04078870, 0x227, 5, 0x1201f1, 0x1c352ec, 0x1c38a80, 0x1cce41c, 0x1c7c97c),
+    (0x97, 0x0596abd0, 0x0407a3f0, 0x239, 4, 0x120203, 0x1c35754, 0x1c38eb8, 0x1ccdf78, 0x1c7c394),
+    (0x96, 0x0596ac90, 0x0407a4f0, 0x237, 3, 0x120201, 0x1c356e4, 0x1c38e40, 0x1ccdffc, 0x1c7c43c),
+    (0x95, 0x0596ad50, 0x0407a5f0, 0x235, 2, 0x1201ff, 0x1c35674, 0x1c38dc8, 0x1cce080, 0x1c7c4e4),
+    (0x94, 0x0596ae10, 0x0407a6f0, 0x233, 1, 0x1201fd, 0x1c35604, 0x1c38d50, 0x1cce104, 0x1c7c58c),
+    (0x93, 0x0596aed0, 0x0407a7f0, 0x231, 0, 0x1201fb, 0x1c35594, 0x1c38cd8, 0x1cce188, 0x1c7c634),
+)
+FRAME_GUIDES_PAGE_CHILDREN = (0x597bc90, 0x5948b78, 0x5944098, 0x5944158, 0x594e308, 0x594e3c8, 0x5960280, 0x5917848,
+                              0x5967ac0, 0x5959d30, 0x5965310, 0x5965250, 0x59563d0, 0x5965490, 0x59653d0)
+FRAME_GUIDES_ASPECT_ROWS = 0x04011070  # Sony's Aspect Marker rows (stride 0x80): row 0 Off, rows 1..15 the ratios
+FRAME_GUIDES_BINDINGS: dict[str, int] = {
+    'frame_guides_stock_guideframe': 0x018ad0f8,
+    'frame_guides_set_line': 0x018acbb4,
+    'frame_guides_notify': 0x0256c714,     # Sony's setting-changed notifier; every marker setter ends with it
+    'frame_guides_leaf_va': FRAME_GUIDES_LEAVES[0][1],
+    'frame_guides_leaf_b_va': FRAME_GUIDES_LEAVES[10][1],
+    'frame_guides_commit_skip_ret': 0x01c15604,
+}
+FRAME_GUIDES_GC_ROOTS = ['frame_guides_draw_tail', 'frame_guides_menu_commit_bypass', 'frame_guides_menu_disabled',
+                         *[f'frame_guides_{op}{i}' for i in range(len(FRAME_GUIDES_LEAVES))
+                           for op in ('get', 'set', 'commit')]]
+# r_offset -> (expected_old_addend, symbol, also_patch_slot), merged into patch_appfw's rela_updates.
+FRAME_GUIDES_RELA: dict[int, tuple[int, str, bool]] = {
+    FRAME_GUIDES_PAGE + 0x30: (0x1c7e384, 'frame_guides_menu_disabled', True),
+}
+for _i, (_, _leaf, *_, _get, _set, _disabled) in enumerate(FRAME_GUIDES_LEAVES):
+    FRAME_GUIDES_RELA[_leaf + 0x78] = (_get, f'frame_guides_get{_i}', True)
+    FRAME_GUIDES_RELA[_leaf + 0x80] = (_set, f'frame_guides_set{_i}', True)
+    FRAME_GUIDES_RELA[_leaf + 0x88] = (FRAME_GUIDES_STOCK_COMMIT, f'frame_guides_commit{_i}', True)
+    FRAME_GUIDES_RELA[_leaf + 0xa8] = (_disabled, 'frame_guides_menu_disabled', True)
+# Marker Display group 0xe slot [6] and Image Quality/Rec group 0 slot [17] trade places: (slot VA, old, new triple).
+FRAME_GUIDES_GROUP_SLOTS = (
+    (0x050fe898, (*FRAME_GUIDES_ASPECT_MARKER, 0), (FRAME_GUIDES_PAGE_KEY, 0, FRAME_GUIDES_PAGE)),
+    (0x050fc160, (FRAME_GUIDES_PAGE_KEY, 0, FRAME_GUIDES_PAGE), (*FRAME_GUIDES_ASPECT_MARKER, 0)),
+)
+# Static-VA RELA addend changes: (old, new, also_patch_slot).
+FRAME_GUIDES_RELA_CONST: dict[int, tuple[int, int, bool]] = {
+    **{leaf[1] + 0x70: (leaf[6], FRAME_GUIDES_STOCK_VISIBLE, True) for leaf in FRAME_GUIDES_LEAVES},
+    **{FRAME_GUIDES_PAGE + 0x78 + 16 * i: (old, leaf[1], True)
+       for i, (old, leaf) in enumerate(zip(FRAME_GUIDES_PAGE_CHILDREN, FRAME_GUIDES_LEAVES))},
+}
+# RELA moves between slot fields, keyed by the r_offset after Stage 1C's own moves: old_off -> (addend, new_off, addend).
+# The Aspect Marker leaf pointer follows the leaf to group 0; the page pointer follows the page to group 0xe.
+FRAME_GUIDES_RELA_MOVES: dict[int, tuple[int, int, int]] = {
+    0x050fe8a0: (FRAME_GUIDES_ASPECT_MARKER[1], 0x050fc168, FRAME_GUIDES_ASPECT_MARKER[1]),
+    0x050fc170: (FRAME_GUIDES_PAGE, 0x050fe8a8, FRAME_GUIDES_PAGE),
+}
+FRAME_GUIDES_TABLE_A = 0x08fba800  # live (key, group) entries, indexed by key
+FRAME_GUIDES_TABLE_B = 0x03ebb658
+FRAME_GUIDES_GROUPS = (  # key, old group, new group
+    (FRAME_GUIDES_PAGE_KEY, 0x00, 0x0e), (FRAME_GUIDES_ASPECT_MARKER[0], 0x0e, 0x00),
+    *[(leaf[0], 0x00, 0x0e) for leaf in FRAME_GUIDES_LEAVES])
+
+
+def patch_frame_guides(getva, putva) -> None:
+    """Turn the hidden Time-lapse Settings page into Marker Display > Aspect Marker with fifteen On / Off items, one
+    per ratio of Sony's Aspect Marker, put it in Sony's Aspect Marker slot and hide Sony's leaf in the page's old slot.
+    Callbacks move through FRAME_GUIDES_RELA, pointers through FRAME_GUIDES_RELA_CONST and FRAME_GUIDES_RELA_MOVES."""
+    def u32(v: int) -> bytes:
+        return struct.pack('<I', v)
+
+    assert getva(0x050fe7f8, 16) == struct.pack('<IIQ', 0x0e, 0x02006055, 9), 'Marker Display group'
+    assert getva(0x050fbfb8, 16) == struct.pack('<IIQ', 0x00, 0x0200606e, 29), 'Image Quality/Rec group'
+    for slot, old, new in FRAME_GUIDES_GROUP_SLOTS:
+        assert getva(slot, 24) == struct.pack('<3Q', *old), f'group slot {slot:#x}'
+        putva(slot, struct.pack('<3Q', *new))
+    for key, old, new in FRAME_GUIDES_GROUPS:
+        for table in (FRAME_GUIDES_TABLE_A, FRAME_GUIDES_TABLE_B):
+            assert getva(table + 8 * key, 8) == struct.pack('<II', key, old), f'group table {table:#x} key {key:#x}'
+            putva(table + 8 * key + 4, u32(new))
+
+    aspect = FRAME_GUIDES_ASPECT_MARKER[1]
+    title, help_ = 0x021c6170, 0x021c6176  # "Aspect Marker", "Sets the aspect marker display."
+    assert getva(aspect, 4) == u32(title) and getva(aspect + 0x0c, 4) == u32(help_), 'Aspect Marker title / help'
+    assert getva(aspect + 0x52, 14) == struct.pack('<HIQ', 1, 16, FRAME_GUIDES_ASPECT_ROWS), 'Aspect Marker rows'
+    putva(aspect + 0x52, b'\x00\x00')  # hidden on the A7 IV
+    aspect_row = [getva(FRAME_GUIDES_ASPECT_ROWS + 0x80 * r + 0x08, 12) for r in range(16)]  # title, -, help
+    off_help = struct.unpack('<III', aspect_row[0])[2]
+    assert struct.unpack('<III', aspect_row[0])[0] == 0x0200a00f and off_help == 0x021c6188, 'Aspect Marker Off row'
+
+    page = FRAME_GUIDES_PAGE
+    assert getva(page, 8) == struct.pack('<II', 0x0200a926, 0x02008b8c), 'Time-lapse Settings title / help'
+    assert getva(page + 0x0c, 8) == struct.pack('<II', 0x2e3, 0x2e3), 'Time-lapse Settings screens'
+    assert getva(page + 0x60, 8) == struct.pack('<HHI', 0, 0, 33), 'Time-lapse Settings shown / children'
+    putva(page, struct.pack('<II', title, help_))
+    putva(page + 0x0c, struct.pack('<II', 0x2d7, 0x4cf))  # Sony's plain sub-page screens (Auto/Manual Swt. Set.)
+    putva(page + 0x60, b'\x01\x00')
+    putva(page + 0x64, u32(len(FRAME_GUIDES_LEAVES)))
+
+    for i, (key, leaf, rows, off_alias, value0, rule0, *_) in enumerate(FRAME_GUIDES_LEAVES):
+        ratio, _, on_help = struct.unpack('<III', aspect_row[i + 1])
+        child = page + 0x70 + 16 * i
+        assert getva(child, 8) == struct.pack('<Q', 0x79 + i), f'page child [{i}]'
+        putva(child, struct.pack('<Q', key))
+        assert getva(leaf, 4) == u32(0x0200a558) and getva(leaf + 0x0c, 4) == u32(0x02008b8a), f'leaf {leaf:#x} title'
+        assert getva(leaf + 0x14, 4) == u32(FRAME_GUIDES_PAGE_KEY), f'leaf {leaf:#x} page'
+        assert getva(leaf + 0x20, 12) == struct.pack('<III', 0x2ed, 0xd4, 0x00010100), f'leaf {leaf:#x} screens'
+        assert getva(leaf + 0x52, 14) == struct.pack('<HIQ', 0, 2, rows), f'leaf {leaf:#x} rows'
+        assert getva(leaf + 0x60, 4) == u32(0x020044d6), f'leaf {leaf:#x} icon'
+        prm = key + FRAME_GUIDES_STOCK_PRM_BASE
+        assert getva(leaf + 0x64, 8) == struct.pack('<II', prm, 0x469c), f'leaf {leaf:#x} PRM / apid'
+        putva(leaf, u32(ratio))
+        putva(leaf + 0x0c, u32(on_help))
+        putva(leaf + 0x24, u32(0x4cf))
+        putva(leaf + 0x52, b'\x01\x00')
+        putva(leaf + 0x60, u32(0xffffffff))
+        putva(leaf + 0x64, struct.pack('<II', FRAME_GUIDES_NO_PRM, FRAME_GUIDES_NO_APID))
+        # Stock rows: the leaf's bit rate, then '-' (value 26, +0x30 = 0x100 + the leaf's place among the keys 0x89..)
+        for k, (old_value, old_flags, row_title, row_help) in enumerate(((value0, 0, 0x0200a00f, off_help),
+                                                                         (26, 0x100 + key - 0x89, 0x0200a024, on_help))):
+            row = rows + 0x80 * k
+            assert getva(row, 8) == struct.pack('<II', off_alias + k, off_alias + k), f'row {row:#x} alias'
+            assert getva(row + 0x30, 8) == struct.pack('<II', old_flags, old_value), f'row {row:#x} value'
+            assert getva(row + 0x38, 12) == struct.pack('<III', prm, FRAME_GUIDES_NO_APID, FRAME_GUIDES_NO_APID), \
+                f'row {row:#x} PRM / apids'
+            assert getva(row + 0x6a, 2) == b'\x00\x00', f'row {row:#x} already shown'
+            assert getva(row + 0x74, 4) == u32(rule0 + k), f'row {row:#x} disable rule'
+            putva(row + 0x08, u32(row_title))
+            putva(row + 0x10, u32(row_help))
+            putva(row + 0x20, u32(0xffffffff) * 2)  # no icons
+            putva(row + 0x30, struct.pack('<III', 0, k, FRAME_GUIDES_NO_PRM))
+            putva(row + 0x6a, b'\x01\x00')
+            putva(row + 0x74, u32(0x00121086))  # never disabled
+
+    site, stock, patched = FRAME_GUIDES_FAMILY_BRANCH
+    assert getva(site, 4) == stock, 'Time-lapse Record Setting key redirect'
+    putva(site, patched)
+
+
+def chain_rela_moves(moves: dict[int, tuple[int, int, int]],
+                     later: dict[int, tuple[int, int, int]]) -> dict[int, tuple[int, int, int]]:
+    """Moves keyed by input r_offset, followed by `later`, keyed by the r_offset after `moves`."""
+    out = dict(moves)
+    for off, (add, new_off, new_add) in later.items():
+        src = [k for k, v in out.items() if v[1] == off]
+        if src:
+            assert out[src[0]][2] == add, f'RELA move into {off:#x}'
+            out[src[0]] = (out[src[0]][0], new_off, new_add)
+        else:
+            assert off not in out, f'RELA @ {off:#x} already moved away'
+            out[off] = (add, new_off, new_add)
+    return out
+
+
 def encode_branch(pc: int, target: int, link: bool) -> bytes:
     delta = target - pc
     assert (delta & 3) == 0, f'unaligned branch {pc:#x} -> {target:#x}'
@@ -2238,6 +2423,8 @@ def compile_stage1c_module(zig_exe: str, work_dir: Path, chain: dict) -> tuple[b
         **SHUTTER_ANGLE_BINDINGS,
         # Method 32: BIG6 Home screen (big6_home_ap.S)
         **BIG6_BINDINGS,
+        # Method 33: Frame Guides (frame_guides_ap.c / frame_guides_hooks.S)
+        **FRAME_GUIDES_BINDINGS,
         # Method 30: 3.5mm Mic-In LTC Jam-Sync (ltc_sync_ap.c) bindings
         'ltc_plt_osal_dynamic_id': 0x017164f0,
         # Sony udate RTC + manual TC preset & TC run set vtable targets
@@ -2316,14 +2503,15 @@ def compile_stage1c_module(zig_exe: str, work_dir: Path, chain: dict) -> tuple[b
         '  /DISCARD/ : { *(.eh_frame*) *(.comment*) *(.note*) }',
         '}',
         # In-PH[28] clean non-shadowing chains:
-        #   - commit bypass: wfm2 -> cdng -> me_dbl -> lenswb -> ltc -> usb(+hsb) -> main
+        #   - commit bypass: wfm2 -> frame_guides -> cdng -> me_dbl -> lenswb -> ltc -> usb(+hsb) -> main
         #   - caution / 0x0395: cdng -> me_dbl -> lenswb -> blbt -> usb -> ltc -> main
         #   - is_item_disabled_direct: cdng -> me_dbl -> lenswb -> blbt -> ltc -> stock 0x01c0e334
         #   - power_off/on/cancel: usb -> me_dbl -> lenswb -> blbt -> ltc -> stock 0x034b84b0/a5c0/a328
         #   - value_text (0x01c07fd0): usb -> ltc -> cdng -> stock
         #   - help_text  (0x01c0e0bc): lenswb -> ltc -> stock
         #   - scr1003_vt10 (0x059a50c0): lenswb -> ltc -> cdng -> stock
-        'wfm2_prev_menu_commit_bypass = cdng_menu_commit_bypass;',
+        'wfm2_prev_menu_commit_bypass = frame_guides_menu_commit_bypass;',
+        'frame_guides_prev_menu_commit_bypass = cdng_menu_commit_bypass;',
         'prev_menu_commit_bypass = me_dbl_menu_commit_bypass;',
         'prev_me_menu_commit_bypass = lenswb_menu_commit_bypass;',
         'prev_lenswb_menu_commit_bypass = ltc_menu_commit_bypass;',
@@ -2397,6 +2585,8 @@ def compile_stage1c_module(zig_exe: str, work_dir: Path, chain: dict) -> tuple[b
         (LTC_DIR / 'ltc_sync_ap.c',           'ltc_sync_ap.c',        COMPILE_FLAGS_NOINL_OUT, LTC_DIR),
         (SHUTTER_ANGLE_DIR / 'shutter_angle_ap.S', 'shutter_angle_ap.S', COMPILE_FLAGS,         SHUTTER_ANGLE_DIR),
         (BIG6_DIR / 'big6_home_ap.S',          'big6_home_ap.S',       COMPILE_FLAGS,           BIG6_DIR),
+        (FRAME_GUIDES_DIR / 'frame_guides_ap.c', 'frame_guides_ap.c',  COMPILE_FLAGS,           FRAME_GUIDES_DIR),
+        (FRAME_GUIDES_DIR / 'frame_guides_hooks.S', 'frame_guides_hooks.S', COMPILE_FLAGS,      FRAME_GUIDES_DIR),
     ]
     forbidden_fp_mnems = (
         'fadd', 'fsub', 'fmul', 'fdiv', 'fmadd', 'fmsub', 'fmov', 'fcmp', 'fcvt',
@@ -2597,6 +2787,8 @@ def compile_stage1c_module(zig_exe: str, work_dir: Path, chain: dict) -> tuple[b
         *SHUTTER_ANGLE_GC_ROOTS,
         # Method 32: BIG6 Home screen
         *BIG6_GC_ROOTS,
+        # Method 33: Frame Guides
+        *FRAME_GUIDES_GC_ROOTS,
         # Method 30: 3.5mm Mic-In LTC Jam-Sync (ltc_sync_ap.c) hooks, decoder & diagnostics
         'ltc_menu_get', 'ltc_menu_set', 'ltc_menu_disabled',
         'ltc_menu_value_text', 'ltc_menu_help_sid', 'ltc_menu_caution_hook',
@@ -3527,13 +3719,18 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
     # 2o. Method 32: BIG6 Home screen: HOME on the movie custom keys, Shooting Screen > Swipe Down, no backup-save stores
     patch_big6_home(getva, putva)
 
+    # 2p. Method 33: Frame Guides: Marker Display > Aspect Marker page (the hidden Time-lapse Settings page) with 15 items
+    patch_frame_guides(getva, putva)
+
     # 3. Minimal Branch Hooks (shared cdng->usb(+hsb)->main chains + CDNG REC/APS-C + USB + WFM2)
     branch_hooks: list[tuple[int, int, str, bool]] = [
         # Leaf disabled/non-clickable caution & inhibit caution thunk (cdng -> usb -> main)
         (0x1922420, t['main_inhibit_caution_get_data'], 'cdng_inhibit_caution_get_data_hook', False),
         (0x1c0ec78, t['main_custcl_disabled_caution'], 'cdng_leaf_disabled_caution_hook', False),
-        # Commit bypass for MID 0x043f/0x043d/0x0442 -> MID 0x09a -> MID 0x45d/0x45c/0x45b/0x45e/0x123 -> MID 0x42c
+        # Commit bypass for MID 0x043f/0x043d/0x0442 -> Frame Guides -> MID 0x09a -> MID 0x45d/0x45c/0x45b/0x45e/0x123 -> MID 0x42c
         (0x50bbec4, t['main_dcal_menu_commit_bypass'], 'wfm2_menu_commit_bypass', False),
+        # Method 33: Frame Guides on the marker widget (tail jump to the guideframe draw)
+        FRAME_GUIDES_HOOK,
         # Real Movie recording start/stop hooks (0x1007/0x100a/0x1031/0x1006; 0x1030 standby untouched!)
         *[(pc, t['main_trace_mpr_callback'], 'usb_trace_mpr_callback_hook', True) for pc in chain['mpr_cb_sites']],
         # Single-port USB stack preservation (suppress dual-port FX3/A1 id == 0x449 probe!)
@@ -3805,6 +4002,8 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
         **WFM2_LAYOUT_RELA,
         # Method 31: Shutter Mode (MID 441) disabled callback
         **SHUTTER_ANGLE_RELA,
+        # Method 33: Frame Guides page and item callbacks
+        **FRAME_GUIDES_RELA,
     }
     # Static-VA .rela.dyn updates (r_offset -> (expected_old_addend, new_addend, also_patch_slot))
     rela_const_updates = {
@@ -3824,6 +4023,8 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
         **wfm2_layout_slot_relas,
         # Method 32: Shooting Screen page child [0] -> Swipe Down
         **BIG6_RELA,
+        # Method 33: the Frame Guides page's children and items
+        **FRAME_GUIDES_RELA_CONST,
     }
     # Exact 1-to-1 RELA moves (ZERO added/removed RELAs!):
     #   - Setup > USB [5..8] (4 entries)
@@ -3849,6 +4050,8 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
         **blbt_rela_moves,
         **p0_cdng_rela_moves,
     }
+    # Method 33: the Frame Guides page's slot pointer and Aspect Marker's (keyed after the Group 0 permutation)
+    rela_moves = chain_rela_moves(rela_moves, FRAME_GUIDES_RELA_MOVES)
 
     hits: dict[int, int] = {}
     const_hits: dict[int, int] = {}

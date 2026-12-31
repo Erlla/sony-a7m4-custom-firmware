@@ -1054,8 +1054,8 @@ def test_methods_25_to_30_and_sq_direct_rec_updates():
     # 1. Root README feature count (33 with Method 32) and bilingual links for Methods 25..30
     readme_zh = (ROOT / "README.md").read_text("utf-8")
     readme_en = (ROOT / "README.en.md").read_text("utf-8")
-    assert "**33 项固件新增功能" in readme_zh
-    assert "**33 custom firmware features" in readme_en
+    assert "**34 项固件新增功能" in readme_zh
+    assert "**34 custom firmware features" in readme_en
 
     new_method_dirs = [
         "methods/25-arri-red-custom-log",
@@ -1655,3 +1655,134 @@ def test_x29_frame_pointer_preservation_and_r310_single_hop_trampolines():
     md = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
     md.detail = True
     ap.self_test_x29_guardrail(md)
+
+def test_method33_frame_guides_docs_wiring_and_table_patch():
+    readme_zh = (ROOT / "README.md").read_text("utf-8")
+    readme_en = (ROOT / "README.en.md").read_text("utf-8")
+    for doc in ("README.md", "README.en.md"):
+        assert (ROOT / "methods/33-frame-guides" / doc).exists()
+    assert "methods/33-frame-guides/README.md" in readme_zh
+    assert "methods/33-frame-guides/README.en.md" in readme_en
+    ap_path = ROOT / "native/usb-ssd-recording/build_usb_ssd_ap_uxc.py"
+    ap_src = ap_path.read_text("utf-8")
+    for name in ("**FRAME_GUIDES_BINDINGS", "*FRAME_GUIDES_GC_ROOTS", "FRAME_GUIDES_HOOK,", "**FRAME_GUIDES_RELA,",
+                 "**FRAME_GUIDES_RELA_CONST,", "chain_rela_moves(rela_moves, FRAME_GUIDES_RELA_MOVES)",
+                 "patch_frame_guides(getva, putva)", "'frame_guides_ap.c'", "'frame_guides_hooks.S'",
+                 "'wfm2_prev_menu_commit_bypass = frame_guides_menu_commit_bypass;'",
+                 "'frame_guides_prev_menu_commit_bypass = cdng_menu_commit_bypass;'"):
+        assert name in ap_src, name
+    fg_dir = ROOT / "native/frame-guides"
+    fg_c = (fg_dir / "frame_guides_ap.c").read_text("utf-8")
+    fg_s = (fg_dir / "frame_guides_hooks.S").read_text("utf-8")
+    assert "frame_guides_menu_commit_bypass:" in fg_s and "#(10 * 0xc0)" in fg_s and "#(5 * 0xc0)" in fg_s
+    assert "uint32_t frame_guides_draw_tail(void *widget, const int32_t *rect)" in fg_c
+    ap = _load_module("build_usb_ssd_ap_uxc_guides", ap_path)
+    for sym in ap.FRAME_GUIDES_GC_ROOTS:
+        assert sym in fg_c or f"{sym}:" in fg_s or sym.rstrip("0123456789") + "##i" in fg_c, sym
+    for i, leaf in enumerate(ap.FRAME_GUIDES_LEAVES):  # each callback's Off alias matches its leaf's
+        assert f"GUIDE_CALLBACKS({i}, {leaf[3]:#x}u)" in fg_c
+    assert ap.FRAME_GUIDES_HOOK == (0x018AD868, 0x018AD0F8, "frame_guides_draw_tail", False)
+    assert ap.FRAME_GUIDES_BINDINGS == {
+        "frame_guides_stock_guideframe": 0x018AD0F8, "frame_guides_set_line": 0x018ACBB4,
+        "frame_guides_notify": 0x0256C714, "frame_guides_leaf_va": 0x0595FB00, "frame_guides_leaf_b_va": 0x0596ABD0,
+        "frame_guides_commit_skip_ret": 0x01C15604}
+    # No UXC strings of its own: Sony's Aspect Marker strings name the page, its items and their rows
+    assert not any(0x0204E936 <= sid for sid in ap.USB_UXC_STRINGS)
+
+    leaves = ap.FRAME_GUIDES_LEAVES
+    assert len(leaves) == 15 and len({leaf[0] for leaf in leaves}) == 15
+    for run in (leaves[:10], leaves[10:]):  # the two contiguous runs the commit bypass checks
+        assert [leaf[1] for leaf in run] == [run[0][1] + 0xC0 * i for i in range(len(run))]
+    page, aspect, aspect_rows = 0x0595C8A0, 0x05902880, 0x04011070
+    # Sony's Aspect Marker rows 1..15: title, help (Off row: 0x0200a00f "Off", 0x021c6188)
+    ratio_rows = [(0x021C6199, 0x021C6186), (0x021C6197, 0x021C6184), (0x0200A113, 0x021C617C),
+                  (0x021C6196, 0x021C6183), *[(0x021C618B + i, 0x021C6177 + i) for i in range(5)],
+                  *[(0x021C6190 + i, 0x021C617D + i) for i in range(6)]]
+    # Stock bytes patch_frame_guides checks, as in alpha2's appFw.so
+    mem: dict[int, int] = {}
+
+    def put(va: int, data: bytes) -> None:
+        for i, b in enumerate(data):
+            mem[va + i] = b
+
+    def getva(va: int, n: int) -> bytes:
+        return bytes(mem[va + i] for i in range(n))
+
+    put(0x050FE7F8, struct.pack("<IIQ", 0x0E, 0x02006055, 9))
+    put(0x050FBFB8, struct.pack("<IIQ", 0x00, 0x0200606E, 29))
+    put(0x050FE898, struct.pack("<3Q", 0x1A5, aspect, 0))
+    put(0x050FC160, struct.pack("<3Q", 0x78, 0, page))
+    for key, group in [(0x78, 0x00), (0x1A5, 0x0E), *[(leaf[0], 0x00) for leaf in leaves]]:
+        for table in (0x08FBA800, 0x03EBB658):
+            put(table + 8 * key, struct.pack("<II", key, group))
+    put(aspect, struct.pack("<I", 0x021C6170))
+    put(aspect + 0x0C, struct.pack("<I", 0x021C6176))
+    put(aspect + 0x52, struct.pack("<HIQ", 1, 16, aspect_rows))
+    for r, (title, help_) in enumerate([(0x0200A00F, 0x021C6188), *ratio_rows]):
+        put(aspect_rows + 0x80 * r + 0x08, struct.pack("<III", title, 0xFFFFFFFF, help_))
+    put(page, struct.pack("<II", 0x0200A926, 0x02008B8C))
+    put(page + 0x0C, struct.pack("<II", 0x2E3, 0x2E3))
+    put(page + 0x60, struct.pack("<HHI", 0, 0, 33))
+    for i, (key, leaf, rows, alias, value0, rule0, *_) in enumerate(leaves):
+        put(page + 0x70 + 16 * i, struct.pack("<Q", 0x79 + i))
+        put(leaf, struct.pack("<I", 0x0200A558))
+        put(leaf + 0x0C, struct.pack("<I", 0x02008B8A))
+        put(leaf + 0x14, struct.pack("<I", 0x78))
+        put(leaf + 0x20, struct.pack("<III", 0x2ED, 0xD4, 0x00010100))
+        put(leaf + 0x52, struct.pack("<HIQ", 0, 2, rows))
+        put(leaf + 0x60, struct.pack("<III", 0x020044D6, key + 0x503, 0x469C))  # icon, Time-lapse PRM, apid
+        for k in range(2):
+            row = rows + 0x80 * k
+            put(row, struct.pack("<II", alias + k, alias + k))
+            put(row + 0x30, struct.pack("<II", (0x100 + key - 0x89) if k else 0, 26 if k else value0))
+            put(row + 0x38, struct.pack("<III", key + 0x503, 0x4E21, 0x4E21))
+            put(row + 0x6A, b"\x00\x00")
+            put(row + 0x74, struct.pack("<I", rule0 + k))
+    put(0x01C0771C, bytes.fromhex("68feff54"))  # b.hi in the Time-lapse Record Setting key redirect
+
+    ap.patch_frame_guides(getva, put)
+    # Marker Display: the page takes Aspect Marker's slot; Sony's leaf takes group 0 [17] and is hidden on the A7 IV
+    assert getva(0x050FE898, 24) == struct.pack("<3Q", 0x78, 0, page)
+    assert getva(0x050FC160, 24) == struct.pack("<3Q", 0x1A5, aspect, 0)
+    assert getva(aspect + 0x52, 2) == b"\x00\x00"
+    for key, group in [(0x78, 0x0E), (0x1A5, 0x00), *[(leaf[0], 0x0E) for leaf in leaves]]:
+        for table in (0x08FBA800, 0x03EBB658):
+            assert getva(table + 8 * key, 8) == struct.pack("<II", key, group)
+    assert getva(page, 8) == struct.pack("<II", 0x021C6170, 0x021C6176)  # "Aspect Marker", its help
+    assert getva(page + 0x0C, 8) == struct.pack("<II", 0x2D7, 0x4CF)
+    assert getva(page + 0x60, 8) == struct.pack("<HHI", 1, 0, 15)
+    for i, ((key, leaf, rows, *_), (title, help_)) in enumerate(zip(leaves, ratio_rows)):
+        assert getva(page + 0x70 + 16 * i, 8) == struct.pack("<Q", key)
+        assert getva(leaf, 4) == struct.pack("<I", title)
+        assert getva(leaf + 0x0C, 4) == struct.pack("<I", help_)
+        assert getva(leaf + 0x24, 4) == struct.pack("<I", 0x4CF)
+        assert getva(leaf + 0x52, 2) == b"\x01\x00" and getva(leaf + 0x60, 4) == b"\xff" * 4
+        # No Sony PRM or apid, like Sony's self-managed Monitor / Finder items: nothing for the availability table
+        assert getva(leaf + 0x64, 8) == struct.pack("<II", 0x3B98, 0x4E21)
+        for k, (row_title, row_help) in enumerate(((0x0200A00F, 0x021C6188), (0x0200A024, help_))):
+            row = rows + 0x80 * k
+            assert getva(row + 0x08, 4) == struct.pack("<I", row_title)
+            assert getva(row + 0x10, 4) == struct.pack("<I", row_help)
+            assert getva(row + 0x20, 8) == b"\xff" * 8
+            assert getva(row + 0x30, 16) == struct.pack("<IIII", 0, k, 0x3B98, 0x4E21)  # Off = 0, On = 1, no PRM
+            assert getva(row + 0x6A, 2) == b"\x01\x00"
+            assert getva(row + 0x74, 4) == struct.pack("<I", 0x00121086)
+    # Keys 0x81..0x98 resolve to themselves, not to the Time-lapse format's Record Setting leaf (key 0x84)
+    assert getva(0x01C0771C, 4) == bytes.fromhex("f3ffff17")
+    with pytest.raises(AssertionError):
+        ap.patch_frame_guides(getva, put)  # refuses an already-patched image
+
+    # Pointers: the item callbacks, the page's disabled callback, Sony's always-available predicate and the slot moves
+    assert ap.FRAME_GUIDES_RELA[page + 0x30] == (0x1C7E384, "frame_guides_menu_disabled", True)
+    assert ap.FRAME_GUIDES_RELA[0x0595FB00 + 0x78] == (0x1C38A08, "frame_guides_get0", True)
+    assert ap.FRAME_GUIDES_RELA[0x0596AED0 + 0x88] == (0x1CD7410, "frame_guides_commit14", True)
+    assert len(ap.FRAME_GUIDES_RELA) == 1 + 4 * 15 and len(ap.FRAME_GUIDES_RELA_CONST) == 2 * 15
+    assert ap.FRAME_GUIDES_RELA_CONST[0x0596ABD0 + 0x70] == (0x1C35754, 0x1C9EFBC, True)
+    assert ap.FRAME_GUIDES_RELA_CONST[page + 0x78 + 16 * 14] == (0x59653D0, 0x0596AED0, True)
+    assert ap.FRAME_GUIDES_RELA_MOVES == {
+        0x050FE8A0: (aspect, 0x050FC168, aspect), 0x050FC170: (page, 0x050FE8A8, page)}
+    # In the Stage 1C build the page's RELA is still at its pre-permutation slot: the moves compose
+    p0 = {0x050FC148: (page, 0x050FC170, page), 0x050FC168: (0x05929CB8, 0x050FC0E8, 0x05929CB8)}
+    assert ap.chain_rela_moves(p0, ap.FRAME_GUIDES_RELA_MOVES) == {
+        0x050FC148: (page, 0x050FE8A8, page), 0x050FC168: (0x05929CB8, 0x050FC0E8, 0x05929CB8),
+        0x050FE8A0: (aspect, 0x050FC168, aspect)}
