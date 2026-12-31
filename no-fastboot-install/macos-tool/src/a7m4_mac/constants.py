@@ -49,8 +49,8 @@ PINNED_ASSETS: dict[str, str] = {
     "libJit_template.so": "f7bca7be4a282d30808ea004b0dc5c8636b7e8f17ac17f7562b7cb5595210d67",
     "squashfs/sqfs2tar": "931a4ff697a9d039226d5c4ae2c90e45449e583497fe96f23b41b165ee5283f1",
     "squashfs/tar2sqfs": "63c7dbea578988f2058e8536007f8bc9aa7794ec7c00809ee8e256349fdc3569",
-    "sony_pmca/pmca/usb/constants.py": "345f0184fe0127b61cd8ef6f861c513e43468b6f8f926304eda960450870a912",
-    "sony_pmca/pmca/usb/crypto.py": "4cae5195d85d20142f674c7073c7c5ae34c10b39fb834a6851f0b77fc55236b5",
+    "sony_pmca/pmca/usb/constants.py": "94bf081d3c1a51a60cf8fc214dce25a491413d4d786716460fde3fba832eb692",
+    "sony_pmca/pmca/usb/crypto.py": "74660a42235f7efac6f47f38e2151049647bd0bc61ed6eb0763538815b2b6886",
 }
 
 # Known BODYDATA.DAT SHA-256 entries documented in Erlla's repository.
