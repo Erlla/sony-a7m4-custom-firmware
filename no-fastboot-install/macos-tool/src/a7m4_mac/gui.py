@@ -1,10 +1,12 @@
-"""M4 Camera Tool 1.04 — Apple Silicon macOS Desktop UI (Windows 1.04 UI parity).
+"""Intuitive Apple Silicon macOS Desktop UI for Sony ILCE-7M4 (A7 IV).
 
-Matches Erlla's official Windows 1.04 layout, botanical sage-green & white palette,
-2-step Flash tab (with version presets + dat4/p1 backup dropdowns), USB Streaming
-Backup tab, and collapsible log drawer — while adding macOS Apple Silicon safety
-controls (Read-Only / Dry-Run / Live Write, OUTCOME_UNKNOWN latch, 60s USB Stability
-Test, BODYDATA.DAT verifier tab, and instant English / 中文 switching).
+Guided 4-step workflow on Tab 1 (Connect -> Backup -> Prepare -> Finish) so first-time
+users always know the exact next click, paired with a clean Tools & Recovery tab for
+partition selection, BODYDATA.DAT detailed checks, 60s USB stability testing, and
+one-click dat4/p1 backup restoration.
+
+Uses Erlla 1.04's calm botanical sage-green & crisp-white palette with instant EN / 中文
+switching and macOS-native ttk 'clam' styling.
 """
 from __future__ import annotations
 
@@ -19,7 +21,7 @@ from . import __version__
 from .gui_bridge import GuiBridge, list_local_backups
 from .logging_utils import default_data_root
 
-# Exact Erlla Windows 1.04 botanical sage-green & crisp-white palette
+# Calm botanical sage-green & crisp-white palette
 BG = "#f3f5f1"
 WHITE = "#ffffff"
 SUBCARD = "#f8faf7"
@@ -31,6 +33,8 @@ GREEN_ACTIVE = "#345f4a"
 SOFT_GREEN = "#e7ede3"
 SOFT_GREEN_ACTIVE = "#d7e2d1"
 WARN = "#9b5b17"
+WARN_BG = "#fef9ec"
+WARN_BORDER = "#e5c377"
 BLUE_BG = "#e5f0eb"
 TROUGH = "#dce3d8"
 ERR_BG = "#fef2f2"
@@ -39,50 +43,56 @@ ERR_TEXT = "#991b1b"
 
 STRINGS: dict[str, dict[str, str]] = {
     "en": {
-        "win_title": f"M4 Camera Tool 1.04 (macOS Apple Silicon)",
-        "header_title": "M4 Camera Tool 1.04",
-        "mac_badge": "macOS Apple Silicon",
-        "mode_label": "Safety Mode:",
+        "win_title": "Sony A7 IV Mac Tool (Apple Silicon)",
+        "header_title": "Sony A7 IV Mac Tool",
+        "mac_badge": "Apple Silicon · 1.04",
         "mode_ro": "Read-Only",
         "mode_dry": "Dry-Run",
-        "mode_live": "Live Write",
+        "mode_live": "Live Install",
         "lang_btn": "中文",
-        "enter_service": "Enter Service Mode",
+        "enter_service": "Connect Camera",
         "restore_usb": "Restore USB",
-        "tab_flash": "  Flash (1. Version → 2. Bypass)  ",
-        "tab_backup": "  Backup (USB Streaming)  ",
-        "tab_verify": "  Verify BODYDATA.DAT  ",
-        "s1_title": "Step 1: Set Version (/setting/updater/dat4)",
-        "s1_cur_default": "Current version: enter Service Mode to read",
-        "s1_desc": "Recommended: 6.00 (lower than 6.01+ custom builds and official 6.02). Original version is automatically backed up to backups/body_<id>/ first.",
-        "s1_target": "Target version:",
-        "s1_btn": "Step 1: Set Version",
-        "s1_restore_lbl": "Restore from backup:",
-        "s1_restore_btn": "Restore Version",
-        "s2_title": "Step 2: Updater Bypass (/dev/cnflasha1 4-site patch)",
-        "s2_status_default": "Status: waiting to inspect / patch",
-        "s2_desc": "Automatically backs up the full 25.1 MB stock p1 and checks compatibility first (0 writes if incompatible), patches VerifySignature / isVersionOK / both chkFirmInfo_before gates, and runs full independent readback verification.",
-        "s2_btn": "Step 2: Patch Updater (p1)",
-        "s2_inspect": "Check p1 Status",
-        "s2_restore_lbl": "Restore p1 backup:",
-        "s2_restore_sel": "Restore Selected",
-        "s2_restore_file": "Browse File…",
-        "flash_hint": "After Step 1 & Step 2 succeed in Live Write mode: click 'Restore USB' at the top → unplug USB and power-cycle the camera once (shows 6.00) → run Setup → Setup Option → Version → Software Update on the camera to install BODYDATA.DAT from SD Slot 1.",
-        "bkp_title": "USB Streaming Partition Backup to Mac",
-        "bkp_desc": "Reuses the active Service Mode session to stream partitions in 256 KiB chunks (< 1 MiB camera RAM), cross-checks each partition against the camera's own SHA-256 hash, and saves .sha256 sidecar files.",
-        "bkp_dir_lbl": "Save Folder:",
-        "bkp_dir_default": "Default (auto-grouped by camera body ID)",
-        "bkp_choose": "Choose Folder…",
-        "bkp_refresh": "Refresh Partitions",
-        "bkp_key": "USB Backup Key Partitions (p1+p2+p8)",
-        "bkp_sel": "USB Backup Selected",
-        "bkp_stability": "60s USB Stability Test",
-        "col_name": "Partition",
-        "col_size": "Size",
-        "col_mount": "Mount",
-        "col_desc": "Description",
-        "ver_title": "Verify BODYDATA.DAT Before Flashing (100% Read-Only)",
-        "ver_desc": "Checks SHA-256 fingerprint, Sony A7 IV model ID (UDID), built-in Sony UFU CRC-32 checksum, and warns about macOS ._BODYDATA.DAT junk files on your SD card.",
+        "refresh_usb": "Check USB",
+        "tab_guided": "  Guided Setup (Start Here)  ",
+        "tab_tools": "  Tools & Recovery  ",
+        "step1_title": "1. Connect Your A7 IV",
+        "step1_desc": "Turn camera ON (genuine battery ≥ 50%), set USB Connection Mode to Mass Storage (MSC), and plug directly into your Mac.",
+        "step1_btn": "Connect Camera (Enter Service Mode)",
+        "step2_title": "2. Save a Safety Backup (Recommended)",
+        "step2_desc": "Copies your camera's key partitions (p1, p2, p8) to your Mac and checks every byte against the camera's own SHA-256 hash. 100% read-only.",
+        "step2_btn": "Save Safety Backup (p1 + p2 + p8)",
+        "step2_sd_btn": "Check SD Card BODYDATA.DAT",
+        "step3_title": "3. Prepare Camera Updater (2 Quick Steps)",
+        "step3_desc": "Sets reported version to 6.00 and unlocks the updater so Sony's normal SD-card Software Update accepts your firmware.",
+        "step3_ro_hint": "Safe mode locks writes — switch mode:",
+        "step3_switch_dry": "Practice (0 Writes)",
+        "step3_switch_live": "Live Install",
+        "step3a_btn": "Step A: Set Version → 6.00",
+        "step3b_btn": "Step B: Unlock Updater (p1)",
+        "step4_title": "4. Finish & Update on Your Camera",
+        "step4_desc": "1) Click 'Restore USB'  →  2) Unplug & turn camera OFF then ON once (shows 6.00)  →  3) MENU → Setup → Setup Option → Version → Software Update.",
+        "step4_btn": "Finish & Restore USB",
+        "badge_wait_cam": "Waiting for camera",
+        "badge_cam_plugged": "● A7 IV plugged in ({body}) — click Connect",
+        "badge_connected": "✓ Connected ({body}{ver})",
+        "badge_bkp_wait": "Connect camera first",
+        "badge_bkp_ready": "Ready to back up",
+        "badge_bkp_done": "✓ Safety backup saved & verified",
+        "badge_s3_locked": "Locked (Safe Mode)",
+        "badge_s3_connect": "Connect camera in Step 1 first",
+        "badge_s3_dry": "Ready (Practice — 0 writes)",
+        "badge_s3_live": "Ready (Live Install)",
+        "badge_s3_a_done": "✓ Step A done — now click Step B",
+        "badge_s3_all_done": "✓ Step A & Step B complete{tag}",
+        "badge_s4_wait": "Run after Step 3",
+        "badge_s4_done": "✓ USB Restored — Safe to unplug!",
+        "status_checking": "● Checking USB…",
+        "status_service": "● Connected ({mode}{body}{ver})",
+        "status_normal": "● A7 IV Detected ({body}) — {mode}",
+        "status_service_idle": "● Camera in Service Mode (0336)",
+        "status_none": "● No A7 IV Detected [{mode}]",
+        "ver_title": "Verify BODYDATA.DAT (100% Read-Only)",
+        "ver_desc": "Verifies SHA-256, Sony A7 IV model ID (UDID), built-in Sony CRC-32 checksum, and checks for hidden macOS ._BODYDATA.DAT files.",
         "ver_path_lbl": "File or SD Card:",
         "ver_pick_file": "Pick File…",
         "ver_pick_dir": "Pick SD Folder…",
@@ -91,80 +101,120 @@ STRINGS: dict[str, dict[str, str]] = {
         "ver_run": "Verify Selected",
         "ver_auto": "Auto-Find Camera SD Card",
         "ver_none": "No BODYDATA.DAT checked yet.",
-        "ready_summary": "Ready: connect camera in USB Mass Storage (MSC) mode and click 'Enter Service Mode'.",
-        "show_log": "Show Log",
-        "hide_log": "Hide Log",
-        "open_records": "Open Backups & Data Folder",
+        "bkp_title": "Custom Partition Backups & USB Stability Test",
+        "bkp_dir_lbl": "Save Folder:",
+        "bkp_dir_default": "Default (auto-grouped by camera body)",
+        "bkp_choose": "Choose Folder…",
+        "bkp_refresh": "Refresh Partitions",
+        "bkp_sel": "Backup Selected",
+        "bkp_stability": "60s USB Stability Test",
+        "col_name": "Partition",
+        "col_size": "Size",
+        "col_mount": "Mount",
+        "col_desc": "Description",
+        "rec_title": "Version Control & Restore from Backup",
+        "rec_target": "Custom version:",
+        "rec_set_btn": "Set Version",
+        "rec_dat4_lbl": "Restore saved version:",
+        "rec_dat4_btn": "Restore Version",
+        "rec_p1_lbl": "Restore saved p1:",
+        "rec_p1_sel": "Restore Selected",
+        "rec_p1_file": "Browse File…",
+        "rec_inspect_btn": "Check p1 Status",
+        "ready_summary": "Ready. Follow Steps 1 → 4 on the Guided Setup tab.",
+        "show_log": "Show Activity Log",
+        "hide_log": "Hide Activity Log",
+        "open_records": "Open Backups Folder",
         "export_diag": "Export Safe Diagnostics…",
-        "check_usb": "Check Mac & USB",
-        "footer_note": "Top 'Enter Service Mode' & 'Restore USB' stay independently available (5s keepalive + sleep guard active).",
-        "status_offline": "● Not in Service Mode ({mode}) — 'Enter Service Mode' & 'Restore USB' ready",
-        "status_online": "● Service Mode ONLINE ({mode}{body}{ver}{parts}) — ready for Backup or Flash",
-        "latch_msg": "SAFETY LOCK ACTIVE (OUTCOME_UNKNOWN): A previous write lost USB connection. Further writes are blocked. Keep the camera powered on and click 'Check p1 Status' (read-only) to verify flash state.",
+        "footer_note": "5s USB keepalive + Mac sleep guard active while connected.",
+        "latch_msg": "SAFETY LOCK ACTIVE (OUTCOME_UNKNOWN): A previous write lost USB connection. Further writes are blocked. Keep the camera powered on and click 'Check p1 Status' (read-only) on Tools & Recovery to verify flash state.",
     },
     "zh": {
-        "win_title": "M4 相机工具 1.04 (macOS Apple Silicon)",
-        "header_title": "M4 相机工具 1.04",
-        "mac_badge": "macOS Apple Silicon",
-        "mode_label": "安全模式：",
-        "mode_ro": "只读模式",
+        "win_title": "索尼 A7 IV Mac 工具 (Apple Silicon)",
+        "header_title": "索尼 A7 IV Mac 工具",
+        "mac_badge": "Apple Silicon · 1.04",
+        "mode_ro": "安全只读",
         "mode_dry": "演练模式",
-        "mode_live": "实写模式",
+        "mode_live": "实写安装",
         "lang_btn": "EN",
-        "enter_service": "进入服务模式",
+        "enter_service": "连接相机",
         "restore_usb": "恢复 USB",
-        "tab_flash": "  刷写（1.改版本号 → 2.免签）  ",
-        "tab_backup": "  备份（USB 流式备份）  ",
-        "tab_verify": "  校验 BODYDATA.DAT  ",
-        "s1_title": "第一步：修改版本号（/setting/updater/dat4）",
-        "s1_cur_default": "当前版本：进入服务模式后自动读取",
-        "s1_desc": "推荐设为 6.00（低于 6.01+ 自定义包与 6.02 官方包），写入前自动备份原版本至 backups/body_<指纹>/。",
-        "s1_target": "目标版本：",
-        "s1_btn": "第一步：修改版本号",
-        "s1_restore_lbl": "从备份恢复版本：",
-        "s1_restore_btn": "恢复此版本",
-        "s2_title": "第二步：免签（/dev/cnflasha1 四点免签跨版本放行）",
-        "s2_status_default": "状态：待检测 / 待写入",
-        "s2_desc": "写入前自动完整流式备份 25.1 MB 原厂 p1 并检查兼容性（不兼容 0 写入）；修补 VerifySignature / isVersionOK / 两处 chkFirmInfo_before，并立即独立完整回读校验。",
-        "s2_btn": "第二步：写入免签补丁",
-        "s2_inspect": "检测 p1 状态",
-        "s2_restore_lbl": "还原 p1 备份：",
-        "s2_restore_sel": "还原所选",
-        "s2_restore_file": "选文件还原…",
-        "flash_hint": "在实写模式完成第一步与第二步后：点击顶部「恢复 USB」→ 拔线并重启相机一次（刷新显示 6.00）→ 在相机「设置 → 设置选项 → 版本 → 软件更新」手动安装卡槽 1 根目录的 BODYDATA.DAT。",
-        "bkp_title": "USB 流式分区备份到电脑",
-        "bkp_desc": "复用当前在线的服务模式，以 256 KiB 分块流式读回（相机内存占用 < 1 MiB），自动核对全分区 SHA-256 并保存 .sha256 校验文件。",
-        "bkp_dir_lbl": "保存目录：",
-        "bkp_dir_default": "默认（按机身指纹自动分目录）",
-        "bkp_choose": "选择目录…",
-        "bkp_refresh": "刷新分区列表",
-        "bkp_key": "USB 备份关键分区 (p1+p2+p8)",
-        "bkp_sel": "USB 备份选中分区",
-        "bkp_stability": "60 秒 USB 稳定性测试",
-        "col_name": "分区名",
-        "col_size": "大小",
-        "col_mount": "挂载点",
-        "col_desc": "说明",
-        "ver_title": "刷写前校验 BODYDATA.DAT（100% 只读）",
-        "ver_desc": "校验 SHA-256 指纹、索尼 A7 IV 机型标识（UDID）、索尼内置 UFU CRC-32 校验码，并检测 SD 卡根目录 macOS 隐藏文件 ._BODYDATA.DAT。",
+        "refresh_usb": "检测 USB",
+        "tab_guided": "  向导模式（推荐从这里开始）  ",
+        "tab_tools": "  工具与备份还原  ",
+        "step1_title": "1. 连接你的 A7 IV 相机",
+        "step1_desc": "相机开机（原厂电池 ≥ 50%），USB 连接模式设为「大容量存储 (MSC)」，用数据线直连 Mac。",
+        "step1_btn": "连接相机（进入服务模式）",
+        "step2_title": "2. 保存安全备份（强烈推荐）",
+        "step2_desc": "将相机关键分区（p1、p2、p8）流式备份到 Mac，并与相机整盘 SHA-256 校验。100% 只读。",
+        "step2_btn": "保存安全备份 (p1 + p2 + p8)",
+        "step2_sd_btn": "校验 SD 卡 BODYDATA.DAT",
+        "step3_title": "3. 准备相机更新器（两步完成）",
+        "step3_desc": "将机身版本号设为 6.00 并写入四点免签补丁，使相机原生 SD 卡更新菜单可直接安装固件。",
+        "step3_ro_hint": "只读模式已锁定写入，切换模式：",
+        "step3_switch_dry": "演练模式 (0写入)",
+        "step3_switch_live": "实写安装",
+        "step3a_btn": "步骤 A：修改版本号 → 6.00",
+        "step3b_btn": "步骤 B：写入免签补丁 (p1)",
+        "step4_title": "4. 完成并在相机上升级",
+        "step4_desc": "1) 点击「恢复 USB」 →  2) 拔线并开关机一次（显示 6.00） →  3) 菜单 → 设置 → 设置选项 → 版本 → 软件更新。",
+        "step4_btn": "完成并恢复 USB",
+        "badge_wait_cam": "等待相机连接",
+        "badge_cam_plugged": "● 已检测到 A7 IV ({body}) — 请点击连接",
+        "badge_connected": "✓ 已连接 ({body}{ver})",
+        "badge_bkp_wait": "请先连接相机",
+        "badge_bkp_ready": "可开始备份",
+        "badge_bkp_done": "✓ 安全备份已保存并校验",
+        "badge_s3_locked": "已锁定（安全只读）",
+        "badge_s3_connect": "请先在第 1 步连接相机",
+        "badge_s3_dry": "就绪（演练模式，0 写入）",
+        "badge_s3_live": "就绪（实写安装）",
+        "badge_s3_a_done": "✓ 步骤 A 完成 — 请点击步骤 B",
+        "badge_s3_all_done": "✓ 步骤 A 与 B 已完成{tag}",
+        "badge_s4_wait": "完成第 3 步后执行",
+        "badge_s4_done": "✓ USB 已恢复 — 可安全拔线！",
+        "status_checking": "● 检测 USB 中…",
+        "status_service": "● 已连接 ({mode}{body}{ver})",
+        "status_normal": "● 已检测到 A7 IV ({body}) — {mode}",
+        "status_service_idle": "● 相机处于服务模式 (0336)",
+        "status_none": "● 未检测到 A7 IV [{mode}]",
+        "ver_title": "校验 BODYDATA.DAT（100% 只读）",
+        "ver_desc": "校验 SHA-256、A7 IV 机型标识 (UDID)、索尼内置 UFU CRC-32，并检测 macOS 隐藏文件 ._BODYDATA.DAT。",
         "ver_path_lbl": "文件或 SD 卡：",
         "ver_pick_file": "选择文件…",
         "ver_pick_dir": "选择 SD 目录…",
         "ver_sha_lbl": "期望 SHA-256：",
         "ver_sha_hint": "（官方 6.02 可留空）",
-        "ver_run": "校验所选文件",
+        "ver_run": "校验所选",
         "ver_auto": "自动检测相机 SD 卡",
         "ver_none": "尚未校验 BODYDATA.DAT。",
-        "ready_summary": "就绪：请先将相机设为 USB 大容量存储模式并点击「进入服务模式」。",
-        "show_log": "查看日志",
-        "hide_log": "隐藏日志",
-        "open_records": "打开数据/备份目录",
+        "bkp_title": "自定义分区备份与 USB 稳定性测试",
+        "bkp_dir_lbl": "保存目录：",
+        "bkp_dir_default": "默认（按机身指纹自动分目录）",
+        "bkp_choose": "选择目录…",
+        "bkp_refresh": "刷新分区列表",
+        "bkp_sel": "备份选中分区",
+        "bkp_stability": "60 秒 USB 稳定性测试",
+        "col_name": "分区名",
+        "col_size": "大小",
+        "col_mount": "挂载点",
+        "col_desc": "说明",
+        "rec_title": "版本号控制与备份还原",
+        "rec_target": "目标版本：",
+        "rec_set_btn": "修改版本号",
+        "rec_dat4_lbl": "恢复版本号备份：",
+        "rec_dat4_btn": "恢复此版本",
+        "rec_p1_lbl": "还原 p1 备份：",
+        "rec_p1_sel": "还原所选",
+        "rec_p1_file": "选文件还原…",
+        "rec_inspect_btn": "检测 p1 状态",
+        "ready_summary": "就绪：请按向导页的第 1 → 4 步依次操作。",
+        "show_log": "查看活动日志",
+        "hide_log": "隐藏活动日志",
+        "open_records": "打开备份目录",
         "export_diag": "导出脱敏诊断包…",
-        "check_usb": "检测 Mac 与 USB",
-        "footer_note": "顶部「进入服务模式」与「恢复 USB」全程独立可用（已启用 5 秒保活与防休眠）。",
-        "status_offline": "● 未进入服务模式（{mode}）— 顶部「进入服务模式」与「恢复 USB」随时可用",
-        "status_online": "● 已进入服务模式（{mode}{body}{ver}{parts}）— 可直接备份或刷写",
-        "latch_msg": "安全锁定已激活（OUTCOME_UNKNOWN）：上一次写入时 USB 断连，已禁止继续写入。请保持相机开机并先点击只读「检测 p1 状态」核实状态。",
+        "footer_note": "在线时自动启用 5 秒 USB 保活与 Mac 防休眠。",
+        "latch_msg": "安全锁定已激活（OUTCOME_UNKNOWN）：上一次写入时 USB 断连，已禁止继续写入。请保持相机开机，在「工具与备份还原」点击只读「检测 p1 状态」。",
     },
 }
 
@@ -180,7 +230,7 @@ def format_bytes(size: int) -> str:
 
 
 class A7M4MacApp:
-    """macOS Apple Silicon Desktop UI matching Erlla's Windows 1.04 layout & palette."""
+    """Guided, intuitive Apple Silicon macOS desktop UI backed by GuiBridge."""
 
     def __init__(self, root: tk.Tk, bridge: GuiBridge | None = None, *, lang: str = "en"):
         self.root = root
@@ -194,14 +244,22 @@ class A7M4MacApp:
         self.body_tag = ""
         self.current_version = ""
         self.p1_label = ""
+        self.usb_normal_detected = False
+        self.usb_service_detected = False
+        self.backup_done = False
+        self.step3a_done = False
+        self.step3b_done = False
+        self.step4_done = False
+        self.sd_verified_label = ""
+
         self.custom_backup_dir: str | None = None
         self.local_backups: dict = {"root": "", "p1": [], "p1_default": None, "dat4": [], "other": []}
         self._p1_list_body: str | None = None
 
         root.title(self._t("win_title"))
         root.configure(bg=BG)
-        root.geometry("900x760")
-        root.minsize(780, 640)
+        root.geometry("900x790")
+        root.minsize(780, 680)
         root.protocol("WM_DELETE_WINDOW", self.close)
         root.report_callback_exception = self._on_tk_exception
 
@@ -211,7 +269,7 @@ class A7M4MacApp:
         self._refresh_controls()
         self._poll_events()
 
-        # Passive read-only Mac + IOKit USB check on startup (0 camera commands)
+        # Passive zero-command USB detection on startup
         self.bridge.run_doctor()
 
     def _t(self, key: str) -> str:
@@ -231,7 +289,6 @@ class A7M4MacApp:
             style.theme_use("clam")
         except tk.TclError:
             pass
-        font_body = ("SF Pro Text", 12)
         font_bold = ("SF Pro Text", 12, "bold")
         font_small = ("SF Pro Text", 11)
         font_mono = ("Menlo", 11)
@@ -241,7 +298,7 @@ class A7M4MacApp:
             "TNotebook.Tab",
             background=SOFT_GREEN,
             foreground=INK,
-            padding=(16, 8),
+            padding=(16, 6),
             font=font_bold,
             borderwidth=0,
         )
@@ -251,55 +308,62 @@ class A7M4MacApp:
             foreground=[("selected", GREEN)],
         )
 
-        # Primary Forest Green button (matches Windows 1.04 #28654f)
         style.configure(
             "Primary.TButton",
             background=GREEN,
             foreground=WHITE,
             relief="flat",
             borderwidth=0,
-            padding=(16, 8),
+            padding=(13, 6),
             font=font_bold,
         )
         style.map(
             "Primary.TButton",
-            background=[("active", GREEN_ACTIVE), ("disabled", "#9cb3a8")],
-            foreground=[("disabled", "#eef3f0")],
+            background=[("active", GREEN_ACTIVE), ("disabled", "#a7bbb1")],
+            foreground=[("disabled", "#f2f6f4")],
         )
 
-        # Secondary Soft Sage button (matches Windows 1.04 #e7ede3)
         style.configure(
             "Secondary.TButton",
             background=SOFT_GREEN,
             foreground=INK,
             relief="flat",
             borderwidth=0,
-            padding=(14, 7),
+            padding=(11, 5),
             font=font_bold,
         )
         style.map(
             "Secondary.TButton",
-            background=[("active", SOFT_GREEN_ACTIVE), ("disabled", "#eef1ec")],
+            background=[("active", SOFT_GREEN_ACTIVE), ("disabled", "#edf0eb")],
             foreground=[("disabled", "#9aa89f")],
         )
 
-        # Small preset / inline button
+        style.configure(
+            "Warn.TButton",
+            background=WARN,
+            foreground=WHITE,
+            relief="flat",
+            borderwidth=0,
+            padding=(13, 6),
+            font=font_small + ("bold",),
+        )
+        style.map(
+            "Warn.TButton",
+            background=[("active", "#b36a1c"), ("disabled", "#ccb89d")],
+            foreground=[("disabled", "#f7f3ed")],
+        )
+
         style.configure(
             "Preset.TButton",
             background=SOFT_GREEN,
             foreground=INK,
             relief="flat",
             borderwidth=0,
-            padding=(9, 4),
+            padding=(8, 4),
             font=font_mono,
         )
-        style.map(
-            "Preset.TButton",
-            background=[("active", SOFT_GREEN_ACTIVE), ("disabled", "#eef1ec")],
-            foreground=[("disabled", "#9aa89f")],
-        )
+        style.map("Preset.TButton", background=[("active", SOFT_GREEN_ACTIVE)])
 
-        # Subtle flat footer button
         style.configure(
             "Link.TButton",
             background=BG,
@@ -318,58 +382,34 @@ class A7M4MacApp:
             background=WHITE,
             fieldbackground=WHITE,
             foreground=INK,
-            rowheight=26,
+            rowheight=24,
             bordercolor=BORDER,
             font=font_small,
         )
-        style.configure(
-            "Treeview.Heading",
-            background=SOFT_GREEN,
-            foreground=INK,
-            relief="flat",
-            font=font_bold,
-        )
+        style.configure("Treeview.Heading", background=SOFT_GREEN, foreground=INK, relief="flat", font=font_bold)
         style.map("Treeview", background=[("selected", GREEN)], foreground=[("selected", WHITE)])
 
-        style.configure("TCombobox", fieldbackground=WHITE, background=SOFT_GREEN, foreground=INK)
-
     def _build_ui(self) -> None:
-        self.outer = tk.Frame(self.root, bg=BG, padx=20, pady=14)
+        self.outer = tk.Frame(self.root, bg=BG, padx=14, pady=10)
         self.outer.pack(fill="both", expand=True)
 
-        # ---- Top Header + Independent Service Mode & Restore USB Bar ----
-        header = tk.Frame(self.outer, bg=WHITE, padx=16, pady=12, highlightbackground=BORDER, highlightthickness=1)
-        header.pack(fill="x", pady=(0, 12))
+        # ---- Top Header Bar ----
+        header = tk.Frame(self.outer, bg=WHITE, padx=14, pady=9, highlightbackground=BORDER, highlightthickness=1)
+        header.pack(fill="x", pady=(0, 8))
 
-        top_row = tk.Frame(header, bg=WHITE)
-        top_row.pack(fill="x")
+        row1 = tk.Frame(header, bg=WHITE)
+        row1.pack(fill="x")
 
-        title_wrap = tk.Frame(top_row, bg=WHITE)
-        title_wrap.pack(side="left")
-        self.header_title_lbl = tk.Label(
-            title_wrap,
-            text=self._t("header_title"),
-            font=("SF Pro Display", 16, "bold"),
-            bg=WHITE,
-            fg=INK,
-        )
+        title_left = tk.Frame(row1, bg=WHITE)
+        title_left.pack(side="left")
+        self.header_title_lbl = tk.Label(title_left, text=self._t("header_title"), font=("SF Pro Display", 16, "bold"), bg=WHITE, fg=INK)
         self.header_title_lbl.pack(side="left")
-        self.mac_badge_lbl = tk.Label(
-            title_wrap,
-            text=self._t("mac_badge"),
-            font=("SF Pro Text", 10, "bold"),
-            bg=BLUE_BG,
-            fg=GREEN,
-            padx=8,
-            pady=2,
-        )
+        self.mac_badge_lbl = tk.Label(title_left, text=self._t("mac_badge"), font=("SF Pro Text", 10, "bold"), bg=BLUE_BG, fg=GREEN, padx=8, pady=2)
         self.mac_badge_lbl.pack(side="left", padx=(10, 0))
 
-        right_top = tk.Frame(top_row, bg=WHITE)
+        right_top = tk.Frame(row1, bg=WHITE)
         right_top.pack(side="right")
 
-        self.mode_lbl = tk.Label(right_top, text=self._t("mode_label"), font=("SF Pro Text", 11, "bold"), bg=WHITE, fg=MUTED)
-        self.mode_lbl.pack(side="left", padx=(0, 6))
         self.mode_var = tk.StringVar(value=self.bridge.safety_mode)
         self.mode_rbs: dict[str, tk.Radiobutton] = {}
         for val, key in (("read_only", "mode_ro"), ("dry_run", "mode_dry"), ("live", "mode_live")):
@@ -392,324 +432,257 @@ class A7M4MacApp:
         self.lang_btn = ttk.Button(right_top, text=self._t("lang_btn"), style="Preset.TButton", command=self.toggle_language)
         self.lang_btn.pack(side="left", padx=(6, 0))
 
-        ctrl_row = tk.Frame(header, bg=WHITE)
-        ctrl_row.pack(fill="x", pady=(10, 0))
+        # Live Camera Status Strip
+        row2 = tk.Frame(header, bg=SUBCARD, padx=10, pady=5, highlightbackground=BORDER, highlightthickness=1)
+        row2.pack(fill="x", pady=(6, 0))
 
-        self.enter_btn = ttk.Button(ctrl_row, text=self._t("enter_service"), style="Primary.TButton", command=self._enter_service)
-        self.enter_btn.pack(side="left")
-        self.restore_btn = ttk.Button(ctrl_row, text=self._t("restore_usb"), style="Secondary.TButton", command=self._recover_usb)
-        self.restore_btn.pack(side="left", padx=(10, 0))
+        self.status_var = tk.StringVar(value=self._t("status_checking"))
+        self.status_lbl = tk.Label(row2, textvariable=self.status_var, font=("SF Pro Text", 12, "bold"), bg=SUBCARD, fg=MUTED, anchor="w")
+        self.status_lbl.pack(side="left", fill="x", expand=True)
 
-        # Aliases matching Windows simple_app.py tests/conventions
+        self.doctor_btn = ttk.Button(row2, text=self._t("refresh_usb"), style="Secondary.TButton", command=lambda: self.bridge.run_doctor())
+        self.doctor_btn.pack(side="right", padx=(8, 0))
+        self.restore_btn = ttk.Button(row2, text=self._t("restore_usb"), style="Secondary.TButton", command=self._recover_usb)
+        self.restore_btn.pack(side="right", padx=(8, 0))
+        self.enter_btn = ttk.Button(row2, text=self._t("enter_service"), style="Primary.TButton", command=self._enter_service)
+        self.enter_btn.pack(side="right")
+
+        # Legacy aliases for tests
         self.primary = self.enter_btn
         self.restore = self.restore_btn
 
-        self.status_var = tk.StringVar(value="")
-        self.status_lbl = tk.Label(
-            ctrl_row,
-            textvariable=self.status_var,
-            font=("SF Pro Text", 11, "bold"),
-            bg=WHITE,
-            fg=MUTED,
-            anchor="w",
-        )
-        self.status_lbl.pack(side="left", padx=(16, 0), fill="x", expand=True)
-
-        # Hidden-by-default OUTCOME_UNKNOWN safety banner
+        # Hidden OUTCOME_UNKNOWN safety banner
         self.latch_banner = tk.Frame(self.outer, bg=ERR_BG, padx=14, pady=8, highlightbackground=ERR_BORDER, highlightthickness=1)
         self.latch_text = tk.StringVar(value=self._t("latch_msg"))
-        tk.Label(
-            self.latch_banner,
-            textvariable=self.latch_text,
-            bg=ERR_BG,
-            fg=ERR_TEXT,
-            font=("SF Pro Text", 11, "bold"),
-            wraplength=830,
-            justify="left",
-        ).pack(anchor="w")
+        tk.Label(self.latch_banner, textvariable=self.latch_text, bg=ERR_BG, fg=ERR_TEXT, font=("SF Pro Text", 11, "bold"), wraplength=840, justify="left").pack(anchor="w")
 
-        # ---- Main Notebook: Matches Windows 1.04 tab order (Flash -> Backup -> Verify) ----
+        # ---- 2 Clean Tabs: Guided Setup + Tools & Recovery ----
         self.notebook = ttk.Notebook(self.outer)
         self.notebook.pack(fill="both", expand=True)
 
-        self.tab_flash = tk.Frame(self.notebook, bg=WHITE, padx=20, pady=16)
-        self.tab_backup = tk.Frame(self.notebook, bg=WHITE, padx=20, pady=16)
-        self.tab_verify = tk.Frame(self.notebook, bg=WHITE, padx=20, pady=16)
-        self.notebook.add(self.tab_flash, text=self._t("tab_flash"))
-        self.notebook.add(self.tab_backup, text=self._t("tab_backup"))
-        self.notebook.add(self.tab_verify, text=self._t("tab_verify"))
+        self.tab_guided = tk.Frame(self.notebook, bg=WHITE, padx=14, pady=8)
+        self.tab_tools = tk.Frame(self.notebook, bg=WHITE, padx=14, pady=8)
+        self.notebook.add(self.tab_guided, text=self._t("tab_guided"))
+        self.notebook.add(self.tab_tools, text=self._t("tab_tools"))
 
-        self._build_flash_tab()
-        self._build_backup_tab()
-        self._build_verify_tab()
+        self._build_guided_tab()
+        self._build_tools_tab()
 
-        # ---- Bottom Progress, Result & Collapsible Log (exact Windows 1.04 layout) ----
-        status_card = tk.Frame(self.outer, bg=WHITE, padx=16, pady=10, highlightbackground=BORDER, highlightthickness=1)
-        status_card.pack(fill="x", pady=(10, 0))
+        # ---- Bottom Progress Card ----
+        prog_card = tk.Frame(self.outer, bg=WHITE, padx=12, pady=8, highlightbackground=BORDER, highlightthickness=1)
+        prog_card.pack(fill="x", pady=(8, 0))
 
         self.summary_var = tk.StringVar(value=self._t("ready_summary"))
-        tk.Label(
-            status_card,
-            textvariable=self.summary_var,
-            font=("SF Pro Text", 11, "bold"),
-            bg=WHITE,
-            fg=INK,
-            anchor="w",
-            justify="left",
-        ).pack(fill="x")
+        tk.Label(prog_card, textvariable=self.summary_var, font=("SF Pro Text", 11, "bold"), bg=WHITE, fg=INK, anchor="w").pack(fill="x")
 
-        prog_row = tk.Frame(status_card, bg=WHITE)
-        prog_row.pack(fill="x", pady=(6, 0))
-        self.bar = ttk.Progressbar(prog_row, mode="determinate", maximum=100, style="M4.Horizontal.TProgressbar")
+        prow = tk.Frame(prog_card, bg=WHITE)
+        prow.pack(fill="x", pady=(5, 0))
+        self.bar = ttk.Progressbar(prow, mode="determinate", maximum=100, style="M4.Horizontal.TProgressbar")
         self.bar.pack(side="left", fill="x", expand=True)
         self.progress_var = tk.StringVar(value="")
-        tk.Label(
-            prog_row,
-            textvariable=self.progress_var,
-            font=("SF Pro Text", 10),
-            bg=WHITE,
-            fg=MUTED,
-            width=30,
-            anchor="e",
-        ).pack(side="left", padx=(10, 0))
+        tk.Label(prow, textvariable=self.progress_var, font=("SF Pro Text", 10), bg=WHITE, fg=MUTED, width=30, anchor="e").pack(side="left", padx=(10, 0))
 
         footer = tk.Frame(self.outer, bg=BG)
-        footer.pack(fill="x", pady=(8, 0))
-
+        footer.pack(fill="x", pady=(6, 0))
         self.log_button = ttk.Button(footer, text=self._t("show_log"), style="Link.TButton", command=self.toggle_log)
         self.log_button.pack(side="left")
         self.open_records_btn = ttk.Button(footer, text=self._t("open_records"), style="Link.TButton", command=self._open_data_folder)
         self.open_records_btn.pack(side="left", padx=(8, 0))
         self.export_diag_btn = ttk.Button(footer, text=self._t("export_diag"), style="Link.TButton", command=self._export_diag)
         self.export_diag_btn.pack(side="left", padx=(8, 0))
-        self.doctor_btn = ttk.Button(footer, text=self._t("check_usb"), style="Link.TButton", command=lambda: self.bridge.run_doctor())
-        self.doctor_btn.pack(side="left", padx=(8, 0))
-
         self.footer_note_lbl = tk.Label(footer, text=self._t("footer_note"), font=("SF Pro Text", 10), bg=BG, fg=MUTED)
         self.footer_note_lbl.pack(side="right")
 
-        # Collapsible log drawer (hidden by default like Windows 1.04; auto-expands on errors)
         self.log_frame = tk.Frame(self.outer, bg=WHITE, padx=10, pady=8, highlightbackground=BORDER, highlightthickness=1)
-        self.log = tk.Text(
-            self.log_frame,
-            height=8,
-            wrap="word",
-            state="disabled",
-            bg=SUBCARD,
-            fg=INK,
-            relief="flat",
-            font=("Menlo", 10),
-        )
+        self.log = tk.Text(self.log_frame, height=7, wrap="word", state="disabled", bg=SUBCARD, fg=INK, relief="flat", font=("Menlo", 10))
         scroll = ttk.Scrollbar(self.log_frame, command=self.log.yview)
         self.log.configure(yscrollcommand=scroll.set)
         self.log.pack(side="left", fill="both", expand=True)
         scroll.pack(side="right", fill="y")
 
         self._service_buttons = [
+            self.g_bkp_btn,
+            self.g_step3a_btn,
+            self.g_step3b_btn,
             self.set_ver_btn,
             self.ver_restore_btn,
-            self.patch_p1_btn,
             self.inspect_p1_btn,
             self.p1_restore_saved_btn,
             self.p1_restore_file_btn,
             self.part_refresh_btn,
-            self.bkp_key_btn,
             self.bkp_sel_btn,
             self.stability_btn,
         ]
         self._write_buttons = [
+            self.g_step3a_btn,
+            self.g_step3b_btn,
             self.set_ver_btn,
             self.ver_restore_btn,
-            self.patch_p1_btn,
             self.p1_restore_saved_btn,
             self.p1_restore_file_btn,
         ]
 
-    # ---------------- Tab 1: Flash (exact Windows 1.04 Step 1 + Step 2) ----------------
-    def _build_flash_tab(self) -> None:
-        # Step 1 Card: dat4 version
-        s1 = tk.Frame(self.tab_flash, bg=SUBCARD, padx=14, pady=12, highlightbackground=BORDER, highlightthickness=1)
-        s1.pack(fill="x", pady=(0, 12))
+    # ---------------- Tab 1: Guided Setup (1 -> 2 -> 3 -> 4) ----------------
+    def _make_step_card(self, parent, title_key: str, desc_key: str):
+        card = tk.Frame(parent, bg=SUBCARD, padx=12, pady=5, highlightbackground=BORDER, highlightthickness=1)
+        card.pack(fill="x", pady=(0, 5))
+        hdr = tk.Frame(card, bg=SUBCARD)
+        hdr.pack(fill="x")
+        title_lbl = tk.Label(hdr, text=self._t(title_key), font=("SF Pro Text", 12, "bold"), bg=SUBCARD, fg=INK)
+        title_lbl.pack(side="left")
+        badge_var = tk.StringVar(value="")
+        badge_lbl = tk.Label(hdr, textvariable=badge_var, font=("SF Pro Text", 11, "bold"), bg=SUBCARD, fg=MUTED)
+        badge_lbl.pack(side="right")
+        desc_lbl = tk.Label(card, text=self._t(desc_key), font=("SF Pro Text", 11), bg=SUBCARD, fg=MUTED, anchor="w", justify="left", wraplength=780)
+        desc_lbl.pack(fill="x", pady=(1, 4))
+        body = tk.Frame(card, bg=SUBCARD)
+        body.pack(fill="x")
+        return card, title_lbl, desc_lbl, badge_var, badge_lbl, body
 
-        s1_hdr = tk.Frame(s1, bg=SUBCARD)
-        s1_hdr.pack(fill="x")
-        self.s1_title_lbl = tk.Label(s1_hdr, text=self._t("s1_title"), font=("SF Pro Text", 13, "bold"), bg=SUBCARD, fg=INK)
-        self.s1_title_lbl.pack(side="left")
-        self.cur_ver_var = tk.StringVar(value=self._t("s1_cur_default"))
-        tk.Label(s1_hdr, textvariable=self.cur_ver_var, font=("SF Pro Text", 11, "bold"), bg=SUBCARD, fg=GREEN).pack(side="right")
-
-        self.s1_desc_lbl = tk.Label(
-            s1,
-            text=self._t("s1_desc"),
-            font=("SF Pro Text", 11),
-            bg=SUBCARD,
-            fg=MUTED,
-            anchor="w",
-            justify="left",
-            wraplength=800,
+    def _build_guided_tab(self) -> None:
+        # Step 1: Connect
+        self.c1, self.s1_title_lbl, self.s1_desc_lbl, self.s1_badge_var, self.s1_badge_lbl, b1 = self._make_step_card(
+            self.tab_guided, "step1_title", "step1_desc"
         )
-        self.s1_desc_lbl.pack(fill="x", pady=(4, 8))
+        self.g_connect_btn = ttk.Button(b1, text=self._t("step1_btn"), style="Primary.TButton", command=self._enter_service)
+        self.g_connect_btn.pack(side="left")
+        self.g_sd_btn = ttk.Button(b1, text=self._t("step2_sd_btn"), style="Secondary.TButton", command=lambda: self._verify_dat(auto=True))
+        self.g_sd_btn.pack(side="left", padx=(10, 0))
+        self.sd_mini_var = tk.StringVar(value="")
+        self.sd_mini_lbl = tk.Label(b1, textvariable=self.sd_mini_var, font=("SF Pro Text", 11, "bold"), bg=SUBCARD, fg=GREEN)
+        self.sd_mini_lbl.pack(side="left", padx=(10, 0))
 
-        ver_row = tk.Frame(s1, bg=SUBCARD)
-        ver_row.pack(fill="x")
-        self.s1_target_lbl = tk.Label(ver_row, text=self._t("s1_target"), font=("SF Pro Text", 11), bg=SUBCARD, fg=INK)
-        self.s1_target_lbl.pack(side="left")
+        # Step 2: Backup
+        self.c2, self.s2_title_lbl, self.s2_desc_lbl, self.s2_badge_var, self.s2_badge_lbl, b2 = self._make_step_card(
+            self.tab_guided, "step2_title", "step2_desc"
+        )
+        self.g_bkp_btn = ttk.Button(b2, text=self._t("step2_btn"), style="Primary.TButton", command=self._backup_key)
+        self.g_bkp_btn.pack(side="left")
+
+        # Step 3: Prepare Updater
+        self.c3, self.s3_title_lbl, self.s3_desc_lbl, self.s3_badge_var, self.s3_badge_lbl, b3 = self._make_step_card(
+            self.tab_guided, "step3_title", "step3_desc"
+        )
+        # Single compact inline helper bar shown only when Read-Only mode locks Step 3 buttons
+        self.ro_unlock_bar = tk.Frame(b3, bg=WARN_BG, padx=9, pady=4, highlightbackground=WARN_BORDER, highlightthickness=1)
+        self.ro_hint_lbl = tk.Label(self.ro_unlock_bar, text=self._t("step3_ro_hint"), font=("SF Pro Text", 11), bg=WARN_BG, fg=WARN)
+        self.ro_hint_lbl.pack(side="left")
+        self.g_to_live_btn = ttk.Button(self.ro_unlock_bar, text=self._t("step3_switch_live"), style="Warn.TButton", command=lambda: self._quick_switch_mode("live"))
+        self.g_to_live_btn.pack(side="right", padx=(6, 0))
+        self.g_to_dry_btn = ttk.Button(self.ro_unlock_bar, text=self._t("step3_switch_dry"), style="Secondary.TButton", command=lambda: self._quick_switch_mode("dry_run"))
+        self.g_to_dry_btn.pack(side="right")
+
+        self.step3_btns = tk.Frame(b3, bg=SUBCARD)
+        self.step3_btns.pack(fill="x", pady=(2, 0))
+        self.g_step3a_btn = ttk.Button(self.step3_btns, text=self._t("step3a_btn"), style="Primary.TButton", command=lambda: self._set_version(override="6.00"))
+        self.g_step3a_btn.pack(side="left")
+        self.g_step3b_btn = ttk.Button(self.step3_btns, text=self._t("step3b_btn"), style="Primary.TButton", command=self._patch_p1)
+        self.g_step3b_btn.pack(side="left", padx=(10, 0))
+
+        # Step 4: Finish & Restore USB
+        self.c4, self.s4_title_lbl, self.s4_desc_lbl, self.s4_badge_var, self.s4_badge_lbl, b4 = self._make_step_card(
+            self.tab_guided, "step4_title", "step4_desc"
+        )
+        self.g_finish_btn = ttk.Button(b4, text=self._t("step4_btn"), style="Secondary.TButton", command=self._recover_usb)
+        self.g_finish_btn.pack(side="left")
+
+    # ---------------- Tab 2: Tools & Recovery ----------------
+    def _build_tools_tab(self) -> None:
+        # Card A: BODYDATA.DAT Verifier
+        ca = tk.Frame(self.tab_tools, bg=SUBCARD, padx=12, pady=10, highlightbackground=BORDER, highlightthickness=1)
+        ca.pack(fill="x", pady=(0, 8))
+        self.ver_title_lbl = tk.Label(ca, text=self._t("ver_title"), font=("SF Pro Text", 12, "bold"), bg=SUBCARD, fg=INK)
+        self.ver_title_lbl.pack(anchor="w")
+
+        r1 = tk.Frame(ca, bg=SUBCARD)
+        r1.pack(fill="x", pady=(6, 4))
+        self.ver_path_lbl = tk.Label(r1, text=self._t("ver_path_lbl"), bg=SUBCARD, fg=INK, width=14, anchor="w", font=("SF Pro Text", 11))
+        self.ver_path_lbl.pack(side="left")
+        self.dat_path_var = tk.StringVar()
+        tk.Entry(r1, textvariable=self.dat_path_var, bg=WHITE, fg=INK, highlightbackground=BORDER, highlightthickness=1, relief="flat").pack(side="left", fill="x", expand=True, padx=(4, 6))
+        self.ver_pick_file_btn = ttk.Button(r1, text=self._t("ver_pick_file"), style="Secondary.TButton", command=self._pick_dat_file)
+        self.ver_pick_file_btn.pack(side="left")
+        self.ver_pick_dir_btn = ttk.Button(r1, text=self._t("ver_pick_dir"), style="Secondary.TButton", command=self._pick_sd_dir)
+        self.ver_pick_dir_btn.pack(side="left", padx=(4, 0))
+
+        r2 = tk.Frame(ca, bg=SUBCARD)
+        r2.pack(fill="x", pady=(0, 6))
+        self.ver_sha_lbl = tk.Label(r2, text=self._t("ver_sha_lbl"), bg=SUBCARD, fg=INK, width=14, anchor="w", font=("SF Pro Text", 11))
+        self.ver_sha_lbl.pack(side="left")
+        self.dat_sha_var = tk.StringVar()
+        tk.Entry(r2, textvariable=self.dat_sha_var, bg=WHITE, fg=INK, highlightbackground=BORDER, highlightthickness=1, relief="flat", font=("Menlo", 10)).pack(side="left", fill="x", expand=True, padx=(4, 6))
+        self.verify_btn = ttk.Button(r2, text=self._t("ver_run"), style="Primary.TButton", command=lambda: self._verify_dat(auto=False))
+        self.verify_btn.pack(side="left")
+        self.verify_auto_btn = ttk.Button(r2, text=self._t("ver_auto"), style="Secondary.TButton", command=lambda: self._verify_dat(auto=True))
+        self.verify_auto_btn.pack(side="left", padx=(4, 0))
+
+        self.dat_result_var = tk.StringVar(value=self._t("ver_none"))
+        self.dat_result_lbl = tk.Label(ca, textvariable=self.dat_result_var, bg=WHITE, fg=MUTED, font=("Menlo", 10), justify="left", anchor="w", padx=10, pady=6, wraplength=820, highlightbackground=BORDER, highlightthickness=1)
+        self.dat_result_lbl.pack(fill="x")
+
+        # Card B: Version Control & Restore from Backup
+        cb = tk.Frame(self.tab_tools, bg=SUBCARD, padx=12, pady=7, highlightbackground=BORDER, highlightthickness=1)
+        cb.pack(fill="x", pady=(0, 6))
+        cb_hdr = tk.Frame(cb, bg=SUBCARD)
+        cb_hdr.pack(fill="x")
+        self.rec_title_lbl = tk.Label(cb_hdr, text=self._t("rec_title"), font=("SF Pro Text", 12, "bold"), bg=SUBCARD, fg=INK)
+        self.rec_title_lbl.pack(side="left")
+        self.inspect_p1_btn = ttk.Button(cb_hdr, text=self._t("rec_inspect_btn"), style="Secondary.TButton", command=lambda: self._run_svc("inspect", {"read_p1": True}, "Inspecting p1 (read-only)…"))
+        self.inspect_p1_btn.pack(side="right")
+
+        vr = tk.Frame(cb, bg=SUBCARD)
+        vr.pack(fill="x", pady=(4, 4))
+        self.rec_target_lbl = tk.Label(vr, text=self._t("rec_target"), bg=SUBCARD, fg=INK, font=("SF Pro Text", 11))
+        self.rec_target_lbl.pack(side="left")
         self.target_ver_var = tk.StringVar(value="6.00")
-        tk.Entry(
-            ver_row,
-            textvariable=self.target_ver_var,
-            width=8,
-            bg=WHITE,
-            fg=INK,
-            insertbackground=INK,
-            highlightbackground=BORDER,
-            highlightthickness=1,
-            relief="flat",
-            font=("Menlo", 12),
-        ).pack(side="left", padx=(6, 8))
+        tk.Entry(vr, textvariable=self.target_ver_var, width=6, bg=WHITE, fg=INK, highlightbackground=BORDER, highlightthickness=1, relief="flat", font=("Menlo", 11)).pack(side="left", padx=(6, 6))
         for preset in ("6.00", "6.01", "6.02", "0.00"):
-            ttk.Button(
-                ver_row,
-                text=preset,
-                style="Preset.TButton",
-                command=lambda p=preset: self.target_ver_var.set(p),
-            ).pack(side="left", padx=(0, 5))
+            ttk.Button(vr, text=preset, style="Preset.TButton", command=lambda p=preset: self.target_ver_var.set(p)).pack(side="left", padx=(0, 4))
+        self.set_ver_btn = ttk.Button(vr, text=self._t("rec_set_btn"), style="Primary.TButton", command=self._set_version)
+        self.set_ver_btn.pack(side="left", padx=(6, 0))
 
-        self.set_ver_btn = ttk.Button(ver_row, text=self._t("s1_btn"), style="Primary.TButton", command=self._set_version)
-        self.set_ver_btn.pack(side="right")
-
-        restore_v_row = tk.Frame(s1, bg=SUBCARD)
-        restore_v_row.pack(fill="x", pady=(8, 0))
-        self.s1_restore_lbl = tk.Label(restore_v_row, text=self._t("s1_restore_lbl"), font=("SF Pro Text", 11), bg=SUBCARD, fg=MUTED)
-        self.s1_restore_lbl.pack(side="left")
+        dr = tk.Frame(cb, bg=SUBCARD)
+        dr.pack(fill="x", pady=(2, 4))
+        self.rec_dat4_lbl = tk.Label(dr, text=self._t("rec_dat4_lbl"), bg=SUBCARD, fg=MUTED, width=15, anchor="w", font=("SF Pro Text", 11))
+        self.rec_dat4_lbl.pack(side="left")
         self.dat4_backup_var = tk.StringVar()
-        self.dat4_combo = ttk.Combobox(restore_v_row, textvariable=self.dat4_backup_var, state="readonly", width=44)
-        self.dat4_combo.pack(side="left", padx=(6, 8))
-        self.ver_restore_btn = ttk.Button(restore_v_row, text=self._t("s1_restore_btn"), style="Secondary.TButton", command=self._restore_dat4_backup)
+        self.dat4_combo = ttk.Combobox(dr, textvariable=self.dat4_backup_var, state="readonly", width=26)
+        self.dat4_combo.pack(side="left", fill="x", expand=True, padx=(4, 6))
+        self.ver_restore_btn = ttk.Button(dr, text=self._t("rec_dat4_btn"), style="Secondary.TButton", command=self._restore_dat4_backup)
         self.ver_restore_btn.pack(side="left")
 
-        # Step 2 Card: p1 4-site bypass
-        s2 = tk.Frame(self.tab_flash, bg=SUBCARD, padx=14, pady=12, highlightbackground=BORDER, highlightthickness=1)
-        s2.pack(fill="x", pady=(0, 10))
-
-        s2_hdr = tk.Frame(s2, bg=SUBCARD)
-        s2_hdr.pack(fill="x")
-        self.s2_title_lbl = tk.Label(s2_hdr, text=self._t("s2_title"), font=("SF Pro Text", 13, "bold"), bg=SUBCARD, fg=INK)
-        self.s2_title_lbl.pack(side="left")
-        self.p1_state_var = tk.StringVar(value=self._t("s2_status_default"))
-        tk.Label(s2_hdr, textvariable=self.p1_state_var, font=("SF Pro Text", 11, "bold"), bg=SUBCARD, fg=GREEN).pack(side="right")
-
-        self.s2_desc_lbl = tk.Label(
-            s2,
-            text=self._t("s2_desc"),
-            font=("SF Pro Text", 11),
-            bg=SUBCARD,
-            fg=MUTED,
-            anchor="w",
-            justify="left",
-            wraplength=800,
-        )
-        self.s2_desc_lbl.pack(fill="x", pady=(4, 10))
-
-        s2_btns = tk.Frame(s2, bg=SUBCARD)
-        s2_btns.pack(fill="x")
-        self.patch_p1_btn = ttk.Button(s2_btns, text=self._t("s2_btn"), style="Primary.TButton", command=self._patch_p1)
-        self.patch_p1_btn.pack(side="left")
-        self.inspect_p1_btn = ttk.Button(
-            s2_btns,
-            text=self._t("s2_inspect"),
-            style="Secondary.TButton",
-            command=lambda: self._run_svc("inspect", {"read_p1": True}, "Checking p1 status (read-only)…"),
-        )
-        self.inspect_p1_btn.pack(side="left", padx=(10, 0))
-
-        restore_p_row = tk.Frame(s2, bg=SUBCARD)
-        restore_p_row.pack(fill="x", pady=(10, 0))
-        self.s2_restore_lbl = tk.Label(restore_p_row, text=self._t("s2_restore_lbl"), font=("SF Pro Text", 11), bg=SUBCARD, fg=MUTED)
-        self.s2_restore_lbl.pack(side="left")
+        pr = tk.Frame(cb, bg=SUBCARD)
+        pr.pack(fill="x")
+        self.rec_p1_lbl = tk.Label(pr, text=self._t("rec_p1_lbl"), bg=SUBCARD, fg=MUTED, width=15, anchor="w", font=("SF Pro Text", 11))
+        self.rec_p1_lbl.pack(side="left")
         self.p1_backup_var = tk.StringVar()
-        self.p1_combo = ttk.Combobox(restore_p_row, textvariable=self.p1_backup_var, state="readonly", width=38)
-        self.p1_combo.pack(side="left", padx=(6, 6))
-        self.p1_restore_saved_btn = ttk.Button(restore_p_row, text=self._t("s2_restore_sel"), style="Secondary.TButton", command=self._restore_p1_from_saved)
+        self.p1_combo = ttk.Combobox(pr, textvariable=self.p1_backup_var, state="readonly", width=26)
+        self.p1_combo.pack(side="left", fill="x", expand=True, padx=(4, 6))
+        self.p1_restore_saved_btn = ttk.Button(pr, text=self._t("rec_p1_sel"), style="Secondary.TButton", command=self._restore_p1_from_saved)
         self.p1_restore_saved_btn.pack(side="left")
-        self.p1_restore_file_btn = ttk.Button(restore_p_row, text=self._t("s2_restore_file"), style="Secondary.TButton", command=self._restore_p1_from_dialog)
-        self.p1_restore_file_btn.pack(side="left", padx=(6, 0))
+        self.p1_restore_file_btn = ttk.Button(pr, text=self._t("rec_p1_file"), style="Secondary.TButton", command=self._restore_p1_from_dialog)
+        self.p1_restore_file_btn.pack(side="left", padx=(4, 0))
 
-        # Soft mint post-flash hint box (exact Windows 1.04 BLUE_BG #e5f0eb)
-        hint = tk.Frame(self.tab_flash, bg=BLUE_BG, padx=12, pady=9)
-        hint.pack(fill="x")
-        self.flash_hint_lbl = tk.Label(
-            hint,
-            text=self._t("flash_hint"),
-            font=("SF Pro Text", 11),
-            bg=BLUE_BG,
-            fg=INK,
-            anchor="w",
-            justify="left",
-            wraplength=810,
-        )
-        self.flash_hint_lbl.pack(fill="x")
+        # Card C: Custom Partition Backups + 60s Stability Test
+        cc = tk.Frame(self.tab_tools, bg=SUBCARD, padx=12, pady=8, highlightbackground=BORDER, highlightthickness=1)
+        cc.pack(fill="both", expand=True)
+        self.bkp_title_lbl = tk.Label(cc, text=self._t("bkp_title"), font=("SF Pro Text", 12, "bold"), bg=SUBCARD, fg=INK, anchor="w")
+        self.bkp_title_lbl.pack(fill="x", pady=(0, 5))
+        brow = tk.Frame(cc, bg=SUBCARD)
+        brow.pack(fill="x", pady=(0, 6))
+        self.bkp_sel_btn = ttk.Button(brow, text=self._t("bkp_sel"), style="Primary.TButton", command=self._backup_selected)
+        self.bkp_sel_btn.pack(side="left")
+        self.part_refresh_btn = ttk.Button(brow, text=self._t("bkp_refresh"), style="Secondary.TButton", command=lambda: self._run_svc("inspect", {"read_p1": False}, "Refreshing partitions…"))
+        self.part_refresh_btn.pack(side="left", padx=(6, 0))
+        self.bkp_choose_btn = ttk.Button(brow, text=self._t("bkp_choose"), style="Secondary.TButton", command=self._choose_backup_dir)
+        self.bkp_choose_btn.pack(side="left", padx=(6, 0))
+        self.stability_btn = ttk.Button(brow, text=self._t("bkp_stability"), style="Secondary.TButton", command=self._stability_test)
+        self.stability_btn.pack(side="right")
 
-    # ---------------- Tab 2: Backup (USB Streaming) ----------------
-    def _build_backup_tab(self) -> None:
-        self.bkp_title_lbl = tk.Label(self.tab_backup, text=self._t("bkp_title"), font=("SF Pro Text", 13, "bold"), bg=WHITE, fg=INK)
-        self.bkp_title_lbl.pack(anchor="w")
-        self.bkp_desc_lbl = tk.Label(
-            self.tab_backup,
-            text=self._t("bkp_desc"),
-            font=("SF Pro Text", 11),
-            bg=WHITE,
-            fg=MUTED,
-            anchor="w",
-            justify="left",
-            wraplength=810,
-        )
-        self.bkp_desc_lbl.pack(fill="x", pady=(4, 10))
-
-        dir_row = tk.Frame(self.tab_backup, bg=WHITE)
-        dir_row.pack(fill="x", pady=(0, 8))
-        self.bkp_dir_lbl = tk.Label(dir_row, text=self._t("bkp_dir_lbl"), font=("SF Pro Text", 11), bg=WHITE, fg=INK)
-        self.bkp_dir_lbl.pack(side="left")
-        self.bkp_dir_var = tk.StringVar(value=self._t("bkp_dir_default"))
-        tk.Entry(
-            dir_row,
-            textvariable=self.bkp_dir_var,
-            bg=SUBCARD,
-            fg=INK,
-            highlightbackground=BORDER,
-            highlightthickness=1,
-            relief="flat",
-            font=("SF Pro Text", 11),
-        ).pack(side="left", fill="x", expand=True, padx=(6, 8))
-        self.bkp_choose_btn = ttk.Button(dir_row, text=self._t("bkp_choose"), style="Secondary.TButton", command=self._choose_backup_dir)
-        self.bkp_choose_btn.pack(side="left")
-
-        btns = tk.Frame(self.tab_backup, bg=WHITE)
-        btns.pack(fill="x", pady=(0, 8))
-        self.part_refresh_btn = ttk.Button(
-            btns,
-            text=self._t("bkp_refresh"),
-            style="Secondary.TButton",
-            command=lambda: self._run_svc("inspect", {"read_p1": False}, "Refreshing camera partitions…"),
-        )
-        self.part_refresh_btn.pack(side="left")
-        self.bkp_key_btn = ttk.Button(btns, text=self._t("bkp_key"), style="Primary.TButton", command=self._backup_key)
-        self.bkp_key_btn.pack(side="left", padx=(8, 0))
-        self.bkp_sel_btn = ttk.Button(btns, text=self._t("bkp_sel"), style="Secondary.TButton", command=self._backup_selected)
-        self.bkp_sel_btn.pack(side="left", padx=(8, 0))
-        self.stability_btn = ttk.Button(btns, text=self._t("bkp_stability"), style="Secondary.TButton", command=self._stability_test)
-        self.stability_btn.pack(side="left", padx=(8, 0))
-
-        cols = ("name", "size", "mount", "desc")
-        wrap = tk.Frame(self.tab_backup, bg=WHITE, highlightbackground=BORDER, highlightthickness=1)
+        wrap = tk.Frame(cc, bg=WHITE, highlightbackground=BORDER, highlightthickness=1)
         wrap.pack(fill="both", expand=True)
-        self.part_tree = ttk.Treeview(wrap, columns=cols, show="headings", height=10, selectmode="extended")
-        for col, key, width, anchor in (
-            ("name", "col_name", 125, "w"),
-            ("size", "col_size", 95, "e"),
-            ("mount", "col_mount", 110, "w"),
-            ("desc", "col_desc", 420, "w"),
-        ):
+        self.part_tree = ttk.Treeview(wrap, columns=("name", "size", "mount", "desc"), show="headings", height=4, selectmode="extended")
+        for col, key, width, anchor in (("name", "col_name", 115, "w"), ("size", "col_size", 85, "e"), ("mount", "col_mount", 95, "w"), ("desc", "col_desc", 380, "w")):
             self.part_tree.heading(col, text=self._t(key))
             self.part_tree.column(col, width=width, anchor=anchor)
         ps = ttk.Scrollbar(wrap, command=self.part_tree.yview)
@@ -717,146 +690,68 @@ class A7M4MacApp:
         self.part_tree.pack(side="left", fill="both", expand=True)
         ps.pack(side="right", fill="y")
 
-    # ---------------- Tab 3: Verify BODYDATA.DAT ----------------
-    def _build_verify_tab(self) -> None:
-        self.ver_title_lbl = tk.Label(self.tab_verify, text=self._t("ver_title"), font=("SF Pro Text", 13, "bold"), bg=WHITE, fg=INK)
-        self.ver_title_lbl.pack(anchor="w")
-        self.ver_desc_lbl = tk.Label(
-            self.tab_verify,
-            text=self._t("ver_desc"),
-            font=("SF Pro Text", 11),
-            bg=WHITE,
-            fg=MUTED,
-            wraplength=810,
-            justify="left",
-        )
-        self.ver_desc_lbl.pack(anchor="w", pady=(4, 12))
-
-        card = tk.Frame(self.tab_verify, bg=SUBCARD, padx=14, pady=12, highlightbackground=BORDER, highlightthickness=1)
-        card.pack(fill="x", pady=(0, 12))
-
-        r1 = tk.Frame(card, bg=SUBCARD)
-        r1.pack(fill="x", pady=(0, 8))
-        self.ver_path_lbl = tk.Label(r1, text=self._t("ver_path_lbl"), bg=SUBCARD, fg=INK, width=15, anchor="w", font=("SF Pro Text", 11))
-        self.ver_path_lbl.pack(side="left")
-        self.dat_path_var = tk.StringVar()
-        tk.Entry(
-            r1,
-            textvariable=self.dat_path_var,
-            bg=WHITE,
-            fg=INK,
-            insertbackground=INK,
-            highlightbackground=BORDER,
-            highlightthickness=1,
-            relief="flat",
-        ).pack(side="left", fill="x", expand=True, padx=(4, 8))
-        self.ver_pick_file_btn = ttk.Button(r1, text=self._t("ver_pick_file"), style="Secondary.TButton", command=self._pick_dat_file)
-        self.ver_pick_file_btn.pack(side="left")
-        self.ver_pick_dir_btn = ttk.Button(r1, text=self._t("ver_pick_dir"), style="Secondary.TButton", command=self._pick_sd_dir)
-        self.ver_pick_dir_btn.pack(side="left", padx=(6, 0))
-
-        r2 = tk.Frame(card, bg=SUBCARD)
-        r2.pack(fill="x", pady=(0, 10))
-        self.ver_sha_lbl = tk.Label(r2, text=self._t("ver_sha_lbl"), bg=SUBCARD, fg=INK, width=15, anchor="w", font=("SF Pro Text", 11))
-        self.ver_sha_lbl.pack(side="left")
-        self.dat_sha_var = tk.StringVar()
-        tk.Entry(
-            r2,
-            textvariable=self.dat_sha_var,
-            bg=WHITE,
-            fg=INK,
-            insertbackground=INK,
-            highlightbackground=BORDER,
-            highlightthickness=1,
-            relief="flat",
-            font=("Menlo", 11),
-        ).pack(side="left", fill="x", expand=True, padx=(4, 8))
-        self.ver_sha_hint_lbl = tk.Label(r2, text=self._t("ver_sha_hint"), bg=SUBCARD, fg=MUTED, font=("SF Pro Text", 10))
-        self.ver_sha_hint_lbl.pack(side="left")
-
-        r3 = tk.Frame(card, bg=SUBCARD)
-        r3.pack(fill="x")
-        self.verify_btn = ttk.Button(r3, text=self._t("ver_run"), style="Primary.TButton", command=lambda: self._verify_dat(auto=False))
-        self.verify_btn.pack(side="left")
-        self.verify_auto_btn = ttk.Button(r3, text=self._t("ver_auto"), style="Secondary.TButton", command=lambda: self._verify_dat(auto=True))
-        self.verify_auto_btn.pack(side="left", padx=(10, 0))
-
-        self.dat_result_var = tk.StringVar(value=self._t("ver_none"))
-        self.dat_result_lbl = tk.Label(
-            self.tab_verify,
-            textvariable=self.dat_result_var,
-            bg=SUBCARD,
-            fg=MUTED,
-            font=("Menlo", 11),
-            justify="left",
-            anchor="nw",
-            padx=14,
-            pady=12,
-            wraplength=800,
-            highlightbackground=BORDER,
-            highlightthickness=1,
-        )
-        self.dat_result_lbl.pack(fill="both", expand=True)
-
     # ---------------- Language Switch (EN <-> 中文) ----------------
     def toggle_language(self) -> None:
         self.lang = "zh" if self.lang == "en" else "en"
         self.root.title(self._t("win_title"))
         self.header_title_lbl.configure(text=self._t("header_title"))
         self.mac_badge_lbl.configure(text=self._t("mac_badge"))
-        self.mode_lbl.configure(text=self._t("mode_label"))
         for val, key in (("read_only", "mode_ro"), ("dry_run", "mode_dry"), ("live", "mode_live")):
             self.mode_rbs[val].configure(text=self._t(key))
         self.lang_btn.configure(text=self._t("lang_btn"))
         self.enter_btn.configure(text=self._t("enter_service"))
         self.restore_btn.configure(text=self._t("restore_usb"))
-        self.notebook.tab(self.tab_flash, text=self._t("tab_flash"))
-        self.notebook.tab(self.tab_backup, text=self._t("tab_backup"))
-        self.notebook.tab(self.tab_verify, text=self._t("tab_verify"))
-        self.s1_title_lbl.configure(text=self._t("s1_title"))
-        self.s1_desc_lbl.configure(text=self._t("s1_desc"))
-        self.s1_target_lbl.configure(text=self._t("s1_target"))
-        self.set_ver_btn.configure(text=self._t("s1_btn"))
-        self.s1_restore_lbl.configure(text=self._t("s1_restore_lbl"))
-        self.ver_restore_btn.configure(text=self._t("s1_restore_btn"))
-        self.s2_title_lbl.configure(text=self._t("s2_title"))
-        self.s2_desc_lbl.configure(text=self._t("s2_desc"))
-        self.patch_p1_btn.configure(text=self._t("s2_btn"))
-        self.inspect_p1_btn.configure(text=self._t("s2_inspect"))
-        self.s2_restore_lbl.configure(text=self._t("s2_restore_lbl"))
-        self.p1_restore_saved_btn.configure(text=self._t("s2_restore_sel"))
-        self.p1_restore_file_btn.configure(text=self._t("s2_restore_file"))
-        self.flash_hint_lbl.configure(text=self._t("flash_hint"))
-        self.bkp_title_lbl.configure(text=self._t("bkp_title"))
-        self.bkp_desc_lbl.configure(text=self._t("bkp_desc"))
-        self.bkp_dir_lbl.configure(text=self._t("bkp_dir_lbl"))
-        if not self.custom_backup_dir:
-            self.bkp_dir_var.set(self._t("bkp_dir_default"))
-        self.bkp_choose_btn.configure(text=self._t("bkp_choose"))
-        self.part_refresh_btn.configure(text=self._t("bkp_refresh"))
-        self.bkp_key_btn.configure(text=self._t("bkp_key"))
-        self.bkp_sel_btn.configure(text=self._t("bkp_sel"))
-        self.stability_btn.configure(text=self._t("bkp_stability"))
-        for col, key in (("name", "col_name"), ("size", "col_size"), ("mount", "col_mount"), ("desc", "col_desc")):
-            self.part_tree.heading(col, text=self._t(key))
+        self.doctor_btn.configure(text=self._t("refresh_usb"))
+        self.notebook.tab(self.tab_guided, text=self._t("tab_guided"))
+        self.notebook.tab(self.tab_tools, text=self._t("tab_tools"))
+        self.s1_title_lbl.configure(text=self._t("step1_title"))
+        self.s1_desc_lbl.configure(text=self._t("step1_desc"))
+        self.g_connect_btn.configure(text=self._t("step1_btn"))
+        self.g_sd_btn.configure(text=self._t("step2_sd_btn"))
+        self.s2_title_lbl.configure(text=self._t("step2_title"))
+        self.s2_desc_lbl.configure(text=self._t("step2_desc"))
+        self.g_bkp_btn.configure(text=self._t("step2_btn"))
+        self.s3_title_lbl.configure(text=self._t("step3_title"))
+        self.s3_desc_lbl.configure(text=self._t("step3_desc"))
+        self.ro_hint_lbl.configure(text=self._t("step3_ro_hint"))
+        self.g_to_dry_btn.configure(text=self._t("step3_switch_dry"))
+        self.g_to_live_btn.configure(text=self._t("step3_switch_live"))
+        self.g_step3a_btn.configure(text=self._t("step3a_btn"))
+        self.g_step3b_btn.configure(text=self._t("step3b_btn"))
+        self.s4_title_lbl.configure(text=self._t("step4_title"))
+        self.s4_desc_lbl.configure(text=self._t("step4_desc"))
+        self.g_finish_btn.configure(text=self._t("step4_btn"))
         self.ver_title_lbl.configure(text=self._t("ver_title"))
-        self.ver_desc_lbl.configure(text=self._t("ver_desc"))
         self.ver_path_lbl.configure(text=self._t("ver_path_lbl"))
         self.ver_pick_file_btn.configure(text=self._t("ver_pick_file"))
         self.ver_pick_dir_btn.configure(text=self._t("ver_pick_dir"))
         self.ver_sha_lbl.configure(text=self._t("ver_sha_lbl"))
-        self.ver_sha_hint_lbl.configure(text=self._t("ver_sha_hint"))
         self.verify_btn.configure(text=self._t("ver_run"))
         self.verify_auto_btn.configure(text=self._t("ver_auto"))
+        self.rec_title_lbl.configure(text=self._t("rec_title"))
+        self.rec_target_lbl.configure(text=self._t("rec_target"))
+        self.set_ver_btn.configure(text=self._t("rec_set_btn"))
+        self.inspect_p1_btn.configure(text=self._t("rec_inspect_btn"))
+        self.rec_dat4_lbl.configure(text=self._t("rec_dat4_lbl"))
+        self.ver_restore_btn.configure(text=self._t("rec_dat4_btn"))
+        self.rec_p1_lbl.configure(text=self._t("rec_p1_lbl"))
+        self.p1_restore_saved_btn.configure(text=self._t("rec_p1_sel"))
+        self.p1_restore_file_btn.configure(text=self._t("rec_p1_file"))
+        self.bkp_title_lbl.configure(text=self._t("bkp_title"))
+        self.bkp_choose_btn.configure(text=self._t("bkp_choose"))
+        self.part_refresh_btn.configure(text=self._t("bkp_refresh"))
+        self.bkp_sel_btn.configure(text=self._t("bkp_sel"))
+        self.stability_btn.configure(text=self._t("bkp_stability"))
+        for col, key in (("name", "col_name"), ("size", "col_size"), ("mount", "col_mount"), ("desc", "col_desc")):
+            self.part_tree.heading(col, text=self._t(key))
         self.log_button.configure(text=self._t("hide_log") if self.log_open else self._t("show_log"))
         self.open_records_btn.configure(text=self._t("open_records"))
         self.export_diag_btn.configure(text=self._t("export_diag"))
-        self.doctor_btn.configure(text=self._t("check_usb"))
         self.footer_note_lbl.configure(text=self._t("footer_note"))
         self.latch_text.set(self._t("latch_msg"))
         self._refresh_controls()
 
-    # ---------------- Local Backup Dropdown Sync (matches Windows 1.04) ----------------
+    # ---------------- Local Backup Dropdown Sync ----------------
     def _load_local_backups_sync(self) -> None:
         try:
             self.local_backups = list_local_backups(self.bridge.data_root, self.body_tag)
@@ -889,30 +784,35 @@ class A7M4MacApp:
         self._start_spinner(label)
         self.bridge.run_service_command(cmd, args or {})
 
+    def _quick_switch_mode(self, wanted: str) -> None:
+        self.mode_var.set(wanted)
+        self._on_mode_change()
+
     def _on_mode_change(self) -> None:
         wanted = self.mode_var.get()
         if wanted == "live":
             ok = messagebox.askokcancel(
-                "Enable Live Write Mode?",
-                "Live Write mode unlocks commands that modify your camera's version (dat4) and updater partition (p1).\n\n"
-                "Make sure you have:\n"
-                "• A genuine Sony battery (>= 50%)\n"
-                "• Verified your BODYDATA.DAT file\n"
-                "• Saved backups in Read-Only mode first.\n\n"
-                "Switch to Live Write mode?",
+                "Enable Live Install Mode?",
+                "Live Install unlocks Step A (Set Version) and Step B (Unlock Updater p1).\n\n"
+                "Checklist:\n"
+                "• Genuine Sony battery charged (≥ 50%)\n"
+                "• BODYDATA.DAT verified on SD Slot 1\n"
+                "• Safety backup saved in Step 2\n\n"
+                "Switch to Live Install mode?",
                 parent=self.root,
             )
             if not ok:
                 self.mode_var.set(self.bridge.safety_mode)
                 return
         try:
+            was_active = self.bridge.service_active
             self.bridge.set_safety_mode(wanted)
+            self.step3a_done = False
+            self.step3b_done = False
             self.bridge.log_event("GUI", f"User switched safety mode to '{wanted}'")
             self._append_log(f"Safety mode switched to: {wanted}")
-            if not self.bridge.service_active:
-                self.summary_var.set(
-                    f"Switched to {wanted} mode. Click '{self._t('enter_service')}' at the top to connect."
-                )
+            if was_active or not self.bridge.service_active:
+                self.summary_var.set(f"Switched to {wanted}. Click '{self._t('step1_btn')}' to reconnect in this mode.")
         except Exception as err:
             self.bridge.log_event("GUI", f"Mode switch failed: {err}", level="ERROR")
             messagebox.showwarning("Cannot switch mode", str(err), parent=self.root)
@@ -921,25 +821,26 @@ class A7M4MacApp:
 
     def _enter_service(self) -> None:
         self.bridge.log_event("GUI", "User clicked 'Enter Service Mode'")
-        self._run_svc("enter_service", {}, "Entering Service Mode and starting precompiled worker…")
+        self.step4_done = False
+        self._run_svc("enter_service", {}, "Connecting to camera (entering Service Mode)…")
 
     def _recover_usb(self) -> None:
         self.bridge.log_event("GUI", "User clicked 'Restore USB'")
-        self._run_svc("recover_usb", {}, "Exiting Service Mode and restoring normal USB…")
+        self._run_svc("recover_usb", {}, "Finishing session and restoring normal USB…")
 
-    def _set_version(self) -> None:
-        ver = self.target_ver_var.get().strip()
+    def _set_version(self, *, override: str | None = None) -> None:
+        ver = (override if override is not None else self.target_ver_var.get()).strip()
         if not ver:
             messagebox.showerror("Invalid version", "Enter a target version such as 6.00.", parent=self.root)
             return
         if self.bridge.safety_mode == "live":
             if not messagebox.askokcancel(
-                "Confirm Step 1: Set Version",
-                f"Update /setting/updater/dat4 to {ver}?\n\nYour original version is backed up automatically first.",
+                "Confirm Step A: Set Version",
+                f"Set camera reported version (/setting/updater/dat4) to {ver}?\n\nYour original version is backed up automatically first.",
                 parent=self.root,
             ):
                 return
-        self._run_svc("set_version", {"target_version": ver}, f"Step 1: setting version to {ver} ({self.bridge.safety_mode})…")
+        self._run_svc("set_version", {"target_version": ver}, f"Step A: setting version to {ver} ({self.bridge.safety_mode})…")
 
     def _restore_dat4_backup(self) -> None:
         idx = self.dat4_combo.current()
@@ -959,16 +860,16 @@ class A7M4MacApp:
     def _patch_p1(self) -> None:
         if self.bridge.safety_mode == "live":
             if not messagebox.askokcancel(
-                "Confirm Step 2: Patch Updater (p1)",
+                "Confirm Step B: Unlock Updater (p1)",
                 "This will:\n"
-                "1. Stream and back up the full 25.1 MB stock p1 and verify compatibility;\n"
-                "2. Apply the 4-site signature + version bypass;\n"
-                "3. Run an independent full readback verification.\n\n"
-                "Keep genuine Sony battery and USB cable steady. Continue?",
+                "1. Back up the full 25.1 MB stock p1 and check compatibility;\n"
+                "2. Apply the 4-site updater bypass;\n"
+                "3. Read back all 25.1 MB to verify every byte.\n\n"
+                "Keep battery and USB cable steady. Continue?",
                 parent=self.root,
             ):
                 return
-        self._run_svc("patch_p1", {}, f"Step 2: running p1 bypass ({self.bridge.safety_mode})…")
+        self._run_svc("patch_p1", {}, f"Step B: unlocking updater p1 ({self.bridge.safety_mode})…")
 
     def _restore_p1_from_saved(self) -> None:
         idx = self.p1_combo.current()
@@ -980,7 +881,7 @@ class A7M4MacApp:
         if self.bridge.safety_mode == "live":
             if not messagebox.askokcancel("Confirm Restore p1", f"Restore /dev/cnflasha1 from:\n{items[idx]['name']}?", parent=self.root):
                 return
-        self._run_svc("restore_p1", {"backup_path": chosen}, f"Restoring p1 from {items[idx]['name']} ({self.bridge.safety_mode})…")
+        self._run_svc("restore_p1", {"backup_path": chosen}, f"Restoring p1 from {items[idx]['name']}…")
 
     def _restore_p1_from_dialog(self) -> None:
         chosen = filedialog.askopenfilename(
@@ -1004,13 +905,13 @@ class A7M4MacApp:
         )
         if chosen:
             self.custom_backup_dir = chosen
-            self.bkp_dir_var.set(chosen)
+            self.summary_var.set(f"Backup destination set to: {chosen}")
 
     def _backup_key(self) -> None:
         self._run_svc(
             "backup",
             {"partitions": ["cnflasha1", "nflasha2", "nflasha8"], "output_dir": self.custom_backup_dir},
-            "Streaming key partitions (p1 + p2 + p8) over USB…",
+            "Saving safety backup (p1 + p2 + p8) over USB…",
         )
 
     def _backup_selected(self) -> None:
@@ -1019,22 +920,14 @@ class A7M4MacApp:
             messagebox.showinfo("No partition selected", "Select one or more partitions in the table first.", parent=self.root)
             return
         names = [self.part_tree.item(iid, "values")[0] for iid in sel]
-        self._run_svc(
-            "backup",
-            {"partitions": names, "output_dir": self.custom_backup_dir},
-            f"Streaming {', '.join(names)} over USB…",
-        )
+        self._run_svc("backup", {"partitions": names, "output_dir": self.custom_backup_dir}, f"Backing up {', '.join(names)}…")
 
     def _stability_test(self) -> None:
         self.bridge.log_event("GUI", "User clicked '60s USB Stability Test'")
         self._run_svc("stability_test", {"duration_sec": 60.0}, "Running 60s read-only USB stability test…")
 
     def _pick_dat_file(self) -> None:
-        chosen = filedialog.askopenfilename(
-            parent=self.root,
-            title="Select BODYDATA.DAT",
-            filetypes=[("Sony Firmware", "*.DAT *.dat"), ("All files", "*.*")],
-        )
+        chosen = filedialog.askopenfilename(parent=self.root, title="Select BODYDATA.DAT", filetypes=[("Sony Firmware", "*.DAT *.dat"), ("All files", "*.*")])
         if chosen:
             self.dat_path_var.set(chosen)
 
@@ -1100,16 +993,7 @@ class A7M4MacApp:
         for iid in self.part_tree.get_children():
             self.part_tree.delete(iid)
         for row in parts:
-            self.part_tree.insert(
-                "",
-                "end",
-                values=(
-                    row.get("name", ""),
-                    format_bytes(int(row.get("size_bytes", 0))),
-                    row.get("mount_point") or "-",
-                    row.get("description", ""),
-                ),
-            )
+            self.part_tree.insert("", "end", values=(row.get("name", ""), format_bytes(int(row.get("size_bytes", 0))), row.get("mount_point") or "-", row.get("description", "")))
 
     def _refresh_controls(self) -> None:
         busy = self.bridge.busy
@@ -1118,11 +1002,8 @@ class A7M4MacApp:
         latched = self.bridge.outcome_unknown is not None
 
         indep_state = "disabled" if busy else "normal"
-        self.enter_btn.configure(state=indep_state)
-        self.restore_btn.configure(state=indep_state)
-        self.doctor_btn.configure(state=indep_state)
-        self.verify_btn.configure(state=indep_state)
-        self.verify_auto_btn.configure(state=indep_state)
+        for btn in (self.enter_btn, self.g_connect_btn, self.restore_btn, self.g_finish_btn, self.doctor_btn, self.verify_btn, self.verify_auto_btn, self.g_sd_btn):
+            btn.configure(state=indep_state)
 
         svc_state = "normal" if (active and not busy) else "disabled"
         for btn in self._service_buttons:
@@ -1132,25 +1013,82 @@ class A7M4MacApp:
             for btn in self._write_buttons:
                 btn.configure(state="disabled")
 
+        # Show inline helper bar in Step 3 whenever Safe (Read-Only) mode locks Step 3!
+        if mode == "read_only" and not latched:
+            self.ro_unlock_bar.pack(fill="x", pady=(0, 6), before=self.step3_btns)
+        else:
+            self.ro_unlock_bar.pack_forget()
+
         if latched:
             self.latch_text.set(self._t("latch_msg"))
             self.latch_banner.pack(fill="x", pady=(0, 8), before=self.notebook)
         else:
             self.latch_banner.pack_forget()
 
-        mode_tag = {
-            "read_only": self._t("mode_ro"),
-            "dry_run": self._t("mode_dry"),
-            "live": self._t("mode_live"),
-        }[mode]
+        # Live step badges on Guided Setup tab
         if active:
-            body = f" | {self.body_tag}" if self.body_tag and self.body_tag != "default" else ""
-            ver = f" | v{self.current_version}" if self.current_version else ""
-            parts = f" | {len(self.partitions)} parts" if self.partitions else ""
-            self.status_var.set(self._t("status_online").format(mode=mode_tag, body=body, ver=ver, parts=parts))
-            self.status_lbl.configure(fg=GREEN if mode != "live" else WARN)
+            ver = f" · v{self.current_version}" if self.current_version else ""
+            self.s1_badge_var.set(self._t("badge_connected").format(body=self.body_tag or "A7 IV", ver=ver))
+            self.s1_badge_lbl.configure(fg=GREEN)
+        elif self.usb_normal_detected:
+            self.s1_badge_var.set(self._t("badge_cam_plugged").format(body=self.body_tag or "A7 IV"))
+            self.s1_badge_lbl.configure(fg=WARN)
         else:
-            self.status_var.set(self._t("status_offline").format(mode=mode_tag))
+            self.s1_badge_var.set(self._t("badge_wait_cam"))
+            self.s1_badge_lbl.configure(fg=MUTED)
+
+        if self.sd_verified_label:
+            self.sd_mini_var.set(self.sd_verified_label)
+
+        if self.backup_done:
+            self.s2_badge_var.set(self._t("badge_bkp_done"))
+            self.s2_badge_lbl.configure(fg=GREEN)
+        else:
+            self.s2_badge_var.set(self._t("badge_bkp_ready") if active else self._t("badge_bkp_wait"))
+            self.s2_badge_lbl.configure(fg=MUTED)
+
+        if self.step3a_done and self.step3b_done:
+            tag = " (Simulated)" if mode == "dry_run" else ""
+            self.s3_badge_var.set(self._t("badge_s3_all_done").format(tag=tag))
+            self.s3_badge_lbl.configure(fg=GREEN)
+        elif self.step3a_done:
+            self.s3_badge_var.set(self._t("badge_s3_a_done"))
+            self.s3_badge_lbl.configure(fg=WARN)
+        elif mode == "read_only":
+            self.s3_badge_var.set(self._t("badge_s3_locked"))
+            self.s3_badge_lbl.configure(fg=MUTED)
+        elif not active:
+            self.s3_badge_var.set(self._t("badge_s3_connect"))
+            self.s3_badge_lbl.configure(fg=MUTED)
+        elif self.p1_label:
+            self.s3_badge_var.set(self.p1_label)
+            self.s3_badge_lbl.configure(fg=GREEN)
+        else:
+            self.s3_badge_var.set(self._t("badge_s3_dry") if mode == "dry_run" else self._t("badge_s3_live"))
+            self.s3_badge_lbl.configure(fg=WARN if mode == "live" else MUTED)
+
+        if self.step4_done:
+            self.s4_badge_var.set(self._t("badge_s4_done"))
+            self.s4_badge_lbl.configure(fg=GREEN)
+        else:
+            self.s4_badge_var.set(self._t("badge_s4_wait") if active else "")
+            self.s4_badge_lbl.configure(fg=MUTED)
+
+        # Header live status strip
+        mode_tag = {"read_only": self._t("mode_ro"), "dry_run": self._t("mode_dry"), "live": self._t("mode_live")}[mode]
+        if active:
+            ver = f" | v{self.current_version}" if self.current_version else ""
+            body = f" | {self.body_tag}" if self.body_tag and self.body_tag != "default" else ""
+            self.status_var.set(self._t("status_service").format(mode=mode_tag, body=body, ver=ver))
+            self.status_lbl.configure(fg=GREEN if mode != "live" else WARN)
+        elif self.usb_normal_detected:
+            self.status_var.set(self._t("status_normal").format(body=self.body_tag or "A7 IV", mode=mode_tag))
+            self.status_lbl.configure(fg=GREEN)
+        elif self.usb_service_detected:
+            self.status_var.set(self._t("status_service_idle"))
+            self.status_lbl.configure(fg=WARN)
+        else:
+            self.status_var.set(self._t("status_none").format(mode=mode_tag))
             self.status_lbl.configure(fg=MUTED)
 
     def _handle_finished(self, payload: dict) -> None:
@@ -1174,14 +1112,16 @@ class A7M4MacApp:
             cam = res.get("camera") or {}
             nc = int(cam.get("normal_count", 0))
             sc = int(cam.get("service_count", 0))
-            if sc == 1 and nc == 0:
-                self.summary_var.set(f"Camera detected in Service Mode (0336, {cam.get('body_tag', '')}). Ready to attach or Restore USB.")
-            elif nc == 1 and sc == 0:
-                self.summary_var.set(f"Sony A7 IV connected in Mass Storage mode ({cam.get('body_tag', '')}). Click '{self._t('enter_service')}' when ready.")
-            elif nc + sc > 1:
-                self.summary_var.set("Multiple Sony A7 IV connections detected — connect only ONE camera at a time.")
+            self.usb_normal_detected = nc == 1 and sc == 0
+            self.usb_service_detected = sc == 1 and nc == 0
+            if cam.get("body_tag") and cam["body_tag"] != "default":
+                self.body_tag = str(cam["body_tag"])
+            if self.usb_normal_detected:
+                self.summary_var.set(f"Sony A7 IV found ({self.body_tag}). Click 'Connect Camera' in Step 1 to begin.")
+            elif self.usb_service_detected:
+                self.summary_var.set("Sony A7 IV detected in Service Mode — click Connect Camera or Restore USB.")
             else:
-                self.summary_var.set(self._t("ready_summary"))
+                self.summary_var.set("No Sony A7 IV detected. Turn camera ON in Mass Storage (MSC) mode and connect USB.")
         elif action == "verify_dat":
             lines = [
                 f"Status:    {res.get('status')}",
@@ -1202,6 +1142,7 @@ class A7M4MacApp:
                 lines.append(f"WARNING:   {w}")
             self.dat_result_var.set("\n".join(lines))
             self.dat_result_lbl.configure(fg=GREEN if res.get("ok") else (WARN if res.get("status") == "UNVERIFIED_HASH" else ERR_TEXT))
+            self.sd_verified_label = f"SD BODYDATA.DAT: {res.get('status')}"
             self.summary_var.set(f"BODYDATA.DAT check: {res.get('status')}")
         else:
             if res.get("body_tag"):
@@ -1209,19 +1150,25 @@ class A7M4MacApp:
             ws = res.get("worker_status")
             if isinstance(ws, dict) and ws.get("dat4_version"):
                 self.current_version = str(ws["dat4_version"])
-                self.cur_ver_var.set(f"Current: {self.current_version} ({ws.get('dat4_hex', '')})")
             dat4 = res.get("dat4")
             if isinstance(dat4, dict) and dat4.get("new_version"):
                 self.current_version = str(dat4["new_version"])
-                self.cur_ver_var.set(f"Current: {self.current_version} (reboot camera to refresh display)")
+            if action == "set_version":
+                self.step3a_done = True
+            elif action == "patch_p1":
+                self.step3b_done = True
+            elif action == "backup":
+                self.backup_done = True
+            elif action == "recover_usb":
+                self.step4_done = True
+                self.usb_service_detected = False
+                self.usb_normal_detected = True
             if isinstance(res.get("partitions"), list):
                 self._populate_partitions(res["partitions"])
             p1 = res.get("p1") or res.get("after")
             if isinstance(p1, dict) and p1.get("trust_label"):
                 self.p1_label = str(p1["trust_label"])
-                sha = str(p1.get("p1_sha256", ""))[:12]
-                self.p1_state_var.set(f"{self.p1_label} ({sha}…)" if sha else self.p1_label)
-            dry_note = " (DRY-RUN: 0 bytes written)" if res.get("dry_run") else ""
+            dry_note = " (Practice mode — 0 bytes written)" if res.get("dry_run") else ""
             self.summary_var.set(f"{action} completed successfully{dry_note}.")
 
         self._load_local_backups_sync()

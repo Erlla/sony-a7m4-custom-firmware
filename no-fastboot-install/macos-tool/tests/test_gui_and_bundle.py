@@ -242,6 +242,88 @@ class GuiBridgeTests(unittest.TestCase):
         _drain_until_idle(bridge2.events)
         self.assertFalse(bridge2.service_active)
 
+    def test_guided_gui_layout_badges_mode_switch_and_language_toggle(self):
+        import time
+        import tkinter as tk
+        from unittest import mock
+        from a7m4_mac.gui import A7M4MacApp
+
+        try:
+            root = tk.Tk()
+        except tk.TclError as err:
+            self.skipTest(f"Tk display unavailable: {err}")
+        root.withdraw()
+        try:
+            bridge = GuiBridge(data_root=self.root / "gui_tk", safety_mode="read_only", elevate=False)
+            self.addCleanup(bridge.shutdown)
+            with mock.patch("a7m4_mac.gui.messagebox.askokcancel", return_value=True), \
+                 mock.patch("a7m4_mac.gui.messagebox.showwarning", side_effect=AssertionError("Unexpected warning")):
+                app = A7M4MacApp(root, bridge=bridge)
+                deadline = time.time() + 5.0
+                while bridge.busy and time.time() < deadline:
+                    time.sleep(0.02)
+                root.update_idletasks()
+
+                # Window fits comfortably on a 13" MacBook screen without horizontal/vertical clipping
+                self.assertLessEqual(root.winfo_reqwidth(), 960)
+                self.assertLessEqual(root.winfo_reqheight(), 860)
+
+                # Step 3 unlock bar sits above Step A/B buttons in Read-Only mode
+                step3_parent = app.ro_unlock_bar.master
+                self.assertEqual(step3_parent.pack_slaves()[0], app.ro_unlock_bar)
+                self.assertEqual(str(app.g_step3a_btn["state"]), "disabled")
+
+                # Switching to dry_run hides unlock bar; switching back restores it in the right order
+                app._quick_switch_mode("dry_run")
+                root.update_idletasks()
+                self.assertEqual(app.ro_unlock_bar.winfo_manager(), "")
+                app._quick_switch_mode("read_only")
+                root.update_idletasks()
+                self.assertEqual(step3_parent.pack_slaves()[0], app.ro_unlock_bar)
+                app._quick_switch_mode("dry_run")
+
+                # Step 1 -> 2 -> 3 -> 4 badges & button unlocks
+                bridge.service_active = True
+                app._handle_finished({
+                    "action": "enter_service", "ok": True,
+                    "result": {"body_tag": "body_test1234", "worker_status": {"dat4_version": "6.02"}},
+                })
+                self.assertEqual(str(app.g_step3a_btn["state"]), "normal")
+                self.assertEqual(str(app.g_step3b_btn["state"]), "normal")
+                self.assertIn("✓", app.s1_badge_var.get())
+
+                app._handle_finished({"action": "backup", "ok": True, "result": {}})
+                self.assertIn("✓", app.s2_badge_var.get())
+
+                app._handle_finished({"action": "set_version", "ok": True, "result": {"dat4": {"new_version": "6.00"}, "dry_run": True}})
+                self.assertIn("Step A", app.s3_badge_var.get())
+                app._handle_finished({"action": "patch_p1", "ok": True, "result": {"dry_run": True}})
+                self.assertIn("✓", app.s3_badge_var.get())
+
+                # Switching to Live mode resets Step 3 completion badges so dry-run doesn't look live
+                app._quick_switch_mode("live")
+                self.assertFalse(app.step3a_done)
+                self.assertFalse(app.step3b_done)
+
+                bridge.service_active = False
+                app._handle_finished({"action": "recover_usb", "ok": True, "result": {}})
+                self.assertIn("✓", app.s4_badge_var.get())
+
+                # Errors auto-open the collapsible log drawer
+                self.assertFalse(app.log_open)
+                app._handle_finished({"action": "patch_p1", "ok": False, "error": "Simulated error"})
+                self.assertTrue(app.log_open)
+                app.toggle_log()
+                self.assertFalse(app.log_open)
+
+                # EN <-> ZH language toggle works across all widgets & tabs
+                app.toggle_language()
+                self.assertEqual(app.lang, "zh")
+                app.toggle_language()
+                self.assertEqual(app.lang, "en")
+        finally:
+            root.destroy()
+
 
 class AppBundleTests(unittest.TestCase):
     @classmethod

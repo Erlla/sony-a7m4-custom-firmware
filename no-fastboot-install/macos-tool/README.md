@@ -6,7 +6,10 @@ Reuses the repository's single-source-of-truth camera worker ([libJit_template.s
 
 ## Key Features & Stabilizations
 
-- **Windows 1.04 UI parity (bilingual `EN` / `中文`):** Exact sage-green & white layout with independent top-bar **Enter Service Mode** / **Restore USB**, 2-step **Flash** tab (version presets `6.00 / 6.01 / 6.02 / 0.00` + saved `dat4` and `p1` backup dropdowns), **USB Streaming Backup** tab, and collapsible log drawer.
+- **Intuitive guided desktop UI (bilingual `EN` / `中文`):** Calm sage-green & white palette matching Windows 1.04, organized into two tabs:
+  - **Guided Setup (Start Here):** Linear 4-step workflow (`1. Connect` → `2. Safety Backup` → `3. Prepare Updater (Step A + Step B)` → `4. Finish & Restore USB`) with live status badges and an inline mode-unlock helper whenever Read-Only mode protects Step 3.
+  - **Tools & Recovery:** Detailed `BODYDATA.DAT` verifier, custom version presets (`6.00 / 6.01 / 6.02 / 0.00`), saved `dat4`/`p1` backup restore dropdowns, read-only `Check p1 Status`, custom partition backup selector, and 60s USB Stability Test.
+  - Collapsible Activity Log that stays tucked away until opened (and auto-opens on error).
 - **macOS 15.3+ USB reliability:**
   - Structured `ioreg -a` plist enumeration (`body_<serial_sha256[:8]>` independent of USB-C port).
   - Bounded `diskutil unmountDisk` retries + live kernel-driver detach + explicit `claim_interface(0)` + proper `usb.util.dispose_resources`.
@@ -48,9 +51,9 @@ python3 -m venv .venv
 
 ## Verification Notes
 
-- **Offline automated tests (53 unit & fault-injection tests, 0 camera I/O):** Covers IOKit plist parsing, BCD encoding, USB capture & libusb error translation, AF_UNIX IPC crash/EOF cleanup, real FAT16 + SquashFS `sqfs2tar`/`tar2sqfs` roundtrip, Read-Only/Dry-Run write blocks, mid-backup unplug partial cleanup, mid-commit `OUTCOME_UNKNOWN` persistence, `0x10000004` handling, idle keepalive, and GUI bridge recovery.
+- **Offline automated tests (54 tests total; 52 run without building `.app`, 0 camera I/O):** Covers IOKit plist parsing, BCD encoding, USB capture & libusb error translation, AF_UNIX IPC crash/EOF cleanup, real FAT16 + SquashFS `sqfs2tar`/`tar2sqfs` roundtrip, Read-Only/Dry-Run write blocks, mid-backup unplug partial cleanup, mid-commit `OUTCOME_UNKNOWN` persistence, `0x10000004` handling, idle keepalive, GUI bridge recovery, and live Tk 9.0 layout/badge/EN-ZH verification.
 - **Cross-verification against Windows 1.04:** Tested locally by passing a Mac-generated `p1` candidate through `no-fastboot-install/software/app/receiver_stock/receiver.py:verify_patch_semantics` (550/550 windows matched).
-- **Hardware testing (read-only & dry-run on US ILCE-7M4 v6.02, Apple Silicon macOS):** Verified `0DA5 -> 0336` Service Mode entry, verified USB streaming backups (`cnflasha1`, `cnflasha2`, `cnflasha8` matching camera whole-partition SHA-256), 60s USB stability soak test + 5-minute continuous idle keepalive with zero drops, full Dry-Run `dat4` + `p1` plan (0 bytes written), and `0336 -> 0DA5` USB restore. Live flash write was intentionally not executed during this PR's verification.
+- **Hardware testing (US ILCE-7M4, Apple Silicon macOS):** Verified `0DA5 -> 0336` Service Mode entry, verified USB streaming backups (`cnflasha1`, `cnflasha2`, `cnflasha8` matching camera whole-partition SHA-256), 60s USB stability soak test + 5-minute continuous idle keepalive with zero drops, full Dry-Run `dat4` + `p1` plan (0 bytes written), `0336 -> 0DA5` USB restore, and end-to-end live `dat4` (`6.02 -> 6.00`) + `p1` 4-site bypass commit + full 25.1 MiB readback verification followed by official SD-card firmware update to `v0.1.6`.
 
 ## License & Third-Party Notices
 
