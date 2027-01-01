@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "a7m4-mac-tool"
+version = "0.1.0"
+description = "Clean, stabilized Apple Silicon macOS host tool for Sony ILCE-7M4 (A7 IV) service-mode backup, verification, and updater preparation"
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "GPL-3.0-only" }
+dependencies = [
+    "pyusb==1.3.1",
+    "libusb-package==1.0.30.0",
+    "importlib_resources==7.1.0",
+    "pyelftools==0.33",
+    "dissect.fat==3.13",
+    "dissect.squashfs==1.12",
+    "dissect.util==3.24",
+    "dissect.cstruct==4.7",
+]
+
+[project.scripts]
+a7m4-mac = "a7m4_mac.cli:main"
+a7m4-mac-gui = "a7m4_mac.gui:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
