@@ -32,8 +32,8 @@ port_mpr_pb_start 预武装 (避开 5.7K 拦截) + 回放热切换 + 休眠唤�
         VEF["6. VEF 通道隔离与独立 DMA 回调 (0x01566800..0x0156682F, 48 B)
 匹配唯一 VEF 回调 cb=0x0064A3F7，与拍摄态 DMA 计数完全隔离
 核验 VFX_CH_TBL 存活句柄并按每端口 +0x6C 标志精确启用 MLUT"]
-        EI["7. MLUT EI Gain 硬件钳位保护
-+0x31C 锁定原厂 ROM 上限 0x7FFF；单位增益保持 +0x300=0 旁路，支持 Cine EI"]
+        EI["7. MLUT EI Gain 硬件钳位与 YC2RGB 零偏移保护
++0x31C 锁定原厂 ROM 上限 0x7FFF；单位增益保持 +0x300=0 旁路；L1D 旁路清零 YC2RGB +0x00A0"]
         BASE --> VEF --> EI
     end
 
@@ -54,7 +54,7 @@ port_mpr_pb_start 预武装 (避开 5.7K 拦截) + 回放热切换 + 休眠唤�
      1. 索尼内置 4 组预设（`SL3SG3Ctos709.cube`、`SL3SG3tos709.cube`、`SL3SG3CtoR709-800.cube`、`SL3SG3toR709-800.cube`）；
      2. 机身已导入的 `User1–User16` 槽位（自动打开 DMM `0x62A` 并上传 `0xBB80` 载荷）；
      3. 存储卡外置侧车 `.cube` 文件（配合 `sequence_embedded_lut_apply` 路径）。
-   - **第二优先级（当前选择 LUT 回退）**：对于未嵌入 LUT 的纯净 **S-Log3（`0x54`） / S-Log3.Cine（`0x55`）** 及 **ARRI LogC3（`0x41`） / RED Log3G10（`0x42`）**（[方法 25](../25-arri-red-custom-log/README.md)）影片，[`ap_playback_lut.c`](../../native/album-playback-3d-lut/ap_playback_lut.c) 自动套用当前「选择 LUT」（S-Log3 支持内置 `s709` / `709(800%)` 与 `User1–User16`；ARRI/RED `0x41`/`0x42` 自动屏蔽仅限 S-Log3 的内置预设并优先套用用户 `.cube` LUT），选择 Log 直通或空槽位时保持旁路。
+   - **第二优先级（当前选择 LUT 回退）**：对于未嵌入 LUT 的纯净 **S-Log3（`0x54`） / S-Log3.Cine（`0x55`）** 及 **5 档自定义 Log（`0x41` ARRI LogC3、`0x42` RED Log3G10、`0x43` V-Log、`0x44` F-Log2、`0x45` F-Log2 C）**（[方法 25](../25-arri-red-custom-log/README.md)）影片，[`ap_playback_lut.c`](../../native/album-playback-3d-lut/ap_playback_lut.c) 自动套用当前「选择 LUT」（S-Log3 支持内置 `s709` / `709(800%)` 与 `User1–User16`；自定义 Log `0x41..0x45` 自动屏蔽仅限 S-Log3 的内置预设并优先套用用户 `.cube` LUT），并在 CP VEF 路径 `L1D_A/B` 旁路时显式清零 `YC2RGB +0x00A0` 消除暗部偏色；选择 Log 直通或空槽位时保持旁路。
    - **相册切回拍摄色彩隔离**：回放态（`C4/C5`）严格隔离拍摄侧 `Bulk4063` 自定义创意外观同步与色域槽位，确保从相册返回照片/视频拍摄时自定义创意外观与 `Select LUT` 均不互相覆盖。
 3. **热切换、冷开机与切回拍摄隔离**：
    - 支持在相册播放/暂停态实时开关 `显示 LUT` 或切换 `选择 LUT`，并带 DMM 槽位缓存避免冗余读盘；

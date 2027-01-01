@@ -53,7 +53,7 @@ Long Exposure NR dark frames strictly isolated; EndRawSequence clears S2 latch"]
    - **Instant early abort**: Pressing the shutter a second time (or canceling / powering off) ends exposure immediately and records true elapsed hardware exposure time in EXIF; normal expiry records the exact target duration and works cleanly with **Long Exposure NR (LENR)**.
    - **Normal shutter isolation**: Strictly gated on Mechanical/EFCS shutter and live Bulb Tv (`[0x0A00, 0x0B00)`); timed shutters (`30 s..1/8000 s`) and Movie/S&Q pass through 100% untouched.
 3. **Automatic Interlocks & Non-Destructive Restore**:
-   - Automatically grays out and mirrors effective `PRM 0x065e = Off` whenever **Silent Mode**, **Electronic Shutter**, **Continuous Shooting / Bracketing**, or [Method 26 (Double Exposure)](../26-double-exposure/README.en.md) is active, preserving the user's saved configuration and automatically restoring it once unblocked.
+   - Automatically grays out and mirrors effective `PRM 0x065e = Off` whenever **Silent Mode**, **Electronic Shutter**, **Continuous Shooting / Single or Continuous Bracketing** (`BLBT_DRIVE_DISALLOW_MASK = 0x0007FFDE`, permitting only Single Shooting & Self-Timer Single), or [Method 26 (Double Exposure)](../26-double-exposure/README.en.md) is active, preserving the user's saved configuration and automatically restoring it once unblocked.
 
 ---
 

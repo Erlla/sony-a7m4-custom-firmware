@@ -39,7 +39,7 @@ then free Center / Safety Zone / Guideframe"]
 - **Menu (AP tables)**: the page is Sony's hidden Time-lapse Settings page (key `0x78`). It takes the slot of Sony's Aspect Marker (key `0x1a5`) in the Marker Display group, and Sony's leaf takes the page's old slot and is hidden on the A7 IV. The page carries Sony's Aspect Marker title and help. Its 15 items reuse hidden Time-lapse `Record Setting` leaves (keys `0x89`–`0x97`), each with its own Off / On rows. Each item carries the label and help of Sony's matching Aspect Marker row, so the method adds no strings.
   - The items carry Sony's self-managed "no PRM" values (`0x3b98` / `0x4e21`), and their get / set / commit / disabled callbacks are ours.
   - Sony's menu maps keys `0x81`–`0x98` to the Record Setting leaf of the current Time-lapse format before acting on them (`0x01c076c0` resolver, `b.hi` at `0x01c0771c`). Without a change, OK on any item opened that other, disabled leaf. The A7 IV never shows Time-lapse, so the builder makes that `b.hi` a plain branch and every key resolves to itself.
-- **Storage**: the 15 On / Off choices are one bit mask in `/setting/frame_guides.dat` ("FGD2", mask, inverted mask), read once after power-on. The file of the first Frame Guides page ("FGD1", eight different guides) is ignored. The builder skips Sony's setting commit for these leaves (`frame_guides_menu_commit_bypass`), so no Sony setting is written.
+- **Storage**: the 15 On / Off choices are one bit mask in `/setting/frame_guides.dat` ("FGD2", mask, inverted mask), initialized once via a 3-state atomic lazy loader (`UNINIT → LOADING → READY`) for concurrent render/menu safety. The file of the first Frame Guides page ("FGD1", eight different guides) is ignored. Both page `0x78` (`+0x18`) and all 15 leaves carry `NO_PRM` (`0x3b98`) with live `commit0..14` callbacks, so no Sony setting is written.
 - **Redraw**: after each change the setter sends Sony's setting-changed notice for Aspect Marker (`0x0256c714(0x64a)`), as Sony's own marker setters do, so the guides appear as soon as you leave the menu.
 
 ---
@@ -56,9 +56,9 @@ then free Center / Safety Zone / Guideframe"]
 
 ## Source Layout & Validation Scope
 
-- **Source**: [`native/frame-guides/frame_guides_ap.c`](../../native/frame-guides/frame_guides_ap.c) and [`frame_guides_hooks.S`](../../native/frame-guides/frame_guides_hooks.S), wired by `FRAME_GUIDES_*` in [`build_usb_ssd_ap_uxc.py`](../../native/usb-ssd-recording/build_usb_ssd_ap_uxc.py):
-  - `patch_frame_guides` changes the following, each checked against its stock bytes: the page, the two group slots, both key → group tables, Sony's Aspect Marker leaf, the 15 leaves and their 30 rows, and the Time-lapse key redirect.
-  - 1 branch hook at `0x018ad868` (`FRAME_GUIDES_HOOK`) and the leaf / page callbacks through RELA (`FRAME_GUIDES_RELA`). The leaf callbacks chain into the Stage 1C menu commit bypass.
+- **Source**: [`native/frame-guides/frame_guides_ap.c`](../../native/frame-guides/frame_guides_ap.c), wired by `FRAME_GUIDES_*` in [`build_usb_ssd_ap_uxc.py`](../../native/usb-ssd-recording/build_usb_ssd_ap_uxc.py):
+  - `patch_frame_guides` changes the following, each checked against its stock bytes: the page (including `+0x18` patched to `NO_PRM` `0x3b98`), the two group slots, both key → group tables, Sony's Aspect Marker leaf, the 15 leaves and their 30 rows, and the Time-lapse key redirect.
+  - 1 branch hook at `0x018ad868` (`FRAME_GUIDES_HOOK` → `void frame_guides_draw_tail`) and the leaf / page callbacks through RELA (`FRAME_GUIDES_RELA` with direct live `commit0..14`).
   - No new strings.
 - **Validation** (on an A7 IV, on top of the v0.1.7-alpha2 package, in movie with 16:9 recording):
   - With the first Frame Guides page (eight guides), `16:9`, `9:16` and `1:1` were turned On one after another. Each change reached the setter and sent the Aspect Marker notice, and all enabled guides were drawn together on the live view. Traced: mask `0x0b` drawn, 8 free line pairs.

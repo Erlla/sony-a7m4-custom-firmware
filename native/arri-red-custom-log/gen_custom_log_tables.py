@@ -2,6 +2,9 @@
 """Standalone generator for native ISP frontend tables (custom_log_tables.h):
   - Mode 1: ARRI LogC3 (EI 800) + ARRI Wide Gamut 3 (AWG3, D65)
   - Mode 2: RED Log3G10 (IPP2)  + REDWideGamutRGB (RWG, D65)
+  - Mode 3: Panasonic V-Log     + V-Gamut (D65)
+  - Mode 4: FUJIFILM F-Log2     + F-Gamut (D65)
+  - Mode 5: FUJIFILM F-Log2 C   + F-Gamut C (D65; shares exact 1D curve with Mode 4)
 
 Read-only inputs (supplied via CLI from your local 6.02 A7M4 firmware backup):
   - Stock cpapp-b.bin Row 31 (S-Log3 7 contexts @ 0x00CB3F88..0x00CB4CF0, 7 x 572 B)
@@ -14,10 +17,13 @@ Self-checks enforced before writing custom_log_tables.h:
   1. Stock S-Log3 7 x 129 = 903 points match analytical curve to <= 1 LSB.
   2. Stock M_SG3Cine(k) * inv(M_SG3(k)) matches theoretical CIE XYZ SG3->SG3.Cine
      across all 13 illuminants to <= 0.0013 max abs element error.
-  3. Target AWG3 & RWG Q10 6-parameter matrices preserve exact unit row sum (AWB
-     white-point invariant) with max Q10 quantization error < 0.001 across all 13 illuminants.
-  4. Target LogC3 & Log3G10 572-byte gamma records are strictly non-decreasing in [0..131071]
-     with +0x220 == Y[128] and +0x224 == Y[0] across all 7 ISO contexts (c0..c6).
+  3. Target AWG3, RWG, V-Gamut, F-Gamut & F-Gamut C Q10 6-parameter matrices preserve
+     exact unit row sum (AWB white-point invariant), stay strictly inside BIONZ XR signed
+     14-bit Q10 HW clamp [-8192, +8191], and keep max Q10 quantization error < 0.001
+     across all 13 illuminants.
+  4. Target LogC3, Log3G10, V-Log & F-Log2 572-byte gamma records are strictly non-decreasing
+     in [0..122879] (CV 64..1023) with +0x220 == Y[128] and +0x224 == Y[0] across all 7 ISO
+     contexts (c0..c6).
 """
 from __future__ import annotations
 
@@ -54,10 +60,13 @@ SEG_WIDTHS = (32, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768)
 # CIE 1931 xy primaries (D65 white point: x=0.3127, y=0.3290)
 D65_XY = (0.3127, 0.3290)
 PRIMARIES = {
-    "SG3":      ((0.730000, 0.280000), (0.140000, 0.855000), (0.100000, -0.050000)),
-    "SG3.Cine": ((0.766000, 0.275000), (0.225000, 0.800000), (0.089000, -0.087000)),
-    "AWG3":     ((0.684000, 0.313000), (0.221000, 0.848000), (0.086100, -0.102000)),
-    "RWG":      ((0.780308, 0.304253), (0.121595, 1.493994), (0.095612, -0.084589)),
+    "SG3":       ((0.730000, 0.280000), (0.140000, 0.855000), (0.100000, -0.050000)),
+    "SG3.Cine":  ((0.766000, 0.275000), (0.225000, 0.800000), (0.089000, -0.087000)),
+    "AWG3":      ((0.684000, 0.313000), (0.221000, 0.848000), (0.086100, -0.102000)),
+    "RWG":       ((0.780308, 0.304253), (0.121595, 1.493994), (0.095612, -0.084589)),
+    "V-Gamut":   ((0.730000, 0.280000), (0.165000, 0.840000), (0.100000, -0.030000)),
+    "F-Gamut":   ((0.708000, 0.292000), (0.170000, 0.797000), (0.131000,  0.046000)),
+    "F-Gamut C": ((0.734700, 0.265300), (0.026300, 0.973700), (0.117300, -0.022400)),
 }
 
 
@@ -143,6 +152,31 @@ def log3g10_norm(x: float) -> float:
     return a * math.log10(xp * b + 1.0)
 
 
+def vlog_norm(x: float) -> float:
+    """Official Panasonic V-Log (V1.0) normalized transfer function."""
+    cut1 = 0.01
+    b = 0.00873
+    c = 0.241514
+    d = 0.598206
+    if x >= cut1:
+        return c * math.log10(x + b) + d
+    return 5.6 * x + 0.125
+
+
+def flog2_norm(x: float) -> float:
+    """Official FUJIFILM F-Log2 / F-Log2 C normalized transfer function (shared by Modes 4 & 5)."""
+    a = 5.555556
+    b = 0.064829
+    c = 0.245281
+    d = 0.384316
+    e = 8.799461
+    f = 0.092864
+    cut1 = 0.000889
+    if x >= cut1:
+        return c * math.log10(a * x + b) + d
+    return e * x + f
+
+
 def build_x_grid(divs: list[int]) -> list[float]:
     xs = [0.0]
     for s in range(11):
@@ -177,10 +211,16 @@ def generate(cp_path: Path, nf6_path: Path, out_header: Path = DEFAULT_OUT_H) ->
         assert m220 == ys[128] and m224 == ys[0], (ctx, m220, ys[128], m224, ys[0])
     assert slog3_max_err <= 1, f"Stock S-Log3 self-check failed: max_err={slog3_max_err}"
 
-    # 2. Build custom 7-context 572 B gamma records for ARRI LogC3 & RED Log3G10
+    # 2. Build custom 7-context 572 B gamma records for LogC3, Log3G10, V-Log & F-Log2 (shared by F-Log2 C)
     gamma_tables: list[list[bytes]] = []
     gamma_stats: dict[str, dict] = {}
-    for label, fn in (("ARRI_LogC3_EI800", logc3_ei800_norm), ("RED_Log3G10_IPP2", log3g10_norm)):
+    gamma_specs = (
+        ("ARRI_LogC3_EI800", logc3_ei800_norm),
+        ("RED_Log3G10_IPP2", log3g10_norm),
+        ("Panasonic_VLog",   vlog_norm),
+        ("FUJIFILM_FLog2",   flog2_norm),
+    )
+    for label, fn in gamma_specs:
         ctx_recs: list[bytes] = []
         ctx_summary = []
         for ctx in range(GAMMA_CTXS):
@@ -192,7 +232,7 @@ def generate(cp_path: Path, nf6_path: Path, out_header: Path = DEFAULT_OUT_H) ->
             for i in range(129):
                 x = 0.18 * (xs[i] / x18)
                 y = int(round(fn(x) * 131071.0 - 8192.0))
-                assert 0 <= y <= 131071, (label, ctx, i, y)
+                assert 0 <= y <= 122879, (label, ctx, i, y)
                 if ys:
                     assert y >= ys[-1], f"Non-monotonic {label} ctx={ctx} i={i}: {ys[-1]} -> {y}"
                 ys.append(y)
@@ -222,17 +262,26 @@ def generate(cp_path: Path, nf6_path: Path, out_header: Path = DEFAULT_OUT_H) ->
         sg3_to_sg3c_max_err = max(sg3_to_sg3c_max_err, err)
     assert sg3_to_sg3c_max_err <= 0.0013, f"Stock SG3->SG3.Cine CIE XYZ check failed: {sg3_to_sg3c_max_err}"
 
-    # 4. Compute exact 13-illuminant Sony Q10 6-param matrices for AWG3 and RWG
+    # 4. Compute exact 13-illuminant Sony Q10 6-param matrices for AWG3, RWG, V-Gamut, F-Gamut, F-Gamut C
+    mat_targets = ("AWG3", "RWG", "V-Gamut", "F-Gamut", "F-Gamut C")
     mat_tables: list[list[tuple[int, int, int, int, int, int]]] = []
     mat_stats: dict[str, dict] = {}
-    for target in ("AWG3", "RWG"):
+    for target in mat_targets:
         t = gamut_transform("SG3", target)
         rows = []
         max_q10_err = 0.0
+        min_elem = 8191
+        max_elem = -8192
         for k in range(MAT_ILLUMS):
             m_sg3 = unpack_sony_mat6(sg3_raw[k])
             m_tgt = t @ m_sg3
             p6 = pack_sony_mat6(m_tgt)
+            p, q, r, s, tt, u = p6
+            elems = (1024 + p + q, -p, -q, -r, 1024 + r + s, -s, -tt, -u, 1024 + tt + u)
+            for e in elems:
+                assert -8192 <= e <= 8191, f"{target} k={k} Q10 elem {e} exceeds BIONZ XR signed 14-bit clamp!"
+            min_elem = min(min_elem, min(elems))
+            max_elem = max(max_elem, max(elems))
             m_q10 = unpack_sony_mat6(p6)
             assert np.max(np.abs(m_q10.sum(axis=1) - 1.0)) < 1e-12
             err = float(np.max(np.abs(m_q10 - m_tgt)))
@@ -242,6 +291,8 @@ def generate(cp_path: Path, nf6_path: Path, out_header: Path = DEFAULT_OUT_H) ->
         mat_tables.append(rows)
         mat_stats[target] = dict(
             max_q10_err=round(max_q10_err, 6),
+            min_q10_elem=min_elem,
+            max_q10_elem=max_elem,
             d65_idx7_params=list(rows[7]),
             d65_idx8_params=list(rows[8]),
         )
@@ -251,26 +302,41 @@ def generate(cp_path: Path, nf6_path: Path, out_header: Path = DEFAULT_OUT_H) ->
         "/* AUTO-GENERATED by gen_custom_log_tables.py — DO NOT EDIT MANUALLY.",
         f" * Stock S-Log3 903-point self-check max_abs_err = {slog3_max_err} LSB.",
         f" * Stock SG3->SG3.Cine 13-illuminant CIE XYZ self-check max_abs_err = {sg3_to_sg3c_max_err:.6f}.",
-        f" * AWG3 max Q10 err = {mat_stats['AWG3']['max_q10_err']:.6f}; "
-        f"RWG max Q10 err = {mat_stats['RWG']['max_q10_err']:.6f}.",
+        f" * Max Q10 err: AWG3={mat_stats['AWG3']['max_q10_err']:.6f}, "
+        f"RWG={mat_stats['RWG']['max_q10_err']:.6f}, "
+        f"V-Gamut={mat_stats['V-Gamut']['max_q10_err']:.6f}, "
+        f"F-Gamut={mat_stats['F-Gamut']['max_q10_err']:.6f}, "
+        f"F-Gamut C={mat_stats['F-Gamut C']['max_q10_err']:.6f}.",
         " */",
         "#ifndef CUSTOM_LOG_TABLES_H",
         "#define CUSTOM_LOG_TABLES_H",
         "",
         "#include <stdint.h>",
         "",
-        "#define CUSTOM_LOG_MODE_ARRI_LOGC3 1u",
-        "#define CUSTOM_LOG_MODE_RED_LOG3G10 2u",
-        "#define CUSTOM_LOG_GAMMA_CTXS 7u",
-        "#define CUSTOM_LOG_GAMMA_REC_BYTES 572u",
-        "#define CUSTOM_LOG_MAT_ILLUMS 13u",
+        "#define CUSTOM_LOG_MODE_ARRI_LOGC3      1u",
+        "#define CUSTOM_LOG_MODE_RED_LOG3G10     2u",
+        "#define CUSTOM_LOG_MODE_PANASONIC_VLOG  3u",
+        "#define CUSTOM_LOG_MODE_FUJI_FLOG2      4u",
+        "#define CUSTOM_LOG_MODE_FUJI_FLOG2C     5u",
+        "#define CUSTOM_LOG_MODE_MAX             5u",
+        "#define CUSTOM_LOG_GAMMA_PROFILES       4u",
+        "#define CUSTOM_LOG_MAT_PROFILES         5u",
+        "#define CUSTOM_LOG_GAMMA_CTXS           7u",
+        "#define CUSTOM_LOG_GAMMA_REC_BYTES      572u",
+        "#define CUSTOM_LOG_MAT_ILLUMS           13u",
         "",
-        "/* [0] = ARRI LogC3 (EI 800), [1] = RED Log3G10 (IPP2); 7 ISO contexts x 572 B = 8008 B. */",
-        "static const uint8_t k_custom_log_gamma[2][7][572] __attribute__((aligned(4))) = {",
+        "/* [0]=ARRI LogC3 (EI 800), [1]=RED Log3G10 (IPP2), [2]=Panasonic V-Log, [3]=FUJIFILM F-Log2 (shared by Mode 4 & 5);",
+        " * 4 profiles x 7 ISO contexts x 572 B = 16016 B. */",
+        "static const uint8_t k_custom_log_gamma[CUSTOM_LOG_GAMMA_PROFILES][7][572] __attribute__((aligned(4))) = {",
     ]
-    mode_names = ("ARRI LogC3 (EI 800)", "RED Log3G10 (IPP2)")
+    mode_names = (
+        "ARRI LogC3 (EI 800)",
+        "RED Log3G10 (IPP2)",
+        "Panasonic V-Log",
+        "FUJIFILM F-Log2 / F-Log2 C (shared)",
+    )
     for m_idx, ctx_recs in enumerate(gamma_tables):
-        lines.append(f"    {{ /* mode {m_idx + 1}: {mode_names[m_idx]} */")
+        lines.append(f"    {{ /* gamma[{m_idx}]: {mode_names[m_idx]} */")
         for ctx, rec in enumerate(ctx_recs):
             y0 = struct.unpack_from("<I", rec, 0)[0]
             y128 = struct.unpack_from("<I", rec, 128 * 4)[0]
@@ -282,9 +348,15 @@ def generate(cp_path: Path, nf6_path: Path, out_header: Path = DEFAULT_OUT_H) ->
         lines.append("    },")
     lines.append("};")
     lines.append("")
-    lines.append("/* [0] = AWG3 (D65), [1] = REDWideGamutRGB (D65); 13 illuminants x 6 int16 (p,q,r,s,t,u) = 312 B. */")
-    lines.append("static const int16_t k_custom_log_matrix[2][13][6] __attribute__((aligned(4))) = {")
-    mat_names = ("AWG3 (D65)", "REDWideGamutRGB (D65)")
+    lines.append("/* [0]=AWG3, [1]=RWG, [2]=V-Gamut, [3]=F-Gamut, [4]=F-Gamut C (all D65); 5 x 13 x 6 int16 = 780 B. */")
+    lines.append("static const int16_t k_custom_log_matrix[CUSTOM_LOG_MAT_PROFILES][13][6] __attribute__((aligned(4))) = {")
+    mat_names = (
+        "AWG3 (D65)",
+        "REDWideGamutRGB (D65)",
+        "V-Gamut (D65)",
+        "F-Gamut (D65)",
+        "F-Gamut C (D65)",
+    )
     for m_idx, rows in enumerate(mat_tables):
         lines.append(f"    {{ /* mode {m_idx + 1}: {mat_names[m_idx]} */")
         for k, p6 in enumerate(rows):
@@ -298,7 +370,7 @@ def generate(cp_path: Path, nf6_path: Path, out_header: Path = DEFAULT_OUT_H) ->
     lines.append("")
 
     out_header.parent.mkdir(parents=True, exist_ok=True)
-    out_header.write_text("\n".join(lines), encoding="utf-8")
+    out_header.write_text("\n".join(lines), encoding="utf-8", newline="\n")
     out_sha = hashlib.sha256(out_header.read_bytes()).hexdigest()
 
     return dict(
@@ -315,7 +387,7 @@ def generate(cp_path: Path, nf6_path: Path, out_header: Path = DEFAULT_OUT_H) ->
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
-        description="Regenerate custom_log_tables.h (ARRI LogC3/AWG3 & RED Log3G10/RWG) from stock 6.02 cpapp-b.bin & nflasha6.bin."
+        description="Regenerate custom_log_tables.h (ARRI LogC3, RED Log3G10, Panasonic V-Log, FUJIFILM F-Log2 & F-Log2 C) from stock 6.02 cpapp-b.bin & nflasha6.bin."
     )
     ap.add_argument("--input-cp", required=True, type=Path, help="Path to local stock 6.02 cpapp-b.bin")
     ap.add_argument("--input-nflasha6", required=True, type=Path, help="Path to local stock 6.02 nflasha6.bin")

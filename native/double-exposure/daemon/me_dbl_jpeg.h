@@ -27,8 +27,14 @@
 
 typedef struct me_dbl_huff_dec {
     uint8_t  valid;
-    uint8_t  fast_sym[ME_DBL_JDEC_FAST_SIZE];
-    uint8_t  fast_len[ME_DBL_JDEC_FAST_SIZE];
+    /* Packed 1-load fast Huffman LUT: (sym << 8) | code_len, or 0 if code > FAST_BITS */
+    uint16_t fast_lut[ME_DBL_JDEC_FAST_SIZE];
+    /* 1-lookup AC-skip table for Tier 2 DC-only & Tier 1 half-IDCT tail skip:
+     *   0          = code > FAST_BITS (slow path)
+     *   bit 15     = EOB  (low byte = code_len)
+     *   bit 14     = ZRL  (low byte = code_len, bits 13:8 = 16)
+     *   otherwise  = AC   (low byte = code_len + sz, bits 13:8 = run + 1) */
+    uint16_t ac_skip[ME_DBL_JDEC_FAST_SIZE];
     int32_t  maxcode[17];
     int32_t  valoffset[17];
     uint8_t  huffval[256];
@@ -78,6 +84,7 @@ typedef struct me_dbl_jdec {
     uint32_t  mcus_until_rst;
 
     uint16_t  qtable[4][64];
+    uint16_t  qtable_zz[4][64];
     uint8_t   qtable_valid[4];
 
     me_dbl_huff_dec_t dc_tab[4];
@@ -107,6 +114,8 @@ int  me_dbl_jdec_open_fp(me_dbl_jdec_t *dec, FILE *fp,
                          uint64_t start_off, uint64_t max_len);
 int  me_dbl_jdec_read_mcu_row(me_dbl_jdec_t *dec, uint8_t *rgb_out,
                               uint32_t rgb_stride, uint32_t *out_rows);
+int  me_dbl_jdec_read_mcu_row_half(me_dbl_jdec_t *dec, uint8_t *rgb_out,
+                                   uint32_t rgb_stride, uint32_t *out_rows);
 int  me_dbl_jdec_finish(me_dbl_jdec_t *dec);
 int  me_dbl_jdec_decode_dc_only(me_dbl_jdec_t *dec, uint8_t **out_rgb,
                                 uint32_t *out_w, uint32_t *out_h);

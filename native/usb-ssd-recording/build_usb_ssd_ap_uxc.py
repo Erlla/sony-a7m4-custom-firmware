@@ -7,15 +7,18 @@ and extends all 34 shared string_*.uxc banks with localized strings for:
   - Method 20: Real-Time Exposure Waveform V2 & Level on Histogram (0x0204E8C0..0x0204E8C7)
   - Method 22: High-Speed Continuous Burst (0x0204E8C8..0x0204E8CB)
   - Method 23: Internal CinemaDNG & RDC6 .SRAW v3 RAW Video (0x0204E8D0..0x0204E8FE, sparse 0xF1..0xF2)
-  - Method 25: Native ARRI LogC3 / RED Log3G10 Color Gamut options (0x0204E8FF..0x0204E902)
-  - Method 26: In-Camera 4-Mode Double Exposure & Ghost Overlay (0x0204E903..0x0204E910)
+  - Method 25: Native Custom Log Color Gamut options — ARRI LogC3, RED Log3G10, V-Log, F-Log2, F-Log2 C (0x0204E8FF..0x0204E902, 0x0204E93B..0x0204E940)
+  - Method 26: In-Camera 4-Mode Double Exposure & Ghost Overlay + Still Fn Menu (0x0204E903..0x0204E910)
   - Method 27: Third-Party Lens WB Calibration / LENSWB (0x0204E911..0x0204E917)
   - Method 28: Mechanical/EFCS Bulb Timer 2-900s (stock MenuDB strings + shared 0x0204E910 caution)
   - Method 30: 3.5mm Mic-In LTC Timecode Jam-Sync & S&Q Free-Run TC Catch-Up (0x0204E918..0x0204E923)
   - Method 20: Waveform Position / Size presets & Waveform Smoothing (0x0204E924..0x0204E933)
   - Method 31: Shutter angle on the dial (Sony's own Shutter Mode item and strings, no new UXC strings)
-  - Method 32: BIG6 Home screen in movie & scan-mode badge (0x0204E934..0x0204E935)
+  - Method 32: BIG6 Home screen in movie & scan-mode badge (0x0204E934..0x0204E936)
   - Method 33: Frame Guides in Aspect Marker (Sony's own Aspect Marker strings, no new UXC strings)
+  - Method 34: Cine EI / Cine EI Quick (Dual Base ISO 800 / 3200, stock MenuDB strings)
+  - Method 35: 3.2K 100p High-Frame-Rate (0x0204E937..0x0204E938)
+  - Method 36: S35 4K 3:2 PAL 50p (0x0204E939..0x0204E93A)
 
 All baseline firmware inputs (appFw.so, ap_build.json, module.elf, string_*.uxc)
 are supplied via CLI; no Sony firmware binaries are bundled in this repository.
@@ -47,11 +50,12 @@ BLBT_DIR = NATIVE_ROOT / 'bulb-timer'
 LTC_DIR = NATIVE_ROOT / 'ltc-timecode-jam-sync'
 SHUTTER_ANGLE_DIR = NATIVE_ROOT / 'shutter-angle'
 BIG6_DIR = NATIVE_ROOT / 'big6-home'
+CINE_EI_DIR = NATIVE_ROOT / 'cine-ei'
 OG_AP_DIR = NATIVE_ROOT / 'open-gate' / 'src' / 'ap'
 FF_AP_DIR = NATIVE_ROOT / 'uncropped-4k60-ff' / 'src' / 'ap'
 
-RX_VA, RX_OFF, RX_MAX = 0x09400000, 0x05FC0000, 0x20000
-RW_VA, RW_OFF, RW_MAX = 0x09420000, 0x05FE0000, 0x40000
+RX_VA, RX_OFF, RX_MAX = 0x09400000, 0x05FC0000, 0x40000
+RW_VA, RW_OFF, RW_MAX = 0x09440000, 0x06000000, 0x40000
 
 
 def resolve_zig(zig_arg: str) -> str:
@@ -755,10 +759,10 @@ USB_UXC_STRINGS: dict[int, dict[str, str]] = {
         'en': 'Additive: sums pixel values from both shots with saturation.',
     },
     0x0204e910: {
-        'sc': '连拍模式下不可用',
-        'tc': '連拍模式下不可用',
-        'ja': '連続撮影時は使用不可',
-        'en': 'Unavailable in Cont. Shooting',
+        'sc': '当前拍摄模式下不可用',
+        'tc': '目前過片模式下不可用',
+        'ja': '現在のドライブモードでは使用不可',
+        'en': 'Unavailable in this Drive Mode',
     },
     # Method 27: 3rd-Party Lens WB Compensation (副厂矫正, MID 169 / pub 0x0a8)
     # Allocated at 0x0204e911..0x0204e917 (7 SIDs -> 109 total custom UXC SIDs across 34 languages)
@@ -926,9 +930,74 @@ USB_UXC_STRINGS: dict[int, dict[str, str]] = {
         'ja': '入：中・大サイズで滑らかに表示します。切：測定した列をそのまま表示します。',
         'en': 'On: smoother trace at Medium and Large. Off: draws the measured columns as they are.',
     },
-    # Method 32: BIG6 Home screen (scr7286_0001) scan-mode badge strings (2 SIDs -> 139 total custom UXC SIDs across 34 languages)
+    # Method 32: BIG6 Home screen (scr7286_0001) scan-mode badge strings (3 SIDs: OG, 1.2x, 1.1x)
     0x0204e934: {'sc': 'OG', 'tc': 'OG', 'ja': 'OG', 'en': 'OG'},
     0x0204e935: {'sc': '1.2x', 'tc': '1.2x', 'ja': '1.2x', 'en': '1.2x'},
+    0x0204e936: {'sc': '1.1x', 'tc': '1.1x', 'ja': '1.1x', 'en': '1.1x'},
+    # Method 35: MID 34 24th row XAVC HS 3.2K 100p (2 SIDs)
+    0x0204e937: {
+        'sc': 'XAVC HS 3.2K 100p',
+        'tc': 'XAVC HS 3.2K 100p',
+        'ja': 'XAVC HS 3.2K 100p',
+        'en': 'XAVC HS 3.2K 100p',
+    },
+    0x0204e938: {
+        'sc': '1.1x裁切3200×1792 100p HEVC 10-bit 4:2:2/4:2:0高帧率录制（仅限PAL制式，需关闭Proxy）。',
+        'tc': '1.1x裁切3200×1792 100p HEVC 10-bit 4:2:2/4:2:0高影格率錄製（僅限PAL制式，需關閉Proxy）。',
+        'ja': '1.1倍クロップ3200×1792 100p HEVC 10-bit 4:2:2/4:2:0ハイフレームレート記録（PAL専用・Proxy切）。',
+        'en': '1.1x crop 3200x1792 100p HEVC 10-bit 4:2:2/4:2:0 recording (PAL only, Proxy Off).',
+    },
+    # Method 36: MID 34 25th row XAVC HS S35 4K 3:2 (2 SIDs)
+    0x0204e939: {
+        'sc': 'XAVC HS S35 4K 3:2',
+        'tc': 'XAVC HS S35 4K 3:2',
+        'ja': 'XAVC HS S35 4K 3:2',
+        'en': 'XAVC HS S35 4K 3:2',
+    },
+    0x0204e93a: {
+        'sc': 'S35 1.4x裁切3840×2560 3:2 HEVC 10-bit 50p录制（仅限PAL制式，需关闭Proxy）。',
+        'tc': 'S35 1.4x裁切3840×2560 3:2 HEVC 10-bit 50p錄製（僅限PAL制式，需關閉Proxy）。',
+        'ja': 'S35 1.4倍クロップ3840×2560 3:2 HEVC 10-bit 50p記録（PAL専用・Proxy切）。',
+        'en': 'S35 1.4x crop 3840x2560 3:2 HEVC 10-bit PAL 50p recording (PAL only, Proxy Off).',
+    },
+    # Method 25 (expanded): Panasonic V-Log / V-Gamut, FUJIFILM F-Log2 / F-Gamut,
+    # FUJIFILM F-Log2 C / F-Gamut C in ColorGamut_0x9d (6 SIDs -> 150 total custom UXC SIDs across 34 languages)
+    0x0204e93b: {
+        'sc': 'V-Log / V-Gamut',
+        'tc': 'V-Log / V-Gamut',
+        'ja': 'V-Log / V-Gamut',
+        'en': 'V-Log / V-Gamut',
+    },
+    0x0204e93c: {
+        'sc': '以Panasonic V-Log伽马与V-Gamut色域录制（基准ISO 800）。',
+        'tc': '以Panasonic V-Log伽瑪與V-Gamut色域錄製（基準ISO 800）。',
+        'ja': 'Panasonic V-LogガンマとV-Gamut色域で記録します（基準ISO 800）。',
+        'en': 'Records using Panasonic V-Log gamma and V-Gamut color space (Base ISO 800).',
+    },
+    0x0204e93d: {
+        'sc': 'F-Log2 / F-Gamut',
+        'tc': 'F-Log2 / F-Gamut',
+        'ja': 'F-Log2 / F-Gamut',
+        'en': 'F-Log2 / F-Gamut',
+    },
+    0x0204e93e: {
+        'sc': '以FUJIFILM F-Log2伽马与F-Gamut色域录制（基准ISO 800）。',
+        'tc': '以FUJIFILM F-Log2伽瑪與F-Gamut色域錄製（基準ISO 800）。',
+        'ja': 'FUJIFILM F-Log2ガンマとF-Gamut色域で記録します（基準ISO 800）。',
+        'en': 'Records using FUJIFILM F-Log2 gamma and F-Gamut color space (Base ISO 800).',
+    },
+    0x0204e93f: {
+        'sc': 'F-Log2 C / F-Gamut C',
+        'tc': 'F-Log2 C / F-Gamut C',
+        'ja': 'F-Log2 C / F-Gamut C',
+        'en': 'F-Log2 C / F-Gamut C',
+    },
+    0x0204e940: {
+        'sc': '以FUJIFILM F-Log2伽马与F-Gamut C色域录制（基准ISO 800）。',
+        'tc': '以FUJIFILM F-Log2伽瑪與F-Gamut C色域錄製（基準ISO 800）。',
+        'ja': 'FUJIFILM F-Log2ガンマとF-Gamut C色域で記録します（基準ISO 800）。',
+        'en': 'Records using FUJIFILM F-Log2 gamma and F-Gamut C color space (Base ISO 800).',
+    },
 }
 
 
@@ -1128,6 +1197,15 @@ def load_main_ap_chain(input_ap: Path, main_symbols_path: Path, main_module_elf_
         # 3.5K->HD 120p/100p removal PH[26] bindings
         'og_movie_or_still_menu_allowed': msyms['og_movie_or_still_menu_allowed'],
         'og_35k_hd_active': msyms['og_35k_hd_active'],
+        # Cine EI / Cine EI Quick & 3.2K 100p / S35 4K 3:2 PH[26] bindings
+        'ap_lut_avail_lt_2': msyms['ap_lut_avail_lt_2'],
+        'main_ap_iso_hook': msyms['ap_iso_hook'],
+        'main_ap_bulk4063_post_lut': msyms['ap_bulk4063_post_lut'],
+        'main_ap_lut_set_param': msyms['ap_lut_set_param'],
+        'main_port_58k_format_wire': msyms['port_58k_format_wire'],
+        'main_port_mpr_set_movie_param_1': msyms['port_mpr_set_movie_param_1'],
+        'main_port_mpr_set_movie_param_2': msyms['port_mpr_set_movie_param_2'],
+        'port_option_cache': msyms['port_option_cache'],
     }
     # Dynamically resolve mainline PH[27] internal BSS state symbols from main module ELF
     # (ZERO hardcoded 0x93f.... addresses; strict st_size assertions for ABI safety!)
@@ -1156,9 +1234,15 @@ def load_main_ap_chain(input_ap: Path, main_symbols_path: Path, main_module_elf_
         'ad_target_ntsc': (4,),
         'ad_rec_active': (4,),
         'ad_writer_busy': (4,),
+        'ad_cp_tx_seq': (4,),
         'og_carrier_io_lock': (4,),
         'cdng_carrier_sync_pending': (4,),
         'cdng_boot_synced': (1, 4),
+        # Cine EI & 3.2K 100p / S35 4K 3:2 PH[27] BSS bindings
+        'g_lut_isp_state': (16,),
+        'g_saved': (66,),
+        'leaf_image': (192,),
+        'stock_disabled_hs4k': (8,),
     }
     sq_orig_fn_map = {
         'save_current_carrier_state_if_applicable': 'orig_save_current_carrier_state_if_applicable',
@@ -1183,6 +1267,26 @@ def load_main_ap_chain(input_ap: Path, main_symbols_path: Path, main_module_elf_
         'restore_shd_fps_for': 'orig_restore_shd_fps_for',
         'og_native_menu_tick_cleanup': 'orig_og_native_menu_tick_cleanup',
         'og_native_menu_stock_commit': 'orig_og_native_menu_stock_commit',
+        # Cine EI & 3.2K 100p / S35 4K 3:2 PH[26] helper bindings
+        'patch_iso_slog3': 'orig_patch_iso_slog3',
+        'send_lut_words': 'main_send_lut_words',
+        'send_iso_uipc': 'main_send_iso_uipc',
+        'ap_lut_sync_after_mr_load': 'orig_ap_lut_sync_after_mr_load',
+        'og_native_menu_install': 'orig_og_native_menu_install',
+        'og_native_menu_get': 'orig_og_native_menu_get',
+        'og_native_menu_set': 'orig_og_native_menu_set',
+        'og_58k_wire_active': 'orig_og_58k_wire_active',
+        'og_58k_prepare_format_input': 'orig_og_58k_prepare_format_input',
+        'og_fps_lock_hs4k_active': 'orig_og_fps_lock_hs4k_active',
+        'og_proxy_menu_forbidden': 'orig_og_proxy_menu_forbidden',
+        'og_apsc_forbidden': 'orig_og_apsc_forbidden',
+        'og_manual_apsc_crop_active': 'og_manual_apsc_crop_active',
+        # Extended-HS REC-block, idle-tick, switch-finish/fail/abort hooks
+        'og_rec_start_blocked_reason': 'orig_og_rec_start_blocked_reason',
+        'og_tick_is_idle': 'orig_og_tick_is_idle',
+        'finish_switch_cycle': 'orig_finish_switch_cycle',
+        'fail_current_switch': 'orig_fail_current_switch',
+        'abort_active_phase': 'orig_abort_active_phase',
     }
     sq_owner_names = {
         'og_native_option_vis_predicate',
@@ -1194,6 +1298,8 @@ def load_main_ap_chain(input_ap: Path, main_symbols_path: Path, main_module_elf_
         'og_deferred_custom_raw',
         'og_movie_adapter_tick',
         'adapter_submit',
+        'port_58k_apsc_wire',
+        'port_58k_frame_size_wire',
     }
     sq_owners: dict[str, tuple[int, int]] = {}
     og_movie_register_titles_va = 0
@@ -1425,7 +1531,7 @@ def load_main_ap_chain(input_ap: Path, main_symbols_path: Path, main_module_elf_
             sq_35k_hd_counts['sq_option_vis_predicate_tail_hook'] += 1
         elif tgt == chain_targets['orig_custom_option_disabled']:
             assert is_bl, f'Expected BL custom_option_disabled @ {pc:#x}'
-            sq_35k_hd_call_sites.append((pc, tgt, 'sq_custom_option_disabled_hook', True))
+            sq_35k_hd_call_sites.append((pc, tgt, 'k32_custom_option_disabled_hook', True))
             sq_35k_hd_counts['sq_custom_option_disabled_hook'] += 1
         elif tgt == chain_targets['orig_sq_cap_fps_val_ok']:
             assert is_bl, f'Expected BL sq_cap_fps_val_ok @ {pc:#x}'
@@ -1542,9 +1648,78 @@ def load_main_ap_chain(input_ap: Path, main_symbols_path: Path, main_module_elf_
     )
     sq_nm_extra_call_sites: list[tuple[int, int, str, bool]] = [
         (def_carrier_ok_sites[0][0], def_carrier_ok_sites[0][1], 'sq_carrier_ok_clamp_shd_deferred_hook', True),
-        (tick_cleanup_sites[0][0], tick_cleanup_sites[0][1], 'sq_idle_tick_cleanup_hook', True),
+        (tick_cleanup_sites[0][0], tick_cleanup_sites[0][1], 'k32_idle_tick_cleanup_hook', True),
         (park_commit_pc, park_commit_tgt, 'sq_adapter_submit_park_commit_hook', True),
     ]
+
+    # Dynamically discover Cine EI & 3.2K 100p / S35 4K 3:2 PH[26] B/BL call sites
+    apsc_wire_va, apsc_wire_sz = sq_owners['port_58k_apsc_wire']
+    fsize_wire_va, fsize_wire_sz = sq_owners['port_58k_frame_size_wire']
+    cine_ei_ph26_sites: list[tuple[int, int, str, bool]] = []
+    k32_ph26_call_sites: list[tuple[int, int, str, bool]] = []
+    ext_counts: dict[str, int] = {
+        'cine_ei_patch_iso_slog3': 0,
+        'cine_ei_sync_after_mr_load_hook': 0,
+        'k32_native_menu_install_hook': 0,
+        'k32_prepare_format_input_hook': 0,
+        'k32_or_58k_wire_active_hook': 0,
+        'k32_fps_lock_hs4k_active_hook': 0,
+        'k32_proxy_menu_forbidden_hook': 0,
+        'k32_apsc_forbidden_hook': 0,
+    }
+    for off in range(0, len(ph26_bytes), 4):
+        w = struct.unpack_from('<I', ph26_bytes, off)[0]
+        if (w & 0x7c000000) != 0x14000000:
+            continue
+        pc = ph26_va + off
+        tgt = decode_branch_target(w, pc)
+        is_bl = (w & 0x80000000) != 0
+        if tgt == chain_targets['orig_patch_iso_slog3']:
+            cine_ei_ph26_sites.append((pc, tgt, 'cine_ei_patch_iso_slog3', is_bl))
+            ext_counts['cine_ei_patch_iso_slog3'] += 1
+        elif tgt == chain_targets['orig_ap_lut_sync_after_mr_load']:
+            cine_ei_ph26_sites.append((pc, tgt, 'cine_ei_sync_after_mr_load_hook', is_bl))
+            ext_counts['cine_ei_sync_after_mr_load_hook'] += 1
+        elif tgt == chain_targets['orig_og_native_menu_install']:
+            assert is_bl, f'Expected BL og_native_menu_install @ {pc:#x}'
+            k32_ph26_call_sites.append((pc, tgt, 'k32_native_menu_install_hook', True))
+            ext_counts['k32_native_menu_install_hook'] += 1
+        elif tgt == chain_targets['orig_og_58k_prepare_format_input']:
+            assert is_bl, f'Expected BL og_58k_prepare_format_input @ {pc:#x}'
+            k32_ph26_call_sites.append((pc, tgt, 'k32_prepare_format_input_hook', True))
+            ext_counts['k32_prepare_format_input_hook'] += 1
+        elif tgt == chain_targets['orig_og_58k_wire_active'] and (
+            (apsc_wire_va <= pc < apsc_wire_va + apsc_wire_sz) or
+            (fsize_wire_va <= pc < fsize_wire_va + fsize_wire_sz)
+        ):
+            assert is_bl, f'Expected BL og_58k_wire_active @ {pc:#x}'
+            k32_ph26_call_sites.append((pc, tgt, 'k32_or_58k_wire_active_hook', True))
+            ext_counts['k32_or_58k_wire_active_hook'] += 1
+        elif tgt == chain_targets['orig_og_fps_lock_hs4k_active']:
+            assert is_bl, f'Expected BL og_fps_lock_hs4k_active @ {pc:#x}'
+            k32_ph26_call_sites.append((pc, tgt, 'k32_fps_lock_hs4k_active_hook', True))
+            ext_counts['k32_fps_lock_hs4k_active_hook'] += 1
+        elif tgt == chain_targets['orig_og_proxy_menu_forbidden']:
+            assert is_bl, f'Expected BL og_proxy_menu_forbidden @ {pc:#x}'
+            k32_ph26_call_sites.append((pc, tgt, 'k32_proxy_menu_forbidden_hook', True))
+            ext_counts['k32_proxy_menu_forbidden_hook'] += 1
+        elif tgt == chain_targets['orig_og_apsc_forbidden']:
+            assert is_bl, f'Expected BL og_apsc_forbidden @ {pc:#x}'
+            k32_ph26_call_sites.append((pc, tgt, 'k32_apsc_forbidden_hook', True))
+            ext_counts['k32_apsc_forbidden_hook'] += 1
+    expected_ext_counts = {
+        'cine_ei_patch_iso_slog3': 3,
+        'cine_ei_sync_after_mr_load_hook': 1,
+        'k32_native_menu_install_hook': 1,
+        'k32_prepare_format_input_hook': 1,
+        'k32_or_58k_wire_active_hook': 2,
+        'k32_fps_lock_hs4k_active_hook': 3,
+        'k32_proxy_menu_forbidden_hook': 2,
+        'k32_apsc_forbidden_hook': 6,
+    }
+    assert ext_counts == expected_ext_counts, (
+        f'Unexpected PH[26] Cine EI / Extended-HS call site counts: {ext_counts} != {expected_ext_counts}'
+    )
 
     return raw, {
         'source_ap': str(input_ap),
@@ -1563,6 +1738,8 @@ def load_main_ap_chain(input_ap: Path, main_symbols_path: Path, main_module_elf_
         'sq_35k_hd_call_sites': sq_35k_hd_call_sites,
         'sq_nm_call_sites': sq_nm_call_sites,
         'sq_nm_extra_call_sites': sq_nm_extra_call_sites,
+        'cine_ei_ph26_sites': cine_ei_ph26_sites,
+        'k32_ph26_call_sites': k32_ph26_call_sites,
         'has_playback_lut': (b'SL3SG3Ctos709.cube' in ph26_bytes),
     }
 
@@ -1838,6 +2015,7 @@ FRAME_GUIDES_DIR = NATIVE_ROOT / 'frame-guides'
 FRAME_GUIDES_HOOK = (0x018ad868, 0x018ad0f8, 'frame_guides_draw_tail', False)  # branch hook (site, old target, ...)
 FRAME_GUIDES_PAGE = 0x0595c8a0       # Time-lapse Settings, 33 children
 FRAME_GUIDES_PAGE_KEY = 0x78
+FRAME_GUIDES_PAGE_STOCK_PRM = 0x057c
 FRAME_GUIDES_ASPECT_MARKER = (0x1a5, 0x05902880)  # Sony's Aspect Marker: key, leaf (16 rows at 0x04011070)
 FRAME_GUIDES_STOCK_COMMIT = 0x01cd7410
 FRAME_GUIDES_STOCK_VISIBLE = 0x01c9efbc  # Sony's "always available" predicate (leaf +0x70), used by Guideframe
@@ -1878,11 +2056,8 @@ FRAME_GUIDES_BINDINGS: dict[str, int] = {
     'frame_guides_stock_guideframe': 0x018ad0f8,
     'frame_guides_set_line': 0x018acbb4,
     'frame_guides_notify': 0x0256c714,     # Sony's setting-changed notifier; every marker setter ends with it
-    'frame_guides_leaf_va': FRAME_GUIDES_LEAVES[0][1],
-    'frame_guides_leaf_b_va': FRAME_GUIDES_LEAVES[10][1],
-    'frame_guides_commit_skip_ret': 0x01c15604,
 }
-FRAME_GUIDES_GC_ROOTS = ['frame_guides_draw_tail', 'frame_guides_menu_commit_bypass', 'frame_guides_menu_disabled',
+FRAME_GUIDES_GC_ROOTS = ['frame_guides_draw_tail', 'frame_guides_menu_disabled',
                          *[f'frame_guides_{op}{i}' for i in range(len(FRAME_GUIDES_LEAVES))
                            for op in ('get', 'set', 'commit')]]
 # r_offset -> (expected_old_addend, symbol, also_patch_slot), merged into patch_appfw's rela_updates.
@@ -1947,9 +2122,11 @@ def patch_frame_guides(getva, putva) -> None:
     page = FRAME_GUIDES_PAGE
     assert getva(page, 8) == struct.pack('<II', 0x0200a926, 0x02008b8c), 'Time-lapse Settings title / help'
     assert getva(page + 0x0c, 8) == struct.pack('<II', 0x2e3, 0x2e3), 'Time-lapse Settings screens'
+    assert getva(page + 0x18, 4) == u32(FRAME_GUIDES_PAGE_STOCK_PRM), 'Time-lapse Settings page PRM'
     assert getva(page + 0x60, 8) == struct.pack('<HHI', 0, 0, 33), 'Time-lapse Settings shown / children'
     putva(page, struct.pack('<II', title, help_))
     putva(page + 0x0c, struct.pack('<II', 0x2d7, 0x4cf))  # Sony's plain sub-page screens (Auto/Manual Swt. Set.)
+    putva(page + 0x18, u32(FRAME_GUIDES_NO_PRM))          # clear dormant Time-lapse PRM 0x057c -> NO_PRM 0x3b98
     putva(page + 0x60, b'\x01\x00')
     putva(page + 0x64, u32(len(FRAME_GUIDES_LEAVES)))
 
@@ -2052,10 +2229,10 @@ def compile_stage1c_module(zig_exe: str, work_dir: Path, chain: dict) -> tuple[b
         'stock_is_supported_inner': 0x1c03ec4,
         'stock_is_visible_inner': 0x1c0efd4,
         'stock_media_other_open_screen': 0x1b97d78,
-        # Warm Suspend / Resume chain: usb -> me_dbl -> lenswb -> blbt -> ltc -> stock 0x34b84b0/a5c0/a328
-        'prev_ltc_power_off_run': 0x34b84b0,
-        'prev_ltc_power_on_run': 0x34ba5c0,
-        'prev_ltc_power_off_cancel_run': 0x34ba328,
+        # Warm Suspend / Resume chain: usb -> me_dbl -> lenswb -> blbt -> ltc -> k32 -> stock 0x34b84b0/a5c0/a328
+        'prev_k32_power_off_run': 0x34b84b0,
+        'prev_k32_power_on_run': 0x34ba5c0,
+        'prev_k32_power_off_cancel_run': 0x34ba328,
         # Stock USB leaf callbacks
         'stock_leaf_1113_disabled': 0x1c4c894,
         'stock_leaf_1120_disabled': 0x1c4c7b4,
@@ -2190,6 +2367,7 @@ def compile_stage1c_module(zig_exe: str, work_dir: Path, chain: dict) -> tuple[b
         'ad_target_ntsc': t['ad_target_ntsc'],
         'ad_rec_active': t['ad_rec_active'],
         'ad_writer_busy': t['ad_writer_busy'],
+        'ad_cp_tx_seq': t['ad_cp_tx_seq'],
         'og_carrier_io_lock': t['og_carrier_io_lock'],
         'cdng_carrier_sync_pending': t['cdng_carrier_sync_pending'],
         'cdng_boot_synced': t['cdng_boot_synced'],
@@ -2423,7 +2601,7 @@ def compile_stage1c_module(zig_exe: str, work_dir: Path, chain: dict) -> tuple[b
         **SHUTTER_ANGLE_BINDINGS,
         # Method 32: BIG6 Home screen (big6_home_ap.S)
         **BIG6_BINDINGS,
-        # Method 33: Frame Guides (frame_guides_ap.c / frame_guides_hooks.S)
+        # Method 33: Frame Guides (frame_guides_ap.c)
         **FRAME_GUIDES_BINDINGS,
         # Method 30: 3.5mm Mic-In LTC Jam-Sync (ltc_sync_ap.c) bindings
         'ltc_plt_osal_dynamic_id': 0x017164f0,
@@ -2489,6 +2667,84 @@ def compile_stage1c_module(zig_exe: str, work_dir: Path, chain: dict) -> tuple[b
         'r328_stop': 0x09382258,
         'r358_es_flush_tramp': 0x09307470,
         'orig_ue_check_file7': 0x09306b2c,
+        # Method 34: Cine EI / Cine EI Quick + Double Exposure Still Fn Menu (cine_ei_ap.c) bindings
+        'ap_next_seq_token': 0x035e7de4,
+        'ap_iso4029_exec': 0x035f6678,
+        'cine_ei_model_lock': 0x02ee71e8,
+        'cine_ei_model_unlock': 0x02ee6ec4,
+        'cine_ei_shoot_mode': 0x07fdb4b8,
+        'cine_ei_direct_rec': 0x07fe28d8,
+        'cine_ei_still_movie_switch': 0x08002328,
+        'cine_ei_log_shooting': 0x07fec770,
+        'cine_ei_picture_prof': 0x07feeac8,
+        'cine_ei_base_iso': 0x07fee3c0,
+        'cine_ei_base_iso_switch_ei': 0x07fee3e8,
+        'cine_ei_ei_auto': 0x07fee420,
+        'cine_ei_ei_low': 0x07fee458,
+        'cine_ei_ei_high': 0x07fee490,
+        'cine_ei_base_iso_high': 0x0806cf10,
+        'cine_ei_ev_auto': 0x0806d168,
+        'cine_ei_ev_low': 0x0806d198,
+        'cine_ei_ev_high': 0x0806d1c8,
+        'main_lut_isp_state': t['g_lut_isp_state'],
+        'main_lut_g_saved': t['g_saved'],
+        'main_send_lut_words': t['main_send_lut_words'],
+        'main_send_iso_uipc': t['main_send_iso_uipc'],
+        'main_ap_iso_hook': t['main_ap_iso_hook'],
+        'main_ap_bulk4063_post_lut': t['main_ap_bulk4063_post_lut'],
+        'main_ap_lut_set_param': t['main_ap_lut_set_param'],
+        'orig_ap_lut_sync_after_mr_load': t['orig_ap_lut_sync_after_mr_load'],
+        'me_dbl_fn_belt_ret_false': 0x021ae13c,
+        'me_dbl_fn_belt_gate_cont': 0x021ae198,
+        'me_dbl_fn_tile_icon_cont': 0x021af3f0,
+        # Methods 35 & 36: 3.2K 100p (alias 5658) & S35 4K 3:2 (alias 5659) (k32_100p_ap.c) bindings
+        'k32_register_option': 0x01cd0fe4,
+        'k32_register_parent': 0x01cd1934,
+        'k32_register_secondary': 0x01cd29f8,
+        'k32_register_canonical': 0x01cd2bec,
+        'k32_enqueue_movie_format': 0x024ef9bc,
+        'k32_enqueue_apsc': 0x024f1014,
+        'k32_notify_prop': 0x0256d4ec,
+        'k32_model_lock': 0x02ee71e8,
+        'k32_model_unlock': 0x02ee6ec4,
+        'k32_haita_flush': 0x0252fc78,
+        'k32_osal_valloc': 0x01718130,
+        'k32_osal_send': 0x017169c0,
+        'k32_osal_free': 0x01718450,
+        'k32_plt_dlsym': 0x017166a0,
+        'k32_rp_record_api_slot': 0x09310008,
+        'main_leaf_image': t['leaf_image'],
+        'main_stock_disabled_hs4k': t['stock_disabled_hs4k'],
+        'og_manual_apsc_crop_active': t['og_manual_apsc_crop_active'],
+        'orig_og_native_menu_install': t['orig_og_native_menu_install'],
+        'orig_og_native_menu_get': t['orig_og_native_menu_get'],
+        'orig_og_native_menu_set': t['orig_og_native_menu_set'],
+        'orig_og_58k_wire_active': t['orig_og_58k_wire_active'],
+        'orig_og_58k_prepare_format_input': t['orig_og_58k_prepare_format_input'],
+        'orig_og_fps_lock_hs4k_active': t['orig_og_fps_lock_hs4k_active'],
+        'orig_og_proxy_menu_forbidden': t['orig_og_proxy_menu_forbidden'],
+        'orig_og_apsc_forbidden': t['orig_og_apsc_forbidden'],
+        'orig_og_movie_adapter_active_mode_plus4': t['og_movie_adapter_active_mode'] + 4,
+        'orig_og_native_option_predicate_plus4': t['main_native_option_predicate'] + 4,
+        'orig_og_rec_start_blocked_reason_plus4': t['orig_og_rec_start_blocked_reason'] + 4,
+        'orig_og_tick_is_idle_plus4': t['orig_og_tick_is_idle'] + 4,
+        'orig_finish_switch_cycle_plus4': t['orig_finish_switch_cycle'] + 4,
+        'orig_fail_current_switch_plus4': t['orig_fail_current_switch'] + 4,
+        'orig_abort_active_phase_plus4': t['orig_abort_active_phase'] + 4,
+        'main_port_58k_format_wire': t['main_port_58k_format_wire'],
+        'main_port_mpr_set_movie_param_1': t['main_port_mpr_set_movie_param_1'],
+        'main_port_mpr_set_movie_param_2': t['main_port_mpr_set_movie_param_2'],
+        'k32_native_format_wire_cont': 0x035f8dfc,
+        'k32_native_vdt_rate_cont': 0x035bd1fc,
+        'k32_native_convert_main_cont': 0x03619814,
+        'k32_native_hud_fps_cont': 0x02442314,
+        'k32_native_hs_rec_setting_get_cont': 0x01c364cc,
+        'k32_native_item_visible_cont': 0x01c0f130,
+        'k32_native_item_text_cont': 0x01c10cd8,
+        'k32_native_item_text_raw_cont': 0x01c0df94,
+        'k32_native_item_grid_r8_cont': 0x01c10a38,
+        'k32_native_item_grid_r9_cont': 0x01c10b38,
+        'k32_native_mp_send': 0x0183c8e0,
     }
 
     ld_lines = [
@@ -2503,15 +2759,14 @@ def compile_stage1c_module(zig_exe: str, work_dir: Path, chain: dict) -> tuple[b
         '  /DISCARD/ : { *(.eh_frame*) *(.comment*) *(.note*) }',
         '}',
         # In-PH[28] clean non-shadowing chains:
-        #   - commit bypass: wfm2 -> frame_guides -> cdng -> me_dbl -> lenswb -> ltc -> usb(+hsb) -> main
+        #   - commit bypass: wfm2 -> cdng -> me_dbl -> lenswb -> ltc -> usb(+hsb) -> main
         #   - caution / 0x0395: cdng -> me_dbl -> lenswb -> blbt -> usb -> ltc -> main
         #   - is_item_disabled_direct: cdng -> me_dbl -> lenswb -> blbt -> ltc -> stock 0x01c0e334
-        #   - power_off/on/cancel: usb -> me_dbl -> lenswb -> blbt -> ltc -> stock 0x034b84b0/a5c0/a328
+        #   - power_off/on/cancel: usb -> me_dbl -> lenswb -> blbt -> ltc -> k32 -> stock 0x034b84b0/a5c0/a328
         #   - value_text (0x01c07fd0): usb -> ltc -> cdng -> stock
         #   - help_text  (0x01c0e0bc): lenswb -> ltc -> stock
         #   - scr1003_vt10 (0x059a50c0): lenswb -> ltc -> cdng -> stock
-        'wfm2_prev_menu_commit_bypass = frame_guides_menu_commit_bypass;',
-        'frame_guides_prev_menu_commit_bypass = cdng_menu_commit_bypass;',
+        'wfm2_prev_menu_commit_bypass = cdng_menu_commit_bypass;',
         'prev_menu_commit_bypass = me_dbl_menu_commit_bypass;',
         'prev_me_menu_commit_bypass = lenswb_menu_commit_bypass;',
         'prev_lenswb_menu_commit_bypass = ltc_menu_commit_bypass;',
@@ -2542,14 +2797,17 @@ def compile_stage1c_module(zig_exe: str, work_dir: Path, chain: dict) -> tuple[b
         'prev_me_power_off_run = lenswb_power_off_run_hook;',
         'prev_lenswb_power_off_run = blbt_power_off_run_hook;',
         'prev_blbt_power_off_run = ltc_power_off_run_hook;',
+        'prev_ltc_power_off_run = k32_power_off_run_hook;',
         'stock_sequence_power_on_run = me_dbl_power_on_run_hook;',
         'prev_me_power_on_run = lenswb_power_on_run_hook;',
         'prev_lenswb_power_on_run = blbt_power_on_run_hook;',
         'prev_blbt_power_on_run = ltc_power_on_run_hook;',
+        'prev_ltc_power_on_run = k32_power_on_run_hook;',
         'stock_sequence_power_off_cancel_run = me_dbl_power_off_cancel_run_hook;',
         'prev_me_power_off_cancel_run = lenswb_power_off_cancel_run_hook;',
         'prev_lenswb_power_off_cancel_run = blbt_power_off_cancel_run_hook;',
         'prev_blbt_power_off_cancel_run = ltc_power_off_cancel_run_hook;',
+        'prev_ltc_power_off_cancel_run = k32_power_off_cancel_run_hook;',
         'stock_get_menu_value_text = ltc_menu_value_text;',
         'prev_ltc_get_menu_value_text = cdng_get_menu_value_text_hook;',
         'stock_get_menu_help_text = ltc_menu_help_sid;',
@@ -2572,6 +2830,8 @@ def compile_stage1c_module(zig_exe: str, work_dir: Path, chain: dict) -> tuple[b
         (ARRI_RED_DIR / 'log_profile_ap.c',   'log_profile_ap.c',     COMPILE_FLAGS_OUT,       ARRI_RED_DIR),
         (OG_AP_DIR / 'sq_custom_ap.c',        'sq_custom_ap.c',       COMPILE_FLAGS_NOINL_OUT, OG_AP_DIR),
         (FF_AP_DIR / 'direct_rec_4kff_ap.c',  'direct_rec_4kff_ap.c', COMPILE_FLAGS_OUT + ['-fno-optimize-sibling-calls'], FF_AP_DIR),
+        (CINE_EI_DIR / 'cine_ei_ap.c',        'cine_ei_ap.c',         COMPILE_FLAGS_NOINL_OUT, CINE_EI_DIR),
+        (OG_AP_DIR / 'k32_100p_ap.c',         'k32_100p_ap.c',        COMPILE_FLAGS_NOINL_OUT, OG_AP_DIR),
         (WFM2_DIR / 'wfm2_ap.c',              'wfm2_ap.c',            WFM2_COMPILE_FLAGS,      WFM2_DIR),
         (WFM2_DIR / 'wfm2_ap_hooks.S',        'wfm2_ap_hooks.S',      WFM2_COMPILE_FLAGS,      WFM2_DIR),
         (HSB_DIR / 'hsb_menu_hooks.c',        'hsb_menu_hooks.c',     COMPILE_FLAGS,           HSB_DIR),
@@ -2585,8 +2845,7 @@ def compile_stage1c_module(zig_exe: str, work_dir: Path, chain: dict) -> tuple[b
         (LTC_DIR / 'ltc_sync_ap.c',           'ltc_sync_ap.c',        COMPILE_FLAGS_NOINL_OUT, LTC_DIR),
         (SHUTTER_ANGLE_DIR / 'shutter_angle_ap.S', 'shutter_angle_ap.S', COMPILE_FLAGS,         SHUTTER_ANGLE_DIR),
         (BIG6_DIR / 'big6_home_ap.S',          'big6_home_ap.S',       COMPILE_FLAGS,           BIG6_DIR),
-        (FRAME_GUIDES_DIR / 'frame_guides_ap.c', 'frame_guides_ap.c',  COMPILE_FLAGS,           FRAME_GUIDES_DIR),
-        (FRAME_GUIDES_DIR / 'frame_guides_hooks.S', 'frame_guides_hooks.S', COMPILE_FLAGS,      FRAME_GUIDES_DIR),
+        (FRAME_GUIDES_DIR / 'frame_guides_ap.c', 'frame_guides_ap.c',  COMPILE_FLAGS_OUT,       FRAME_GUIDES_DIR),
     ]
     forbidden_fp_mnems = (
         'fadd', 'fsub', 'fmul', 'fdiv', 'fmadd', 'fmsub', 'fmov', 'fcmp', 'fcvt',
@@ -2701,8 +2960,8 @@ def compile_stage1c_module(zig_exe: str, work_dir: Path, chain: dict) -> tuple[b
         'log_profile_embed_sel_hook',
         'log_profile_bulk4063_hook', 'log_profile_set_setting_load_hook',
         'log_profile_set_setting_save_hook', 'log_profile_save_expand_mr_hook',
-        # Double Exposure + Ghost Overlay + Cont. Burst Guard hooks, menu callbacks & diagnostic exports
-        'me_dbl_is_cont_burst_mode', 'me_dbl_is_still_format_jpeg_capable',
+        # Double Exposure + Ghost Overlay + Drive Mode Guard hooks, menu callbacks & diagnostic exports
+        'me_dbl_is_cont_burst_mode', 'me_dbl_is_blbt_drive_inhibited', 'me_dbl_is_still_format_jpeg_capable',
         'me_dbl_quiesce_for_power_off', 'me_dbl_ap_is_burst_suppressed',
         'me_dbl_ap_draw_fb_hook', 'me_dbl_draw_fb_hook', 'me_dbl_set_screen_rotate_hook',
         'me_dbl_dispatch_event_hook', 'me_dbl_dispatch_event_sys_hook',
@@ -2824,6 +3083,41 @@ def compile_stage1c_module(zig_exe: str, work_dir: Path, chain: dict) -> tuple[b
         'drec_4kff_on_rec_start_43', 'drec_4kff_cancel', 'drec_4kff_tick',
         'drec_rec_stop_48_hook', 'drec_es_flush_pre_hook', 'drec_ue_check_file7_hook',
         'drec_diag_get',
+        # Method 34: Cine EI / Cine EI Quick + Double Exposure Still Fn Menu (cine_ei_ap.c)
+        'cine_ei_resolve_state', 'cine_ei_lock_base_iso_high', 'cine_ei_patch_iso_slog3',
+        'cine_ei_sync_uipc', 'cine_ei_iso_hook', 'cine_ei_iso_post_hook', 'cine_ei_set',
+        'cine_ei_bulk4063_hook', 'cine_ei_bulk4063_post_hook', 'cine_ei_lut_set_param_hook',
+        'cine_ei_sync_after_mr_load_hook',
+        'cine_ei_diag_get_prev_base', 'cine_ei_diag_get_last_ei',
+        'cine_ei_diag_get_last_active', 'cine_ei_diag_get_sync_count',
+        'cine_ei_avail_lt_4', 'cine_ei_avail_lt_3', 'cine_ei_avail_lt_15',
+        'cine_ei_avail_lt_26', 'cine_ei_avail_lt_14', 'cine_ei_avail_lt_13',
+        'me_dbl_fn_belt_gate_hook', 'me_dbl_fn_tile_icon_hook',
+        # Methods 35 & 36: 3.2K 100p (alias 5658) + S35 4K 3:2 (alias 5659) (k32_100p_ap.c)
+        'k32_option_cache', 'k32_live_active_mode', 'k32_is_live_active',
+        'k32_deferred_active_mode', 'k32_is_deferred_active', 'k32_wire_active',
+        'k32_prepare_format_input_hook', 'k32_or_58k_wire_active_hook',
+        'k32_before_set_movie_rec_param', 'k32_menu_disabled',
+        'k32_mr_cp_pre_begin', 'k32_mr_cp_pre_end',
+        'k32_set_setting_load_hook', 'k32_set_setting_save_hook', 'k32_save_expand_mr_hook',
+        'k32_native_menu_get', 'k32_native_menu_set', 'k32_native_menu_commit',
+        'k32_native_menu_install_hook', 'k32_custom_option_disabled_hook',
+        'k32_fps_lock_hs4k_active_hook', 'k32_proxy_menu_forbidden_hook',
+        'k32_apsc_forbidden_hook', 'k32_idle_tick_cleanup_hook',
+        'k32_power_off_run_hook', 'k32_power_on_run_hook', 'k32_power_off_cancel_run_hook',
+        'k32_item_res', 'k32_diag_get_state', 'k32_diag_set_active_for_test',
+        'k32_og_movie_adapter_active_mode_hook', 'k32_native_option_predicate_hook',
+        'k32_format_wire_hook', 'k32_set_movie_param_1_hook', 'k32_set_movie_param_2_hook',
+        'k32_vdt_rate_hook', 'k32_convert_main_params_epilogue', 'k32_hud_fps_hook',
+        'k32_hs_rec_setting_get_tail', 'k32_item_visible_hook',
+        'k32_item_text_hook', 'k32_item_text_raw_hook',
+        'k32_item_grid_r8_hook', 'k32_item_grid_r9_hook',
+        's35_af_window_send_hook',
+        'k32_og_rec_start_blocked_reason_hook', 'k32_og_rec_start_blocked_reason_orig',
+        'k32_og_tick_is_idle_hook', 'k32_og_tick_is_idle_orig',
+        'k32_finish_switch_cycle_hook', 'k32_finish_switch_cycle_orig',
+        'k32_fail_current_switch_hook', 'k32_fail_current_switch_orig',
+        'k32_abort_active_phase_hook', 'k32_abort_active_phase_orig',
     ]
     cmd = [
         zig_exe, 'cc', *LINK_FLAGS,
@@ -3459,16 +3753,16 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
     )
     putva(0x01c0699c, bytes.fromhex('1f2003d5'))  # movk x1, #1, lsl #32 -> nop
 
-    # 2h. Path C: ColorGamut_0x9d (0x58ff008, PRMID 1439) opt_cnt 3 -> 5 (via PH[28] log_profile_gamut_rows[5][32])
+    # 2h. Method 25: ColorGamut_0x9d (0x58ff008, PRMID 1439) opt_cnt 3 -> 8 (via PH[28] log_profile_gamut_rows[8][32])
     assert getva(0x058ff05a, 2) == b'\x01\x00', 'ColorGamut_0x9d col19 must already be enabled'
     assert getva(0x058ff05c, 12) == struct.pack('<IQ', 3, 0x04032af0), 'ColorGamut_0x9d opt_cnt/opt_ptr mismatch'
-    putva(0x058ff05c, struct.pack('<I', 5))
+    putva(0x058ff05c, struct.pack('<I', 8))
     lp_rows_off = syms['log_profile_gamut_rows'] - RX_VA
     assert getva(0x04032af0, 256) == code[lp_rows_off:lp_rows_off + 256], (
         'log_profile_gamut_rows[0..1] diverged from patched stock ColorGamut_opt[0..1]!'
     )
-    assert getva(0x04032bf0, 128) == code[lp_rows_off + 512:lp_rows_off + 640], (
-        'log_profile_gamut_rows[4] diverged from patched stock ColorGamut_opt[2]!'
+    assert getva(0x04032bf0, 128) == code[lp_rows_off + 896:lp_rows_off + 1024], (
+        'log_profile_gamut_rows[7] diverged from patched stock ColorGamut_opt[2]!'
     )
 
     # 2i. Method 26: Double Exposure leaf/option setup (MID 499 / 0x1f3)
@@ -3476,23 +3770,33 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
     #     Dormant Picture Effect leaf with exclusive 8-row option array @ 0x03fe6670 (opt_cnt 8 -> 5),
     #     mvis[0..18] already 38 zero bytes, apid already 0x4e21, vis_fn already 0x1c9efbc,
     #     prm 0x0691 exclusively owned by MID 499 (ZERO active-leaf collisions), ZERO added RELAs!
-    #     UXC SIDs: 0x0204e903..0x0204e910 (zero collision with Path C 0x0204e8ff..0x0204e902).
+    #     UXC SIDs: 0x0204e903..0x0204e910.
     assert getva(0x05910f54, 38) == bytes(38), 'MID 499 leaf mvis[0..18] expected zero'
     assert getva(0x05910f8c, 8) == struct.pack('<II', 0x0691, 0x4e21)
     me_dbl_leaf_patches = (
         (0x05910f28, '74830002',         '03e90402'),         # title -> 0x0204e903 (多重曝光)
         (0x05910f34, 'e2e20402',         '0ae90402'),         # help  -> 0x0204e90a
-        (0x05910f48, 'd4000000d4000000', 'ed020000cf040000'), # scr=0x2ed, aux_scr=0x4cf
+        (0x05910f48, 'd4000000d4000000', 'ed020000d4000000'), # scr=0x2ed, aux_scr=0x0d4 (scr7036_0009)
         (0x05910f50, '01010100',         '01000100'),         # mf28: Still-only
         (0x05910f7a, '0000',             '0100'),             # col19: 0 -> 1
         (0x05910f7c, '08000000',         '05000000'),         # opt_cnt: 8 -> 5
-        (0x05910f88, 'e00d0002',         'ffffffff'),         # clear old Picture Effect icon
+        (0x05910f88, 'e00d0002',         '7b2f0002'),         # 0x02002f7b stock overlapping-frames 70x60 icon
         (0x05910fb8, '00',               '01'),               # direct_set (+0x90): 0 -> 1 (required by 0x01c18508 when commit==NULL!)
     )
     for va, old_hex, new_hex in me_dbl_leaf_patches:
         old_b = bytes.fromhex(old_hex)
         assert getva(va, len(old_b)) == old_b, f'ME_DBL leaf patch @ {va:#x}: {getva(va, len(old_b)).hex()} != {old_hex}'
         putva(va, bytes.fromhex(new_hex))
+
+    # Double Exposure Still-only Fn Menu entry in Group 5 (Drive Mode @ 0x03efcfd0):
+    # cnt 7 -> 8, slot [7] @ 0x03efd194: mid = 0x01f3, col19 (+0x3d = 0x03efd1d1) = (1, 0, 0) Still-only;
+    # dormant Group 21 (0x03f03294) intentionally left disabled (col19 = 0,0,0).
+    assert getva(0x03efcfd0, 4) == struct.pack('<I', 7), 'Fn Group 5 count != 7'
+    assert getva(0x03efd194, 0x40) == bytes(0x40), 'Fn Group 5 slot[7] not empty'
+    assert getva(0x03f03294, 4) == struct.pack('<I', 0x1f3) and getva(0x03f03294 + 0x3d, 3) == b'\x00\x00\x00'
+    putva(0x03efcfd0, struct.pack('<I', 8))
+    putva(0x03efd194, struct.pack('<I', 0x1f3))
+    putva(0x03efd194 + 0x3d, b'\x01\x00\x00')
 
     me_dbl_opts = (
         (0, 0x085f, 0x0200a00f, 0x0204e404, 0x00000101, 0x0012076f, 0x00360036, 0x0000004f, 0, 0x0204e904, 0x0204e90b),
@@ -3722,12 +4026,95 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
     # 2p. Method 33: Frame Guides: Marker Display > Aspect Marker page (the hidden Time-lapse Settings page) with 15 items
     patch_frame_guides(getva, putva)
 
+    # 2q. Method 34: Cine EI / Cine EI Quick static MenuDB / Base-3200 / HUD / Main1 / Fn / Custom Key unlocks
+    #     (0 new UXC SIDs; LogShooting_opt (0,2,3,4) unlocked in baseline unified main appFw.so)
+    for name, va in (
+        ('BaseISO_0x1c4',  0x05902a52),
+        ('SwitchEI_0x1c5', 0x0591fc7a),
+        ('EI_Auto_0x1c6',  0x05947fca),
+        ('EI_Low_0x1c7',   0x0594336a),
+        ('EI_High_0x1c8',  0x0594808a),
+    ):
+        assert getva(va, 2) == b'\x00\x00', f'Cine EI leaf col19 {name} @ {va:#x} != 0'
+        putva(va, b'\x01\x00')
+    for gname, base_va, indices in (
+        ('BaseISO_opt',  0x03fcfc70, (0, 2, 4)),
+        ('SwitchEI_opt', 0x04009570, range(0, 6)),
+        ('EI_Auto_opt',  0x04034c70, range(1, 20)),
+        ('EI_Low_opt',   0x04031cf0, range(1, 14)),
+        ('EI_High_opt',  0x04035970, range(1, 14)),
+    ):
+        for idx in indices:
+            col19_va = base_va + idx * 0x80 + 0x6a
+            assert getva(col19_va, 2) == b'\x00\x00', f'Cine EI opt col19 {gname}[{idx}] @ {col19_va:#x} != 0'
+            putva(col19_va, b'\x01\x00')
+    for name, va, old_u32, new_u32 in (
+        ('extern_BASE_ISO_3200',         0x02e883e4, 0x52864001, 0x52819001),
+        ('BaseISO_452_row2_ISO3200',     0x03fcfd78, 0x0200a0a6, 0x0200a062),
+        ('BaseISO_452_row2_ico1_3200',   0x03fcfd90, 0x02000378, 0x02000376),
+        ('BaseISO_452_row2_ico2_3200',   0x03fcfd94, 0x02002cbf, 0x02002cbe),
+        ('Main1_BaseISO_High3200',       0x0244272c, 0x5289e460, 0x52806ec0),
+        ('ResolveHighBaseIso_20',        0x01c0d888, 0x7100541f, 0x7100501f),
+        ('EiHeader_sub223748C_Low800',   0x022374ac, 0xb94b3001, 0x528000e1),
+        ('EiHeader_sub223748C_High3200', 0x02237528, 0xb94b6801, 0x528001a1),
+        ('EiHeader_sub241072C_Low800',   0x02410748, 0xb97b4801, 0x528000e1),
+        ('EiHeader_sub241072C_High3200', 0x024107c4, 0xb97b8001, 0x528001a1),
+    ):
+        assert getva(va, 4) == struct.pack('<I', old_u32), f'Cine EI Base3200 {name} @ {va:#x}'
+        putva(va, struct.pack('<I', new_u32))
+    for name, va in (
+        ('scr0132_0002_No699_CineEIBaseISO',  0x042f07b3),
+        ('scr0132_0002_No893_LUTIcon',        0x042f0243),
+        ('scr0132_0001_No1322_CineEIBg',      0x042eb0f3),
+        ('scr0132_0001_No1148_CineEIBaseISO', 0x042e8a53),
+        ('scr0132_0001_No1567_LUTIcon',       0x042e84e3),
+    ):
+        assert getva(va, 1) == b'\x00', f'Cine EI HUD {name} @ {va:#x} != 0'
+        putva(va, b'\x01')
+    for name, desc_va, col19_va, exp_mid, page, slot in (
+        ('Main1_BaseISO_0x1b8',    0x058fe878, 0x058fe9bc, 440,  1, 7),
+        ('Main1_ISO_EI_0x52c',     0x059061e0, 0x05906324, 1324, 1, 8),
+        ('Main1_SelectLUT_0x1e9',  0x05900e48, 0x05900f8c, 489,  1, 11),
+        ('Main1_DisplayLUT_0x429', 0x058fed58, 0x058fee9c, 1065, 1, 15),
+    ):
+        assert col19_va == desc_va + 172 + 19 * 8
+        assert getva(desc_va + 4, 4) == struct.pack('<I', exp_mid), f'Main1 mid {name}'
+        assert getva(col19_va, 8) == bytes(8), f'Main1 tile {name} @ {col19_va:#x} != 0'
+        putva(col19_va, struct.pack('<II', page, slot))
+    # Fn Menu Movie flags: 0x1f5 already enabled in mainline; enable remaining 3 (0x542, 0x1c4, 0x43c)
+    assert getva(0x03f03351, 3) == b'\x00\x01\x00', 'Fn_SelectLUT_0x1f5 expected already enabled'
+    for name, item_va, col19_va, exp_fid in (
+        ('Fn_ISO_EI_0x542',     0x03f011d8, 0x03f01215, 0x542),
+        ('Fn_BaseISO_0x1c4',    0x03f01218, 0x03f01255, 0x1c4),
+        ('Fn_DisplayLUT_0x43c', 0x03f13f64, 0x03f13fa1, 0x43c),
+    ):
+        assert col19_va == item_va + 4 + 19 * 3
+        assert getva(item_va, 4) == struct.pack('<I', exp_fid), f'Fn fid {name}'
+        assert getva(col19_va, 3) == b'\x00\x00\x00', f'Fn col19 {name} != 0'
+        putva(col19_va, b'\x00\x01\x00')
+    # Custom Key Movie flags: 0x1f5 already enabled in mainline; enable remaining 3 (0x59c, 0x542, 0x543)
+    ck_mov = bytes((0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 1, 0, 0))
+    ck_dial = bytes((0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 1, 1, 0, 0))
+    ck_pb = bytes((0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 1, 1, 1))
+    assert getva(0x03f44f9e, 14) == ck_mov, 'CustomKey SelectLUT_0x1f5 expected already enabled'
+    for name, item_va, col19_va, flags in (
+        ('DisplayLUTSwitch_0x59c', 0x03f9e5bc, 0x03f9e6ca, ck_pb),
+        ('ISO_EI_0x542',           0x03f3b658, 0x03f3b766, ck_dial),
+        ('BaseISOSwitch_0x543',    0x03f3b890, 0x03f3b99e, ck_mov),
+    ):
+        assert col19_va == item_va + 4 + 19 * 14
+        assert getva(col19_va, 14) == bytes(14), f'CustomKey {name} @ {col19_va:#x} != 0'
+        putva(col19_va, flags)
+    # SetExposureIndex stub @ 0x35e7c68..0x35e7c70 (`str wzr,[x1]; ret` -> `b cine_ei_set; nop` via raw_branch_hooks + nop)
+    assert getva(0x035e7c6c, 4) == bytes.fromhex('c0035fd6'), 'SetExposureIndex +4 != ret'
+    putva(0x035e7c6c, bytes.fromhex('1f2003d5'))
+
     # 3. Minimal Branch Hooks (shared cdng->usb(+hsb)->main chains + CDNG REC/APS-C + USB + WFM2)
     branch_hooks: list[tuple[int, int, str, bool]] = [
         # Leaf disabled/non-clickable caution & inhibit caution thunk (cdng -> usb -> main)
         (0x1922420, t['main_inhibit_caution_get_data'], 'cdng_inhibit_caution_get_data_hook', False),
         (0x1c0ec78, t['main_custcl_disabled_caution'], 'cdng_leaf_disabled_caution_hook', False),
-        # Commit bypass for MID 0x043f/0x043d/0x0442 -> Frame Guides -> MID 0x09a -> MID 0x45d/0x45c/0x45b/0x45e/0x123 -> MID 0x42c
+        # Commit bypass for MID 0x043f/0x043d/0x0442 -> MID 0x09a -> MID 0x45d/0x45c/0x45b/0x45e/0x123 -> MID 0x42c
         (0x50bbec4, t['main_dcal_menu_commit_bypass'], 'wfm2_menu_commit_bypass', False),
         # Method 33: Frame Guides on the marker widget (tail jump to the guideframe draw)
         FRAME_GUIDES_HOOK,
@@ -3765,12 +4152,24 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
         (0x0930b34c, 0x09306b2c, 'drec_ue_check_file7_hook', True),
         (0x218e5d8, t['main_update_rec_frame_lcd'], 'cdng_update_rec_frame_lcd_hook', True),
         (0x219a1a8, t['main_update_rec_frame_evf'], 'cdng_update_rec_frame_evf_hook', True),
-        # Path C (ARRI LogC3 / RED Log3G10): Embed LUT guard & cold-boot/STR/MR persistence hooks
+        # Method 25 (Custom Log) + Method 34 (Cine EI Bulk4063 chain) + Methods 35/36 (K32/S35 MR load/save chain)
         (0x32e1eb8, 0x28f76f8, 'log_profile_embed_sel_hook', True),
-        (0x35eee70, t['main_bulk4063_hook'], 'log_profile_bulk4063_hook', True),
-        (0x35a19f4, t['main_35k_set_setting_load'], 'log_profile_set_setting_load_hook', True),
-        (0x35a19b4, t['main_og_set_setting_save'], 'log_profile_set_setting_save_hook', True),
-        (0x26ae568, t['main_og_save_expand_mr'], 'log_profile_save_expand_mr_hook', True),
+        (0x35eee70, t['main_bulk4063_hook'], 'cine_ei_bulk4063_hook', True),
+        (0x35a19f4, t['main_35k_set_setting_load'], 'k32_set_setting_load_hook', True),
+        (0x35a19b4, t['main_og_set_setting_save'], 'k32_set_setting_save_hook', True),
+        (0x26ae568, t['main_og_save_expand_mr'], 'k32_save_expand_mr_hook', True),
+        # Method 34: Cine EI / Cine EI Quick runtime hooks (ISO4029, ISO4029Post, Bulk4063Post, SetLutParam + PH[26] seams)
+        (0x35f66fc, t['main_ap_iso_hook'], 'cine_ei_iso_hook', True),
+        (0x35a0974, 0x035f6678, 'cine_ei_iso_post_hook', True),
+        (0x359efb4, t['main_ap_bulk4063_post_lut'], 'cine_ei_bulk4063_post_hook', True),
+        (0x35e7a68, t['main_ap_lut_set_param'], 'cine_ei_lut_set_param_hook', False),
+        *chain['cine_ei_ph26_sites'],
+        # Methods 35 & 36: 3.2K 100p & S35 4K 3:2 wire, SetMovieRecParam, AF window & PH[26] hooks
+        (0x35f8df8, t['main_port_58k_format_wire'], 'k32_format_wire_hook', False),
+        (0x361e568, t['main_port_mpr_set_movie_param_1'], 'k32_set_movie_param_1_hook', True),
+        (0x361e65c, t['main_port_mpr_set_movie_param_2'], 'k32_set_movie_param_2_hook', True),
+        (0x18b7c08, 0x0183c8e0, 's35_af_window_send_hook', True),
+        *chain['k32_ph26_call_sites'],
         # Method 26 (Double Exposure + Ghost Overlay + OSD Banner): chained UI, input, playback & DCALPRE1 mux hooks
         (0x01840094, t['main_dcal_ui_draw_fb'], 'me_dbl_ap_draw_fb_hook', True),
         (0x01f039cc, 0x01715240, 'me_dbl_set_screen_rotate_hook', True),
@@ -3850,14 +4249,36 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
         (t['og_native_menu_commit'], 'ff8303d1', 'cdng_og_native_menu_commit_entry_hook', False), # og_native_menu_commit entry -> PH[28]
         *SHUTTER_ANGLE_HOOKS,  # angle-availability getter, direct setter's +0x16 read, dial step, set_shut_drive
         *BIG6_HOOKS,           # home_screen_state / Swipe Down getters & scan-mode badge ret
+        # Method 26: Double Exposure Still Fn Menu (belt gate & Off/On tile icon)
+        (0x021ae194, '732e1751', 'me_dbl_fn_belt_gate_hook', False),
+        (0x021af3ec, '3fd41571', 'me_dbl_fn_tile_icon_hook', False),
+        # Method 34: Cine EI SetExposureIndex stub
+        (0x035e7c68, '3f0000b9', 'cine_ei_set', False),
+        # Methods 35 & 36: 3.2K 100p & S35 4K 3:2 PH[26] entry hooks + 9 stock pipeline/menu hooks
+        (t['og_movie_adapter_active_mode'], 'fd7bbea9', 'k32_og_movie_adapter_active_mode_hook', False),
+        (t['main_native_option_predicate'], '1fec0871', 'k32_native_option_predicate_hook', False),
+        (t['orig_og_rec_start_blocked_reason'], 'fd7bbea9', 'k32_og_rec_start_blocked_reason_hook', False),
+        (t['orig_og_tick_is_idle'], 'fd7bbfa9', 'k32_og_tick_is_idle_hook', False),
+        (t['orig_finish_switch_cycle'], 'fd7bbda9', 'k32_finish_switch_cycle_hook', False),
+        (t['orig_fail_current_switch'], 'ff8301d1', 'k32_fail_current_switch_hook', False),
+        (t['orig_abort_active_phase'], 'fd7bbfa9', 'k32_abort_active_phase_hook', False),
+        (0x035bd1f8, '600e40b9', 'k32_vdt_rate_hook', False),
+        (0x03619810, 'f35341a9', 'k32_convert_main_params_epilogue', False),
+        (0x02442310, '80fa40b9', 'k32_hud_fps_hook', False),
+        (0x01c364c8, 'e003142a', 'k32_hs_rec_setting_get_tail', False),
+        (0x01c0f12c, '03bb8252', 'k32_item_visible_hook', False),
+        (0x01c10cd4, 'fd7bbba9', 'k32_item_text_hook', False),
+        (0x01c0df90, 'c3668552', 'k32_item_text_raw_hook', False),
+        (0x01c10a34, 'fd7bbba9', 'k32_item_grid_r8_hook', False),
+        (0x01c10b34, 'fd7bbba9', 'k32_item_grid_r9_hook', False),
     ]
     for pc, exp_hex, sym_name, link in raw_branch_hooks:
         actual = getva(pc, 4)
         assert actual == bytes.fromhex(exp_hex), f'Raw hook @ {pc:#x}: {actual.hex()} != {exp_hex}'
         putva(pc, encode_branch(pc, syms[sym_name], link))
 
-    # Build-time assert all 15 MID 34 title SIDs in cdng_menu_hooks.c match
-    # live MenuDB table 0x9382de0 (stride 0x80) and PH[26] table og_movie_register.titles (uint32_t[8]).
+    # Build-time assert all 17 MID 34 title SIDs in cdng_menu_hooks.c match
+    # live MenuDB table 0x9382de0 (stride 0x80), PH[26] og_movie_register.titles (uint32_t[8]), 5658 & 5659.
     tbl_9382de0: dict[int, int] = {}
     for row_i in range(14):
         al_v = struct.unpack('<I', getva(0x09382de0 + row_i * 0x80, 4))[0]
@@ -3870,6 +4291,7 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
         5638: tbl_9382de0[5638], 5639: tbl_9382de0[5639],
         5641: tbl_93cebf8[0], 5642: tbl_93cebf8[1], 5643: tbl_93cebf8[2], 5644: tbl_93cebf8[3],
         5645: tbl_93cebf8[4], 5646: tbl_93cebf8[5], 5650: tbl_93cebf8[6], 5651: tbl_93cebf8[7],
+        5658: 0x0204e937, 5659: 0x0204e939,
     }
     import re as _re
     cdng_c_txt = (CDNG_DIR / 'cdng_menu_hooks.c').read_text(encoding='utf-8')
@@ -3882,7 +4304,8 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
         'CDNG_PREV_ALIAS_OG_4K': 5641, 'CDNG_PREV_ALIAS_OG_35HS': 5643,
         'CDNG_PREV_ALIAS_OG_35S': 5644, 'CDNG_PREV_ALIAS_OG_35SH': 5645,
         'CDNG_PREV_ALIAS_OG_35HH': 5646, 'CDNG_PREV_ALIAS_58K_4K': 5650,
-        'CDNG_PREV_ALIAS_58K_HD': 5651,
+        'CDNG_PREV_ALIAS_58K_HD': 5651, 'CDNG_PREV_ALIAS_32K_100P': 5658,
+        'CDNG_PREV_ALIAS_S35_4K32': 5659,
     }
     parsed_sids: dict[int, int] = {}
     for al_tok, sid_hex in _re.findall(r'if\s*\(\s*al\s*==\s*([A-Za-z0-9_]+)\s*\)\s*return\s*(0x[0-9a-fA-F]+)u\s*;', fn_m.group(1)):
@@ -4004,6 +4427,18 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
         **SHUTTER_ANGLE_RELA,
         # Method 33: Frame Guides page and item callbacks
         **FRAME_GUIDES_RELA,
+        # Method 34: Cine EI HAITA PRMID availability limits (9 slots: 1438, 1636..1640, 8085..8087)
+        0x560c110 + 1438 * 24: (t['ap_lut_avail_lt_2'], 'cine_ei_avail_lt_4', True),
+        0x560c110 + 1636 * 24: (0x294ff0c, 'cine_ei_avail_lt_3', True),
+        0x560c110 + 1637 * 24: (0x294ff0c, 'cine_ei_avail_lt_15', True),
+        0x560c110 + 1638 * 24: (0x294ff0c, 'cine_ei_avail_lt_26', True),
+        0x560c110 + 1639 * 24: (0x294ff0c, 'cine_ei_avail_lt_14', True),
+        0x560c110 + 1640 * 24: (0x294ff0c, 'cine_ei_avail_lt_26', True),
+        0x560c110 + 8085 * 24: (0x294ff0c, 'cine_ei_avail_lt_13', True),
+        0x560c110 + 8086 * 24: (0x294ff0c, 'cine_ei_avail_lt_13', True),
+        0x560c110 + 8087 * 24: (0x294ff0c, 'cine_ei_avail_lt_13', True),
+        # Expand option_cache RELA 0x5a12a28 off PH[27] (0..5655) -> PH[29] k32_option_cache (0..5661)
+        0x5a12a28: (t['port_option_cache'], 'k32_option_cache', True),
     }
     # Static-VA .rela.dyn updates (r_offset -> (expected_old_addend, new_addend, also_patch_slot))
     rela_const_updates = {
@@ -4113,6 +4548,9 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
         'FATAL: 0x03eb2998 (opt 0x043f NR Shooting / Off owner_pub_id) corrupted!'
     )
 
+    # Verify .rela.dyn entry count unchanged (strictly 1,004,899; zero added/removed RELAs!)
+    assert len(oldrel) == 1004899 * 24, f'Unexpected .rela.dyn entry count: {len(oldrel) // 24} != 1004899'
+
     output_ap.parent.mkdir(parents=True, exist_ok=True)
     final_bytes = bytes(out)
     output_ap.write_bytes(final_bytes)
@@ -4136,6 +4574,12 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
         'wfm2_layout_enabled': True,
         'shutter_angle_ap_enabled': True,
         'big6_home_enabled': True,
+        'frame_guides_enabled': True,
+        'me_dbl_fn_menu_enabled': True,
+        'cine_ei_enabled': True,
+        'k32_100p_enabled': True,
+        's35_4k_32_enabled': True,
+        'rela_dyn_count': len(oldrel) // 24,
         'main_chain_targets': {k: hex(v) for k, v in sorted(t.items())},
         'mpr_cb_hook_pcs': [hex(pc) for pc in chain['mpr_cb_sites']],
         'dcal_pre_reg_site': hex(chain['dcal_pre_reg_site']),
@@ -4189,7 +4633,8 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
             'log_profile_', 'g_lp_', 'me_dbl_', 'g_me', 'g_ghost', 'g_banner',
             'lenswb_', 'g_lwb', 'blbt_', 'g_blbt',
             'sq_', 'g_sq_', 'ltc_', 'g_ltc', 'drec_', 'g_drec',
-            'shutter_angle_', 'big6_',
+            'shutter_angle_', 'big6_', 'frame_guides_',
+            'cine_ei_', 'g_cine_ei', 'k32_', 'g_k32', 's35_',
         ))},
     }
 
@@ -4295,7 +4740,7 @@ def append_uxc_strings(data: bytes, additions: dict[int, str]) -> bytes:
 
 
 def extend_usb_uxc_bank(data: bytes, filename: str) -> bytes:
-    """Append all 139 localized Stage 1C strings (0x0204E8A5..0x0204E935, sparse 0x0204E8CC..CF & 0x0204E8F1..F2)."""
+    """Append all 150 localized Stage 1C strings (0x0204E8A5..0x0204E940, sparse 0x0204E8CC..CF & 0x0204E8F1..F2)."""
     if 'simplifiedchinese' in filename:
         lang = 'sc'
     elif 'traditionalchinese' in filename:

@@ -4,7 +4,7 @@
 
 > **Upstream attribution**: The full-screen live-view ghost overlay and in-camera double-exposure workflow is inspired by [`Uncle-pika/A7C2-Full-Screen-Multi-Exposure-Ghost-Overlay`](https://github.com/Uncle-pika/A7C2-Full-Screen-Multi-Exposure-Ghost-Overlay), natively re-architected and authored from scratch for Sony ILCE-7M4 (A7 IV).
 
-Stock Sony ILCE-7M4 (A7 IV) firmware lacks an in-camera double-exposure feature. This method adds a native 5-mode **`Shooting → Drive Mode → Double Exposure`** entry (`Group 0x05`, `MID 499 / 0x1f3`) providing **Average / Brighten / Darken / Additive** streaming NEON JPEG blending, a **hardware Z-order full-screen ghost overlay** (keeping HUD, AF boxes, waveform, and electronic level crisp on top), a **non-blocking OSD synthesis status pill**, and **manual Album single-playback long-press Delete blending**.
+Stock Sony ILCE-7M4 (A7 IV) firmware lacks an in-camera double-exposure feature. This method adds a native 5-mode **`Shooting → Drive Mode → Double Exposure`** entry (`Group 0x05`, `MID 499 / 0x1f3`) plus **Still Fn Menu** customization (with Off/On tile icon state and crisp full-text sublist), providing **Average / Brighten / Darken / Additive** lossless-accelerated streaming NEON JPEG blending, a **hardware Z-order full-screen ghost overlay** (keeping HUD, AF boxes, waveform, and electronic level crisp on top), a **non-blocking OSD synthesis status pill**, and **manual Album single-playback long-press Delete blending**.
 
 ---
 
@@ -13,10 +13,10 @@ Stock Sony ILCE-7M4 (A7 IV) firmware lacks an in-camera double-exposure feature.
 ```mermaid
 flowchart TD
     subgraph AP["AP Side: Native Menu, Ghost Layer, OSD Pill & Event FSM (me_dbl_ap / ghost / banner)"]
-        MENU["Shooting -> Drive Mode -> Double Exposure (Group 0x05, MID 499 / 0x1f3)
+        MENU["Shooting -> Drive Mode -> Double Exposure (Group 0x05, MID 499 / 0x1f3) + Still Fn Menu
 5 Modes: Off / Average / Brighten / Darken / Additive (/setting/me_dbl.dat)
 34-Language UXC 0x0204E903..0x0204E910
-Requires Single/Self-Timer Single + JPEG/RAW+JPEG (grays out in Burst or RAW-only/HEIF)"]
+Single Shooting only (0x0007FFFE) + JPEG/RAW+JPEG (grays out Main & Fn menus otherwise)"]
         GHOST["Hardware Z-Order Full-Screen Ghost Overlay (me_dbl_ghost.c)
 Lazily inserts ZGH layer before 'AAA' (GPE composites HUD/AF cleanly on top)
 Supports LCD 640x480 & EVF 640x428, landscape/CW/CCW portrait & flip mirror
@@ -35,9 +35,10 @@ Writes new DCF JPEG to target slot and registers sidb + DcfNamer bitmap"]
 
     subgraph DAEMON["Standalone AP Linux Daemon (/usr/ssh/me_dbl_daemon)"]
         RENDER["3-Tier Fast Ghost Renderer (me_dbl_ghost_render.c)
-Tier 1 APP2 MPF preview (~30 ms) -> Tier 2 DC-only -> Tier 3 full decode
+Tier 1 APP2 MPF preview (~30 ms) -> Tier 2 4x4 half-IDCT -> Tier 3 full decode
 Emits 1,843,264 B 'MGH1' (Land/CW/CCW 3 planes, 4x4 Bayer RGBA4444)"]
-        BLEND["Streaming ARM64 NEON 4-Mode JPEG Blender (me_dbl_jpeg.c + me_dbl_exif.c)
+        BLEND["Lossless-Accelerated ARM64 NEON 4-Mode JPEG Blender (me_dbl_jpeg.c + me_dbl_exif.c)
+4B SWAR bitstream / 4:2:2 YCbCr NEON Avg fast path / 512 KiB transient mmap I/O
 Supports SOF0/SOF1 & 4:4:4/4:2:2/4:2:0/4:4:0/gray (~1.4 MiB peak RAM at 33 MP)
 Preserves EXIF/ICC, strips stale MPF, rebuilds 160x120 thumbnail, atomic write"]
     end
@@ -61,8 +62,9 @@ Preserves EXIF/ICC, strips stale MPF, rebuilds 160x120 thumbnail, atomic write"]
 | **`Additive`** | `min(255, A + B)` | Film-like cumulative exposure stacking |
 
 - **Shooting interlocks & safety**:
-  - **File format**: Requires JPEG output (`JPEG`, `RAW+JPEG`, or dual-slot Sort with at least one slot writing JPEG). In RAW-only or HEIF modes the menu item grays out with `JPEG or RAW+JPEG only`.
-  - **Drive mode guard**: Active in **Single Shooting** and **Self-Timer (Single)** (2s/5s/10s). In **Continuous Shooting** (Lo/Mid/Hi/Hi+/HSB) and **Cont./Focus/WB/DRO Bracketing**, the menu grays out (`Unavailable in Cont. Shooting`) and runtime capture silently suppresses blending while preserving the saved mode for automatic resumption back in Single Shooting.
+  - **File format**: Requires JPEG output (`JPEG`, `RAW+JPEG`, or dual-slot Sort with at least one slot writing JPEG). In RAW-only or HEIF modes both Main Menu and Still Fn Menu gray out (even if currently ON) with `JPEG or RAW+JPEG only`.
+  - **Drive mode guard**: Strictly requires **Single Shooting** (`ME_DBL_CONT_BURST_MASK = 0x0007FFFE`). In **Self-Timer, Continuous Shooting (Lo/Mid/Hi/Hi+/HSB), and Bracketing** modes, both Main Menu and Still Fn Menu gray out (34-language `Unavailable in this Drive Mode`) and runtime capture silently suppresses blending while preserving the saved mode for automatic resumption back in Single Shooting.
+  - **Off-toggle & concurrency hardening**: Generation counters (`cfg_flushed_gen` and `session_gen`) and power-off flush ensure toggling Off mid-session or powering off cleanly cancels pending pairs, unlocks menus, and flushes state deterministically.
   - **Bulb Timer exclusion**: Mutually exclusive with [Method 28 (Mechanical/EFCS Bulb Timer)](../28-bulb-timer/README.en.md).
   - **Non-destructive output**: Both original shots (and any accompanying RAW files) remain intact. The blended JPEG is written to the next unused DCF number in the same card slot and registered directly in `sidb` and `DcfNamer` for instant Album playback; Simultaneous dual-slot recording is deduplicated automatically.
 
@@ -72,8 +74,8 @@ Preserves EXIF/ICC, strips stale MPF, rebuilds 160x120 thumbnail, atomic write"]
 
 ### 1. Live Two-Shot Automatic Blending (with Full-Screen Ghost Overlay)
 
-1. Set still file format to **`JPEG`** or **`RAW+JPEG`** and Drive Mode to **`Single Shooting`** (or **`Self-Timer (Single)`**).
-2. Open **`MENU → Shooting → Drive Mode → Double Exposure`** and select **`Average`**, **`Brighten`**, **`Darken`**, or **`Additive`**.
+1. Set still file format to **`JPEG`** or **`RAW+JPEG`** and Drive Mode to **`Single Shooting`**.
+2. Open **`MENU → Shooting → Drive Mode → Double Exposure`** (or assign it to the **Still Fn Menu** under `Setup → Operation Customize → Fn Menu Settings`) and select **`Average`**, **`Brighten`**, **`Darken`**, or **`Additive`**.
 3. Capture Shot 1: LCD and EVF display a translucent full-screen ghost of Shot 1 underneath all live-view HUD icons, AF frames, waveform, and level gauge (automatically tracking landscape/portrait/flip orientation).
 4. Align and capture Shot 2: the ghost hides immediately, a non-blocking status pill displays `DBL EXP BLENDING...`, and on completion `DBL EXP SAVED` confirms the new blended JPEG in the active slot.
 

@@ -32,8 +32,8 @@ Skips Colorbar branch while preserving SendVEF_BaseSetting (monitor_lut=2) and V
         VEF["6. VEF Channel Isolation & Dedicated DMA Callback (0x01566800..0x0156682F, 48 B)
 Matches unique VEF callback cb=0x0064A3F7 separately from shooting DMA
 Verifies live VFX_CH_TBL handle and honors per-port +0x6C LUT flags"]
-        EI["7. Hardware MLUT EI-Gain Clip Guard
-Sets factory ROM +0x31C=0x7FFF upper clip; bypasses +0x300=0 for unity EI, supports Cine EI"]
+        EI["7. Hardware MLUT EI-Gain Clip & YC2RGB Zero-Offset Guard
+Locks +0x31C=0x7FFF upper clip; bypasses +0x300=0 for unity EI; zeros YC2RGB +0x00A0 on L1D bypass"]
         BASE --> VEF --> EI
     end
 
@@ -51,7 +51,7 @@ Sets factory ROM +0x31C=0x7FFF upper clip; bypasses +0x300=0 for unity EI, suppo
    - Guarded `5.7K OG` clips blocked by `playback_guard.c` never arm playback MLUT.
 2. **Two-Tier LUT Priority**:
    - **Tier 1 (Embedded / Linked LUT)**: When `b_isLutDataEmbedded != 0`, resolves in order: (a) Sony's 4 built-in presets (`SL3SG3Ctos709.cube`, `SL3SG3tos709.cube`, `SL3SG3CtoR709-800.cube`, `SL3SG3toR709-800.cube`), (b) internal `User1–User16` slots (auto-opening DMM `0x62A` and sending the `0xBB80`-byte LUT payload), or (c) external SD sidecar `.cube` via `sequence_embedded_lut_apply`.
-   - **Tier 2 (Active `Select LUT` Fallback)**: For unembedded **S-Log3 (`0x54`) / S-Log3.Cine (`0x55`)** and **ARRI LogC3 (`0x41`) / RED Log3G10 (`0x42`)** ([Method 25](../25-arri-red-custom-log/README.en.md)) clips, [`ap_playback_lut.c`](../../native/album-playback-3d-lut/ap_playback_lut.c) applies the active `Select LUT` (S-Log3 allows built-in `s709`/`709(800%)` and `User1–User16`; ARRI/RED `0x41`/`0x42` automatically suppresses S-Log3-only built-in presets and applies User `.cube` LUTs), bypassing cleanly on Log passthrough or empty slots.
+   - **Tier 2 (Active `Select LUT` Fallback)**: For unembedded **S-Log3 (`0x54`) / S-Log3.Cine (`0x55`)** and all **5 Custom Log profiles (`0x41` ARRI LogC3, `0x42` RED Log3G10, `0x43` V-Log, `0x44` F-Log2, `0x45` F-Log2 C)** ([Method 25](../25-arri-red-custom-log/README.en.md)) clips, [`ap_playback_lut.c`](../../native/album-playback-3d-lut/ap_playback_lut.c) applies the active `Select LUT` (S-Log3 allows built-in `s709`/`709(800%)` and `User1–User16`; Custom Log `0x41..0x45` suppresses S-Log3-only built-in presets and applies User `.cube` LUTs) while CP VEF zeroes `YC2RGB +0x00A0` on `L1D_A/B` bypass to prevent black-level color shift, bypassing cleanly on Log passthrough or empty slots.
    - **Playback/Shooting color isolation**: Album playback states (`C4/C5`) remain strictly isolated from shooting-side `Bulk4063` Custom Creative Look sync and color-gamut slot state so returning to Stills or Movie preserves both Custom Creative Looks and `Select LUT`.
 3. **Hot Toggle, Cold-Boot Album Entry & Clean Return to Shooting**:
    - Supports toggling `Display LUT` or switching `Select LUT` during playback/pause with DMM slot caching.

@@ -1,21 +1,25 @@
-/* Path C (ARRI LogC3 / AWG3 + RED Log3G10 / RWG) AP Menu, Persistence & Guard Module (PH[28]).
+/* Path C (ARRI LogC3 / AWG3, RED Log3G10 / RWG, Panasonic V-Log / V-Gamut,
+ * FUJIFILM F-Log2 / F-Gamut, FUJIFILM F-Log2 C / F-Gamut C) AP Menu, Persistence & Guard Module (PH[28]).
  *
- * Lives in Stage 1C PH[28] RX (0x09400000) / PH[29] RW (0x09420000) to keep PH[26] RX lean:
- * 1. Expanded 5-row ColorGamut_0x9d (PRMID 1439) option table (640 B pure uint32_t, 0 relocs):
- * [0] 0x0249 (raw=0): S-Gamut3.Cine / S-Log3 (stock exact copy, col19=1)
- * [1] 0x024a (raw=1): S-Gamut3 / S-Log3 (stock exact copy, col19=1)
- * [2] 5654 (raw=3): ARRI LogC3 / AWG3 (UXC 0x0204e8ff / 0x0204e900, dis=0x120212)
- * [3] 5655 (raw=4): RED Log3G10 / RWG (UXC 0x0204e901 / 0x0204e902, dis=0x120212)
- * [4] 0x024b (raw=2): "-" (stock exact copy, vis=0x111, col19=1)
- * 2. ColorGamut get/set/commit callbacks keeping stock PRMID 1439 STRICTLY in {0, 1, 2}
- * (ARRI/RED map onto S-Gamut3 carrier raw=1 / alias 0x24a; never writes 3/4 to stock model,
- * Backup.bin, Inhibit Solver, or MR slots!).
- * 3. Atomic 16-slot MR persistence (/setting/log_profile.bin, schema=2 with v1->v2 migration:
- * [0]=Movie Normal, [1..3]=Movie Body MR1..3, [4..7]=Movie Card M1..M4,
- * [8]=S&Q Normal, [9..11]=S&Q Body MR1..3, [12..15]=S&Q Card M1..M4)
- * with cold-boot / STR / MR save & recall hooks chained onto PH[26].
- * 4. Select LUT built-in preset grey-out predicates (0x5111048 s709 & 0x5111050 709(800%))
- * and Embed LUT File built-in SL3SG3*.cube suppression hook (@ 0x32e1eb8 -> 0x28f76f8).
+ * Lives in Stage 1C PH[28] RX (0x09400000) / PH[29] RW (0x09440000) to keep PH[26] RX lean:
+ *   1. Expanded 8-row ColorGamut_0x9d (PRMID 1439) option table (1024 B pure uint32_t, 0 relocs):
+ *        [0] 0x0249 (raw=0): S-Gamut3.Cine / S-Log3 (stock exact copy, col19=1)
+ *        [1] 0x024a (raw=1): S-Gamut3 / S-Log3      (stock exact copy, col19=1)
+ *        [2] 5654   (raw=3): ARRI LogC3 / AWG3      (UXC 0x0204e8ff / 0x0204e900, dis=0x120212)
+ *        [3] 5655   (raw=4): RED Log3G10 / RWG      (UXC 0x0204e901 / 0x0204e902, dis=0x120212)
+ *        [4] 5656   (raw=5): V-Log / V-Gamut        (UXC 0x0204e93b / 0x0204e93c, dis=0x120212)
+ *        [5] 5657   (raw=6): F-Log2 / F-Gamut       (UXC 0x0204e93d / 0x0204e93e, dis=0x120212)
+ *        [6] 5660   (raw=7): F-Log2 C / F-Gamut C   (UXC 0x0204e93f / 0x0204e940, dis=0x120212)
+ *        [7] 0x024b (raw=2): "-"                    (stock exact copy, vis=0x111, col19=1)
+ *   2. ColorGamut get/set/commit callbacks keeping stock PRMID 1439 STRICTLY in {0, 1, 2}
+ *      (modes 1..5 map onto S-Gamut3 carrier raw=1 / alias 0x24a; never writes 3..7 to stock model,
+ *      Backup.bin, Inhibit Solver, or MR slots!).
+ *   3. Atomic 16-slot MR persistence (/setting/log_profile.bin, schema=2 with v1->v2 migration:
+ *      [0]=Movie Normal, [1..3]=Movie Body MR1..3, [4..7]=Movie Card M1..M4,
+ *      [8]=S&Q Normal,   [9..11]=S&Q Body MR1..3,  [12..15]=S&Q Card M1..M4)
+ *      with cold-boot / STR / MR save & recall hooks chained onto PH[26].
+ *   4. Select LUT built-in preset grey-out predicates (0x5111048 s709 & 0x5111050 709(800%))
+ *      and Embed LUT File built-in SL3SG3*.cube suppression hook (@ 0x32e1eb8 -> 0x28f76f8).
  *
  * Freestanding AArch64 PIC: zero .data, zero .got, zero ABS64 relocs, zero LSE instructions.
  */
@@ -28,18 +32,29 @@
 #define LP_ALIAS_DASH    0x024bu
 #define LP_ALIAS_ARRI    5654u /* 0x1616 */
 #define LP_ALIAS_RED     5655u /* 0x1617 */
+#define LP_ALIAS_VLOG    5656u /* 0x1618 */
+#define LP_ALIAS_FLOG2   5657u /* 0x1619 */
+#define LP_ALIAS_FLOG2C  5660u /* 0x161c (5658/5659 used by 3.2K 100p / S35 4K 3:2) */
 
-#define LP_SID_ARRI_TITLE 0x0204e8ffu
-#define LP_SID_ARRI_HELP  0x0204e900u
-#define LP_SID_RED_TITLE  0x0204e901u
-#define LP_SID_RED_HELP   0x0204e902u
+#define LP_MODE_MAX      5u
+
+#define LP_SID_ARRI_TITLE   0x0204e8ffu
+#define LP_SID_ARRI_HELP    0x0204e900u
+#define LP_SID_RED_TITLE    0x0204e901u
+#define LP_SID_RED_HELP     0x0204e902u
+#define LP_SID_VLOG_TITLE   0x0204e93bu
+#define LP_SID_VLOG_HELP    0x0204e93cu
+#define LP_SID_FLOG2_TITLE  0x0204e93du
+#define LP_SID_FLOG2_HELP   0x0204e93eu
+#define LP_SID_FLOG2C_TITLE 0x0204e93fu
+#define LP_SID_FLOG2C_HELP  0x0204e940u
 
 #define LP_FILE_MAGIC      0x31504c4fu /* 'OLP1' little-endian */
 #define LP_FILE_SCHEMA_V1  1u
 #define LP_FILE_SCHEMA     2u
 #define LP_MR_SLOTS_V1     8u
 #define LP_MR_SLOTS        16u         /* [0]=Movie M, [1..3]=Movie Body MR1..3, [4..7]=Movie Card M1..M4,
- * [8]=S&Q M, [9..11]=S&Q Body MR1..3, [12..15]=S&Q Card M1..M4 */
+                                        * [8]=S&Q M,   [9..11]=S&Q Body MR1..3,  [12..15]=S&Q Card M1..M4 */
 
 typedef struct {
     uint32_t id;
@@ -97,8 +112,8 @@ extern void     main_og_set_setting_save(const lp_save_req_t *in, uint32_t *out)
 extern uint32_t main_og_save_expand_mr(void *self, uint32_t mr_num);
 #pragma GCC visibility pop
 
-/* Pure-integer 5-row ColorGamut_0x9d (PRMID 1439) option table (640 B, zero pointers/relocs).
- * Rows [0], [1], [4] match patched stock 0x4032af0/0x4032b70/0x4032bf0 byte-for-byte (col19=1). */
+/* Pure-integer 8-row ColorGamut_0x9d (PRMID 1439) option table (1024 B, zero pointers/relocs).
+ * Rows [0], [1], [7] match patched stock 0x4032af0/0x4032b70/0x4032bf0 byte-for-byte (col19=1). */
 #define LP_GAMUT_ROW(alias, title, help, vis, raw_val, w20, dis_word) \
     { (alias), (alias), (title), 0xffffffffu, (help), 0xffffffffu, 0x000004cfu, 0x00000100u, \
       0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu, (vis), (raw_val), 0x0000059fu, 0x00004e21u, \
@@ -106,20 +121,26 @@ extern uint32_t main_og_save_expand_mr(void *self, uint32_t mr_num);
       0x00000001u, 0x00010000u, 0x00010001u, 0x00360036u, 0x00550029u, (dis_word), 0x0000004fu, 0x00000000u }
 
 __attribute__((visibility("default")))
-const uint32_t log_profile_gamut_rows[5][32] = {
+const uint32_t log_profile_gamut_rows[8][32] = {
     /* [0] Stock S-Gamut3.Cine / S-Log3 (alias 0x249, raw 0) */
-    LP_GAMUT_ROW(LP_ALIAS_SG3C, 0x021c6379u, 0x021c6377u, 0x00000000u, 0u, 0x00000001u, 0x00120212u),
+    LP_GAMUT_ROW(LP_ALIAS_SG3C,   0x021c6379u,         0x021c6377u,        0x00000000u, 0u, 0x00000001u, 0x00120212u),
     /* [1] Stock S-Gamut3 / S-Log3 (alias 0x24a, raw 1) */
-    LP_GAMUT_ROW(LP_ALIAS_SG3,  0x021c637au, 0x021c6378u, 0x00000000u, 1u, 0x00000001u, 0x00120213u),
-    /* [2] NEW ARRI LogC3 / AWG3 (alias 5654, raw 3, reuses stock Log-OFF disable 0x120212) */
-    LP_GAMUT_ROW(LP_ALIAS_ARRI, LP_SID_ARRI_TITLE, LP_SID_ARRI_HELP, 0x00000000u, 3u, 0x00000001u, 0x00120212u),
-    /* [3] NEW RED Log3G10 / RWG (alias 5655, raw 4, reuses stock Log-OFF disable 0x120212) */
-    LP_GAMUT_ROW(LP_ALIAS_RED,  LP_SID_RED_TITLE,  LP_SID_RED_HELP,  0x00000000u, 4u, 0x00000001u, 0x00120212u),
-    /* [4] Stock "-" placeholder (alias 0x24b, raw 2, vis 0x111) */
-    LP_GAMUT_ROW(LP_ALIAS_DASH, 0x0200a0d7u, 0x0200a0d7u, 0x00000111u, 2u, 0x00000000u, 0x00120214u),
+    LP_GAMUT_ROW(LP_ALIAS_SG3,    0x021c637au,         0x021c6378u,        0x00000000u, 1u, 0x00000001u, 0x00120213u),
+    /* [2] ARRI LogC3 / AWG3 (alias 5654, raw 3, mode 1, reuses stock Log-OFF disable 0x120212) */
+    LP_GAMUT_ROW(LP_ALIAS_ARRI,   LP_SID_ARRI_TITLE,   LP_SID_ARRI_HELP,   0x00000000u, 3u, 0x00000001u, 0x00120212u),
+    /* [3] RED Log3G10 / RWG (alias 5655, raw 4, mode 2, reuses stock Log-OFF disable 0x120212) */
+    LP_GAMUT_ROW(LP_ALIAS_RED,    LP_SID_RED_TITLE,    LP_SID_RED_HELP,    0x00000000u, 4u, 0x00000001u, 0x00120212u),
+    /* [4] Panasonic V-Log / V-Gamut (alias 5656, raw 5, mode 3, reuses stock Log-OFF disable 0x120212) */
+    LP_GAMUT_ROW(LP_ALIAS_VLOG,   LP_SID_VLOG_TITLE,   LP_SID_VLOG_HELP,   0x00000000u, 5u, 0x00000001u, 0x00120212u),
+    /* [5] FUJIFILM F-Log2 / F-Gamut (alias 5657, raw 6, mode 4, reuses stock Log-OFF disable 0x120212) */
+    LP_GAMUT_ROW(LP_ALIAS_FLOG2,  LP_SID_FLOG2_TITLE,  LP_SID_FLOG2_HELP,  0x00000000u, 6u, 0x00000001u, 0x00120212u),
+    /* [6] FUJIFILM F-Log2 C / F-Gamut C (alias 5660, raw 7, mode 5, reuses stock Log-OFF disable 0x120212) */
+    LP_GAMUT_ROW(LP_ALIAS_FLOG2C, LP_SID_FLOG2C_TITLE, LP_SID_FLOG2C_HELP, 0x00000000u, 7u, 0x00000001u, 0x00120212u),
+    /* [7] Stock "-" placeholder (alias 0x24b, raw 2, vis 0x111) */
+    LP_GAMUT_ROW(LP_ALIAS_DASH,   0x0200a0d7u,         0x0200a0d7u,        0x00000111u, 2u, 0x00000000u, 0x00120214u),
 };
 #undef LP_GAMUT_ROW
-_Static_assert(sizeof(log_profile_gamut_rows) == 640u, "log_profile_gamut_rows must be 640 bytes");
+_Static_assert(sizeof(log_profile_gamut_rows) == 1024u, "log_profile_gamut_rows must be 1024 bytes");
 
 static const uint32_t lp_zero_sel = 0u;
 static const char lp_file_path[] = "/setting/log_profile.bin";
@@ -140,15 +161,15 @@ static uint32_t lp_checksum_n(const uint8_t *slots, unsigned count)
 }
 
 /* Map Sony (mr_slot PRM 0x69, mr_sub PRM 0x6c, g_shoot_mode 0x7fdb4b8, g_exposure_mode 0x8002e68) -> 16-slot index:
- * - Movie Card M1..M4: sub 5..8 -> [4..7]
- * - S&Q Card M1..M4: sub 9..12 -> [12..15]
- * - Movie Body MR1..3: mr 4..6 -> [1..3]
- * - S&Q Body MR1..3: mr 7..9 -> [9..11]
- * - Normal (mr==0, sub==0, Live Movie/S&Q shoot_mode==3 OR Album Playback shoot_mode in {4,5,6},
- * where Sony preserves g_exposure_mode 0x8002e68 across Playback entry):
- * g_exposure_mode in {5..9, 15} -> [0] (Movie Normal M)
- * g_exposure_mode in {10..14,16} -> [8] (S&Q Normal, matching Sony 0x2e28e20 is_sq mask 0x17c00)
- * - Still (shoot_mode==2 or Still em {0..4,17..23}) / Timelapse (em 24..29) / INIT/BOOT / other -> -1 */
+ *   - Movie Card M1..M4: sub 5..8   -> [4..7]
+ *   - S&Q   Card M1..M4: sub 9..12  -> [12..15]
+ *   - Movie Body MR1..3: mr  4..6   -> [1..3]
+ *   - S&Q   Body MR1..3: mr  7..9   -> [9..11]
+ *   - Normal (mr==0, sub==0, Live Movie/S&Q shoot_mode==3 OR Album Playback shoot_mode in {4,5,6},
+ *             where Sony preserves g_exposure_mode 0x8002e68 across Playback entry):
+ *       g_exposure_mode in {5..9, 15}  -> [0] (Movie Normal M)
+ *       g_exposure_mode in {10..14,16} -> [8] (S&Q Normal, matching Sony 0x2e28e20 is_sq mask 0x17c00)
+ *   - Still (shoot_mode==2 or Still em {0..4,17..23}) / Timelapse (em 24..29) / INIT/BOOT / other -> -1 */
 static int lp_mr_slot_to_idx(uint32_t mr, uint32_t sub)
 {
     if (sub >= 5u && sub <= 8u)
@@ -195,7 +216,7 @@ static int lp_read_file(uint8_t out_slots[LP_MR_SLOTS])
         if (u.v2.check != lp_checksum_n(u.v2.slot, LP_MR_SLOTS))
             return 0;
         for (unsigned i = 0u; i < LP_MR_SLOTS; ++i)
-            out_slots[i] = (u.v2.slot[i] <= 2u) ? u.v2.slot[i] : 0u;
+            out_slots[i] = (u.v2.slot[i] <= LP_MODE_MAX) ? u.v2.slot[i] : 0u;
         return 1;
     }
     if (total == (int)sizeof(lp_mr_file_v1_t)) {
@@ -204,7 +225,7 @@ static int lp_read_file(uint8_t out_slots[LP_MR_SLOTS])
         if (u.v1.check != lp_checksum_n(u.v1.slot, LP_MR_SLOTS_V1))
             return 0;
         for (unsigned i = 0u; i < LP_MR_SLOTS_V1; ++i)
-            out_slots[i] = (u.v1.slot[i] <= 2u) ? u.v1.slot[i] : 0u;
+            out_slots[i] = (u.v1.slot[i] <= LP_MODE_MAX) ? u.v1.slot[i] : 0u;
         for (unsigned i = LP_MR_SLOTS_V1; i < LP_MR_SLOTS; ++i)
             out_slots[i] = 0u;
         return 1;
@@ -218,7 +239,7 @@ static void lp_write_file(const uint8_t slots[LP_MR_SLOTS])
     f.magic = LP_FILE_MAGIC;
     f.schema = LP_FILE_SCHEMA;
     for (unsigned i = 0u; i < LP_MR_SLOTS; ++i)
-        f.slot[i] = (slots[i] <= 2u) ? slots[i] : 0u;
+        f.slot[i] = (slots[i] <= LP_MODE_MAX) ? slots[i] : 0u;
     f.reserved = 0u;
     f.check = lp_checksum_n(f.slot, LP_MR_SLOTS);
     (void)s1c_write_atomic_vfs(lp_tmp_path, lp_file_path, "/setting", &f, sizeof(f), 0600L);
@@ -233,7 +254,7 @@ static void lp_ensure_loaded(void)
         uint8_t tmp[LP_MR_SLOTS];
         int ok = lp_read_file(tmp);
         for (unsigned i = 0u; i < LP_MR_SLOTS; ++i)
-            g_lp_slots[i] = (ok && tmp[i] <= 2u) ? tmp[i] : 0u;
+            g_lp_slots[i] = (ok && tmp[i] <= LP_MODE_MAX) ? tmp[i] : 0u;
         int cur = lp_current_mr_slot();
         if (cur >= 0 && (unsigned)cur < LP_MR_SLOTS) {
             __atomic_store_n(&g_lp_cur_slot, (int32_t)cur, __ATOMIC_RELEASE);
@@ -252,7 +273,7 @@ static void lp_persist_slot(int slot_idx, uint8_t mode)
 {
     if (slot_idx < 0 || (unsigned)slot_idx >= LP_MR_SLOTS)
         return;
-    uint8_t clean = (mode <= 2u) ? mode : 0u;
+    uint8_t clean = (mode <= LP_MODE_MAX) ? mode : 0u;
     lp_ensure_loaded();
     uint8_t snap[LP_MR_SLOTS];
     while (__atomic_exchange_n(&g_lp_io_lock, 1u, __ATOMIC_ACQUIRE)) {}
@@ -276,7 +297,7 @@ static void lp_apply_slot(int slot_idx, int force_reload)
     val = g_lp_slots[slot_idx];
     __atomic_store_n(&g_lp_cur_slot, (int32_t)slot_idx, __ATOMIC_RELEASE);
     __atomic_store_n(&g_lp_io_lock, 0u, __ATOMIC_RELEASE);
-    __atomic_store_n(&g_log_profile_mode, (uint32_t)(val <= 2u ? val : 0u), __ATOMIC_RELEASE);
+    __atomic_store_n(&g_log_profile_mode, (uint32_t)(val <= LP_MODE_MAX ? val : 0u), __ATOMIC_RELEASE);
 }
 
 /* ============================================================================
@@ -291,10 +312,8 @@ uint32_t log_profile_gamut_get(void)
     if (stock == 2u)
         return 2u; /* "-" when stock PRMID 1439 is in placeholder/sub state */
     uint32_t m = __atomic_load_n(&g_log_profile_mode, __ATOMIC_ACQUIRE);
-    if (m == 1u)
-        return 3u; /* ARRI LogC3 / AWG3 */
-    if (m == 2u)
-        return 4u; /* RED Log3G10 / RWG */
+    if (m >= 1u && m <= LP_MODE_MAX)
+        return m + 2u; /* mode 1..5 -> raw 3..7 */
     return stock;  /* 0 = S-Gamut3.Cine, 1 = S-Gamut3 */
 }
 
@@ -304,12 +323,9 @@ void log_profile_gamut_set(uint32_t raw)
     lp_ensure_loaded();
     uint32_t new_mode;
     uint32_t stock_raw;
-    if (raw == 3u) {
-        new_mode = 1u;
-        stock_raw = 1u; /* S-Gamut3 carrier */
-    } else if (raw == 4u) {
-        new_mode = 2u;
-        stock_raw = 1u; /* S-Gamut3 carrier */
+    if (raw >= 3u && raw <= (LP_MODE_MAX + 2u)) {
+        new_mode = raw - 2u; /* raw 3..7 -> mode 1..5 */
+        stock_raw = 1u;      /* S-Gamut3 carrier */
     } else if (raw <= 1u) {
         new_mode = 0u;
         stock_raw = raw;
@@ -336,6 +352,15 @@ void log_profile_gamut_commit(uint32_t alias)
         stock_alias = LP_ALIAS_SG3;  /* S-Gamut3 carrier (raw=1) */
     } else if (alias == LP_ALIAS_RED) {
         new_mode = 2u;
+        stock_alias = LP_ALIAS_SG3;  /* S-Gamut3 carrier (raw=1) */
+    } else if (alias == LP_ALIAS_VLOG) {
+        new_mode = 3u;
+        stock_alias = LP_ALIAS_SG3;  /* S-Gamut3 carrier (raw=1) */
+    } else if (alias == LP_ALIAS_FLOG2) {
+        new_mode = 4u;
+        stock_alias = LP_ALIAS_SG3;  /* S-Gamut3 carrier (raw=1) */
+    } else if (alias == LP_ALIAS_FLOG2C) {
+        new_mode = 5u;
         stock_alias = LP_ALIAS_SG3;  /* S-Gamut3 carrier (raw=1) */
     } else if (alias == LP_ALIAS_SG3C) {
         new_mode = 0u;
@@ -440,7 +465,7 @@ void log_profile_set_setting_save_hook(const lp_save_req_t *in, uint32_t *out)
     else
         return;
     uint32_t m = __atomic_load_n(&g_log_profile_mode, __ATOMIC_ACQUIRE);
-    lp_persist_slot(slot_idx, (uint8_t)(m <= 2u ? m : 0u));
+    lp_persist_slot(slot_idx, (uint8_t)(m <= LP_MODE_MAX ? m : 0u));
 }
 
 __attribute__((visibility("default")))
@@ -461,6 +486,6 @@ uint32_t log_profile_save_expand_mr_hook(void *self, uint32_t mr_num)
     else
         return rc;
     uint32_t m = __atomic_load_n(&g_log_profile_mode, __ATOMIC_ACQUIRE);
-    lp_persist_slot(slot_idx, (uint8_t)(m <= 2u ? m : 0u));
+    lp_persist_slot(slot_idx, (uint8_t)(m <= LP_MODE_MAX ? m : 0u));
     return rc;
 }

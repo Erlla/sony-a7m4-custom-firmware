@@ -133,5 +133,6 @@ Sony `appFw.so` 原生解析器（`model_user_lut_files`）对两种存储卡使
 
 - **双路径 `.cube` 扫描**：除原厂 SD `PRIVATE/SONY/PRO/LUT/` 与 CFexpress `SONY/PRO/LUT/` 外，统一主线（`ap_media_dual_paths.c`）支持从存储卡根目录 **`LUT/`** 直接扫描导入 `.cube`（两种卡型统一根目录，已实机验收）。
 - **`4K FF`（`0x5002`）Log 拍摄监看分离**：在 `XAVC S / HS 4K FF` 开启 Log 拍摄 + `显示 LUT` 时，主录制流（`IMYCO0 / SRC1`）保持纯净 S-Log3，LCD / EVF / HDMI 监看流（`IMYCO1`）独立路由至已套用 3D-LUT 的 `SRC2`（720p 代理时分流 `SRC3`）（已实机验收）。
-- **相册视频回放 17³ 3D-LUT**：支持在相册回放 S-Log3 及 ARRI / RED Log 影片时实时应用嵌入 LUT、外置 `.cube` 或当前选择 LUT，详见[方法 21：相册视频回放实时 17³ 3D-LUT](../21-album-playback-3d-lut/README.md)。
-- **ARRI LogC3 / AWG3 与 RED Log3G10 / RWG 扩展及跨模式隔离**：`Log 拍摄设置 → 色域` 已扩展支持原生 ISP 前端 ARRI / RED Log（详见[方法 25](../25-arri-red-custom-log/README.md)）；启用 ARRI/RED 时自动置灰 S-Log3 专用内置 LUT 并防止误嵌 `SL3SG3*.cube`，同时在照片/视频/回放切换间保持 `Select LUT` 与照片自定义创意外观（[方法 08](../08-custom-lut/README.md)）严格隔离不互相覆盖。
+- **相册视频回放 17³ 3D-LUT**：支持在相册回放 S-Log3 及 5 档自定义 Log（`0x41..0x45`）影片时实时应用嵌入 LUT、外置 `.cube` 或当前选择 LUT，详见[方法 21：相册视频回放实时 17³ 3D-LUT](../21-album-playback-3d-lut/README.md)。
+- **VFX MLUT `YC2RGB +0x00A0` 旁路零偏移修复**：在实拍与相册回放的 `L1D_A/B` 旁路路径中显式清零硬件 `YC2RGB +0x00A0` 偏移寄存器，消除自定义 Log 与回放 3D-LUT 链路中的暗部偏色。
+- **Cine EI / Cine EI Quick 与 5 档自定义 Log 扩展**：`Log 拍摄设置` 已扩展支持双基准 ISO 800/3200（详见[方法 34：Cine EI / Cine EI Quick](../34-cine-ei/README.md)）及 5 档原生 ISP 自定义 Log（ARRI LogC3 / RED Log3G10 / V-Log / F-Log2 / F-Log2 C，详见[方法 25](../25-arri-red-custom-log/README.md)）；启用自定义 Log 时自动置灰 S-Log3 专用内置 LUT 并防止误嵌 `SL3SG3*.cube`，同时在照片/视频/回放切换间保持 `Select LUT` 与照片自定义创意外观（[方法 08](../08-custom-lut/README.md)）严格隔离不互相覆盖。

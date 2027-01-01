@@ -103,11 +103,58 @@ typedef struct box_scaler {
     uint32_t crop_w, crop_h;
     uint32_t dst_w, dst_h;
     uint32_t cur_dy;
+    uint64_t h_recip; /* ceil(2^(64 + h_sh) / crop_w) - 1? exact mul_hi reciprocal */
+    uint32_t h_sh;
+    uint64_t v_recip;
+    uint32_t v_sh;
     uint32_t row_q8[BOX_MAX_DST_W * 3u];
     uint64_t v_acc[BOX_MAX_DST_W * 3u];
     uint8_t *out_rgb;
     uint32_t out_stride;
 } box_scaler_t;
+
+static void box_compute_recip(uint64_t d, uint64_t *out_recip, uint32_t *out_sh) {
+    /* Exact 0-LSB unsigned division by d via 64x64->128 mul_hi (single umulh on AArch64,
+     * 0 __udivti3 library calls):
+     * For non-power-of-2 d, choose sh = ceil(log2(d)) >= 2 so 2^(sh-1) < d < 2^sh.
+     * Then recip = ceil(2^(63 + sh) / d) lies strictly in (2^63, 2^64).
+     * For any num < 2^40, floor((num * recip) / 2^(63 + sh)) == floor(num / d) bit-exact! */
+    uint32_t sh = 0u;
+    while ((1ULL << sh) < d) sh++;
+    *out_sh = sh;
+    if ((1ULL << sh) == d) {
+        *out_recip = 0ULL; /* exact power-of-2: pure shift >> sh */
+        return;
+    }
+    /* Compute floor(2^(63 + sh) / d) + 1 via exact 64-step shift-subtract (runs once per image) */
+    uint64_t q = 0ULL;
+    uint64_t rem = 1ULL << (sh - 1u); /* start from 2^(sh-1) < d, shift left 64 times -> 2^(63+sh) */
+    for (int bit = 63; bit >= 0; --bit) {
+        rem <<= 1;
+        if (rem >= d) {
+            rem -= d;
+            q |= (1ULL << bit);
+        }
+    }
+    if (rem != 0ULL) q++;
+    *out_recip = q;
+}
+
+#if defined(__SIZEOF_INT128__)
+__extension__ typedef unsigned __int128 me_u128_t;
+#endif
+
+static inline uint64_t box_div_fast(uint64_t num, uint64_t d, uint64_t recip, uint32_t sh) {
+#if defined(__SIZEOF_INT128__)
+    (void)d;
+    if (recip == 0ULL) return num >> sh;
+    me_u128_t prod = (me_u128_t)num * recip;
+    return ((uint64_t)(prod >> 64)) >> (sh - 1u);
+#else
+    (void)recip; (void)sh;
+    return num / d;
+#endif
+}
 
 static void box_scaler_init(box_scaler_t *bs,
                             uint32_t crop_x0, uint32_t crop_y0,
@@ -123,6 +170,8 @@ static void box_scaler_init(box_scaler_t *bs,
     bs->dst_h = dst_h;
     bs->out_rgb = out_rgb;
     bs->out_stride = out_stride;
+    box_compute_recip((uint64_t)crop_w, &bs->h_recip, &bs->h_sh);
+    box_compute_recip((uint64_t)crop_h * 256ULL, &bs->v_recip, &bs->v_sh);
 }
 
 static void box_scaler_horiz_row(box_scaler_t *bs, const uint8_t *src_row) {
@@ -173,9 +222,9 @@ static void box_scaler_horiz_row(box_scaler_t *bs, const uint8_t *src_row) {
             sx1 = cur_s1;
         }
 
-        bs->row_q8[dx * 3u + 0u] = (uint32_t)((r * 256ULL + half_sw) / sw);
-        bs->row_q8[dx * 3u + 1u] = (uint32_t)((g * 256ULL + half_sw) / sw);
-        bs->row_q8[dx * 3u + 2u] = (uint32_t)((b * 256ULL + half_sw) / sw);
+        bs->row_q8[dx * 3u + 0u] = (uint32_t)box_div_fast(r * 256ULL + half_sw, sw, bs->h_recip, bs->h_sh);
+        bs->row_q8[dx * 3u + 1u] = (uint32_t)box_div_fast(g * 256ULL + half_sw, sw, bs->h_recip, bs->h_sh);
+        bs->row_q8[dx * 3u + 2u] = (uint32_t)box_div_fast(b * 256ULL + half_sw, sw, bs->h_recip, bs->h_sh);
     }
 }
 
@@ -208,7 +257,7 @@ static void box_scaler_feed_row(box_scaler_t *bs, uint32_t src_y, const uint8_t 
         if (sy1 >= dy1) {
             uint8_t *dst_row = bs->out_rgb + (size_t)bs->cur_dy * bs->out_stride;
             for (uint32_t k = 0; k < nvals; ++k) {
-                uint64_t v = (bs->v_acc[k] + half_d) / denom;
+                uint64_t v = box_div_fast(bs->v_acc[k] + half_d, denom, bs->v_recip, bs->v_sh);
                 dst_row[k] = (uint8_t)(v > 255ULL ? 255u : v);
                 bs->v_acc[k] = 0ULL;
             }
@@ -305,6 +354,67 @@ static int stream_decode_into_canvas(me_dbl_jdec_t *dec,
     while (dec->cur_mcu_row < dec->mcu_rows) {
         uint32_t got = 0;
         rc = me_dbl_jdec_read_mcu_row(dec, strip, stride, &got);
+        if (rc != ME_DBL_OK) break;
+        for (uint32_t r = 0; r < got; ++r) {
+            box_scaler_feed_row(bs, y + r, strip + (size_t)r * stride);
+        }
+        y += got;
+    }
+
+    if (rc == ME_DBL_OK) {
+        rc = me_dbl_jdec_finish(dec);
+    }
+
+    if (out_work_bytes) {
+        *out_work_bytes = sizeof(*dec) + ME_DBL_JDEC_IO_BUF_SIZE + strip_bytes + sizeof(box_scaler_t);
+    }
+    free(strip);
+    free(bs);
+    return rc;
+}
+
+/* Stream-decode an opened preview me_dbl_jdec_t via 4x4 luma / 2x2 chroma half-IDCT
+ * directly into the box scaler (e.g. Sony 1616x1080 MPF -> 808x540 -> 640x480 RGBA4444). */
+static int stream_decode_half_into_canvas(me_dbl_jdec_t *dec,
+                                          uint32_t canvas_w, uint32_t canvas_h,
+                                          uint32_t map_mode,
+                                          uint8_t *canvas_rgb,
+                                          uint32_t *out_dx0, uint32_t *out_dy0,
+                                          uint32_t *out_dw, uint32_t *out_dh,
+                                          size_t *out_work_bytes) {
+    uint32_t half_w = ((uint32_t)dec->width + 1u) >> 1;
+    uint32_t half_h = ((uint32_t)dec->height + 1u) >> 1;
+    uint32_t hmcu_h = (uint32_t)dec->max_v * 4u;
+
+    uint32_t cx0, cy0, cw, ch, dx0, dy0, dw, dh;
+    compute_map_rects(half_w, half_h, canvas_w, canvas_h, map_mode,
+                      &cx0, &cy0, &cw, &ch, &dx0, &dy0, &dw, &dh);
+
+    memset(canvas_rgb, 0, (size_t)canvas_w * (size_t)canvas_h * 3u);
+    if (out_dx0) *out_dx0 = dx0;
+    if (out_dy0) *out_dy0 = dy0;
+    if (out_dw)  *out_dw  = dw;
+    if (out_dh)  *out_dh  = dh;
+
+    uint32_t stride = half_w * 3u;
+    size_t strip_bytes = (size_t)hmcu_h * (size_t)stride;
+    uint8_t *strip = (uint8_t *)malloc(strip_bytes);
+    box_scaler_t *bs = (box_scaler_t *)malloc(sizeof(box_scaler_t));
+    if (!strip || !bs) {
+        free(strip);
+        free(bs);
+        return ME_DBL_ERR_NOMEM;
+    }
+
+    box_scaler_init(bs, cx0, cy0, cw, ch, dw, dh,
+                    canvas_rgb + ((size_t)dy0 * canvas_w + dx0) * 3u,
+                    canvas_w * 3u);
+
+    uint32_t y = 0;
+    int rc = ME_DBL_OK;
+    while (dec->cur_mcu_row < dec->mcu_rows) {
+        uint32_t got = 0;
+        rc = me_dbl_jdec_read_mcu_row_half(dec, strip, stride, &got);
         if (rc != ME_DBL_OK) break;
         for (uint32_t r = 0; r < got; ++r) {
             box_scaler_feed_row(bs, y + r, strip + (size_t)r * stride);
@@ -469,8 +579,16 @@ int me_dbl_render_ghost_file(const char *in_jpg_path,
                     me_dbl_jdec_t pdec;
                     if (me_dbl_jdec_open_fp(&pdec, fp, prev_off, (uint64_t)prev_sz) == ME_DBL_OK) {
                         size_t wb = 0;
-                        if (stream_decode_into_canvas(&pdec, pre_w, pre_h, map_mode,
-                                                      pre_rgb, &act_x0, &act_y0, &act_w, &act_h, &wb) == ME_DBL_OK) {
+                        int use_half = (pdec.width >= pre_w * 2u &&
+                                        pdec.height >= pre_h * 2u &&
+                                        pdec.max_h <= 2u && pdec.max_v <= 2u &&
+                                        (pdec.num_comp == 1u || pdec.num_comp == 3u));
+                        int drc = use_half
+                            ? stream_decode_half_into_canvas(&pdec, pre_w, pre_h, map_mode,
+                                                             pre_rgb, &act_x0, &act_y0, &act_w, &act_h, &wb)
+                            : stream_decode_into_canvas(&pdec, pre_w, pre_h, map_mode,
+                                                        pre_rgb, &act_x0, &act_y0, &act_w, &act_h, &wb);
+                        if (drc == ME_DBL_OK) {
                             src_w = pdec.width;
                             src_h = pdec.height;
                             tier_used = 1u;

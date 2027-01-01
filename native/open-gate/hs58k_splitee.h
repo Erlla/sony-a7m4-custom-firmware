@@ -3,9 +3,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* Strictly isolated to 0x0882 (5.8K oversampled PAL 50p) so R356 0x5002 & Legacy OG 0x0880/0x08C0 never enter SplitEE. */
+/* Strictly isolated to 0x0882 (5.8K PAL 50p), 0x0822 (S35 4K 3:2 PAL 50p), and 0x5220 (3.2K 100p)
+ * so R356 0x5002 & Legacy OG 0x0880/0x08C0 never enter SplitEE. */
 static inline int k60_stream_mode(uint32_t mode) {
-    return mode == 0x882u;
+    return mode == 0x882u || mode == 0x822u || mode == 0x5220u;
 }
 
 #define K60_SPLIT_CONFIG_SIZE   0xbb8u
@@ -121,15 +122,17 @@ struct k58_ddx_runtime {
     uint32_t inval_epoch;
     uint32_t select_hits;
     uint32_t last_err;
-    uint32_t reserved;
-    struct k58_ddx_side side[2];
+    uint32_t retired_alloc; /* Previous window DMA alloc deferred until next 0x7D9473 return */
+    struct k58_ddx_side side[8]; /* [0..1]=0x0882 (keys 27..28), [2..3]=0x0822 (keys 29..30), [6..7]=0x5220 (keys 33..34) */
 };
 
 _Static_assert(sizeof(struct k58_ddx_desc) == 32u, "native DDX desc ABI");
 _Static_assert(sizeof(struct k58_ddx_window) == 12u, "native DDX win ABI");
-_Static_assert(sizeof(struct k58_ddx_runtime) == 112u, "5.8K DDX runtime ABI");
+_Static_assert(sizeof(struct k58_ddx_side) == 48u, "5.8K DDX side ABI");
+_Static_assert(sizeof(struct k58_ddx_runtime) == 400u, "SplitEE DDX runtime ABI");
 
-void k58_ddx_try_select(struct k58_ddx_desc *d, const uint8_t *info, const struct k58_ddx_window *w);
+uint32_t k58_ddx_try_select(struct k58_ddx_desc *d, const uint8_t *info, const struct k58_ddx_window *w);
+void k58_ddx_retire_alloc(uint32_t old_alloc);
 void k58_ddx_invalidate_obj(uint32_t obj);
 
 /* Shared DDX helpers (defined in hs58k_pipeline.c, reused by og_cp_ddx.c in cp_ext_res.elf) */

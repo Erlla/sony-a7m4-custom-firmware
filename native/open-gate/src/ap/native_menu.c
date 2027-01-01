@@ -46,7 +46,7 @@ extern uint32_t ap_cdng_dis_idx_disabled(uint32_t dis_idx);
 static _Alignas(8) uint8_t leaf_image[0xc0], rows[15u + OG_NATIVE_EXTRA_ROWS][0x80];
 _Alignas(8) uint8_t og_native_option_cache[(OG_NATIVE_CACHE_MAX_ALIAS + 1u) * 24];
 
-/* Main 6.06: Statically built 6-row table for MID 48 (PRM 0x53a, XAVC S 4K 60p/50p Recording Setting).
+/* Statically built 6-row table for MID 48 (PRM 0x53a, XAVC S 4K 60p/50p Recording Setting).
  * 100% pure 32-bit integers (ZERO pointers / ZERO relocations), pointed to directly by the canonical
  * MID 48 leaf @ 0x597d8f0 (+0x54=6, +0x58/.rela.dyn -> og_s4k60_rec60_rows) so BOTH leaf_map[48]
  * (0x50d7268) AND the MID 35 "Record Setting" composite menu container (0x5937598) see all 6 rows
@@ -73,7 +73,7 @@ const uint32_t og_s4k60_rec60_rows[3u + OG_NATIVE_REC60_EXTRA_ROWS][32] = {
 };
 #undef S4K60_ROW
 
-/* v6.58: Statically built 6-row table for MID 32 (PRM 0x550, RAW Video Resolution).
+/* Statically built 6-row table for MID 32 (PRM 0x550, RAW Video Resolution).
  * 100% pure 32-bit integers (768 B, ZERO pointers / ZERO relocations -> ASLR-safe), pointed to
  * directly by MID 32 leaf @ 0x59145b8 (+0x54=6, existing RELA 0x5914610 -> og_cdng_res_rows).
  * Rows [0..3] match patched stock 0x3febe70..0x3fec070 byte-for-byte; rows [4..5] extend
@@ -164,7 +164,7 @@ static int menu_disabled_ff_common(og_native_predicate stock_fn)
 int og_native_menu_disabled_ff_s4k(void) { return menu_disabled_ff_common(stock_disabled); }
 int og_native_menu_disabled_ff_hs4k(void) { return menu_disabled_ff_common(stock_disabled_hs4k); }
 
-/* Main 7.08 Items #3 & #4: Rec Frame Rate option visibility (0x1c9f0c4) & disabled (0x1c9f054) wrappers.
+/* Rec Frame Rate option visibility (0x1c9f0c4) & disabled (0x1c9f054) wrappers.
  * - 3.5K S/HS HD (modes 5 & 6): hide & disable 120p (vis 0x37/0x3c, dis 0x86) and 100p (vis 0x38, dis 0x87).
  * - H.265 FF (0x52f): hide & disable all options except 60p/50p.
  * - H.264 FF (0x530, kind==1): hide & disable all options except 60p/50p.
@@ -222,7 +222,7 @@ DEF_DIS_S4K(0x79, 2) DEF_DIS_S4K(0x7a, 2)
 DEF_DIS_S4K(0x7c, 1) DEF_DIS_S4K(0x7d, 1)
 DEF_DIS_S4K(0x7b, 3) DEF_DIS_S4K(0x7e, 3) DEF_DIS_S4K(0x7f, 3) DEF_DIS_S4K(0x80, 3)
 
-/* v6.58: Live per-option disable predicates for MID 32 (4.6K/5.8K/7K FF/7K OG) & MID 30 (25p/30p/50p/60p). */
+/* Live per-option disable predicates for MID 32 (4.6K/5.8K/7K FF/7K OG) & MID 30 (25p/30p/50p/60p). */
 static int dis_cdng_46k(void)   { return eval_dis_cdng_idx(0x0012fff8u); }
 static int dis_cdng_58k(void)   { return eval_dis_cdng_idx(0x0012fff7u); }
 static int dis_cdng_7kff(void)  { return eval_dis_cdng_idx(0x0012fff6u); }
@@ -391,7 +391,7 @@ void og_native_menu_set(uint32_t value)
     staged_age = 0;
     uint32_t total = base_rows + OG_NATIVE_EXTRA_ROWS;
     for (unsigned i = 0; i < total; i++) if (raw(i) == value) {
-        /* Main 6.08 (Bug #2): NEVER invoke stock_set() for 4KFF (0x70003504/0x60003504) or while
+        /* NEVER invoke stock_set() for 4KFF (0x70003504/0x60003504) or while
          * 4KFF/OG/3.5K is active! Fn menu (0x1ba5b50/0x1ba5c0c) calls leaf->set then leaf->commit
          * 5 us later; stock_set(ff_raw) grabbed R358 phase=1 with source=1 (bypassing r312_commit),
          * colliding with og_native_menu_commit (error=2 BUSY -> bounce back to stock 4K 100M) and
@@ -436,7 +436,7 @@ int og_native_menu_commit(uint32_t alias)
         int live_movie = og_live_movie_active();
         if (live_movie && is_ff_alias(alias) && og_sq_ff_parked() && stock_path())
             live_movie = 0;
-        /* Main 6.09 R5 + Main 6.17 Feature #3: Outside Movie Live View (Still Photo mode,
+        /* Outside Movie Live View (Still Photo mode,
          * S&Q/Timelapse, or Playback/Post-USB Menu):
          * - Stock movie formats clear stale OG/3.5K & deferred 4KFF intents and call stock_commit().
          * - All 8 custom movie formats (when Still Photo or Normal Movie Playback/USB) route through
@@ -463,7 +463,7 @@ int og_native_menu_commit(uint32_t alias)
         }
         og_switch_result result = og_movie_target_for(&engine->native, mode, current.ntsc, &ordinary, &target);
         if (result != OG_SWITCH_OK) return result;
-        /* Main 6.06 Bug #1 fix: exiting active 4K FF (H.264/H.265) to ANY stock format bypasses R312's
+        /* exiting active 4K FF (H.264/H.265) to ANY stock format bypasses R312's
          * broken single-codec rollback (0x930854c -> PRM 0x556=0 -> WDT reboot) and routes cleanly
          * through adapter_submit() -> r359_prepare_og_exit() -> HD park -> target stock format.
          * Save/restore engine->active if og_movie_request() rejects (e.g. busy/recording) so sentinel
@@ -503,9 +503,9 @@ static void install_extra_menu_rows(void *option_map, void *parent_map,
                                     void *secondary_map, void *canonical_map,
                                     const uint8_t *first_row, unsigned count, uint32_t parent_mid)
 {
-    struct menu_opt_pair opts[4];
-    struct menu_alias_pair parents[4], canon[4];
-    if (!first_row || count == 0u || count > 4u)
+    struct menu_opt_pair opts[5];
+    struct menu_alias_pair parents[5], canon[5];
+    if (!first_row || count == 0u || count > 5u)
         return;
     for (unsigned i = 0; i < count; i++) {
         const uint8_t *r = first_row + i * 0x80u;
@@ -521,20 +521,20 @@ static void install_extra_menu_rows(void *option_map, void *parent_map,
 static void install_log_gamut_menu(void *leaf_map, void *option_map, void *parent_map,
                                    void *secondary_map, void *canonical_map)
 {
-    /* Stage 1C patches ColorGamut_0x9d (MID 0x9d @ 0x58ff008) opt_cnt 3 -> 5 and relocates
-     * opt_ptr (+0x58) to PH[28] log_profile_gamut_rows[5][32]. Look up 0x9d via leaf_map so
+    /* Stage 1C patches ColorGamut_0x9d (MID 0x9d @ 0x58ff008) opt_cnt 3 -> 8 and relocates
+     * opt_ptr (+0x58) to PH[28] log_profile_gamut_rows[8][32]. Look up 0x9d via leaf_map so
      * standalone PH[26] harnesses without MID 0x9d in leaf_map never touch unmapped memory. */
     uint8_t *gnode = find_leaf_node(leaf_map, 0x9du);
     if (!gnode)
         return;
     const uint8_t *gleaf = *(const uint8_t *const *)(gnode + 40);
-    if (!gleaf || word(gleaf, 0x54) != 5u)
+    if (!gleaf || word(gleaf, 0x54) != 8u)
         return;
     const uint8_t *grows = *(const uint8_t *const *)(gleaf + 0x58);
     if (!grows)
         return;
     install_extra_menu_rows(option_map, parent_map, secondary_map, canonical_map,
-                            grows + 2u * 0x80u, 2u, 0x9du);
+                            grows + 2u * 0x80u, 5u, 0x9du);
 }
 
 int og_native_menu_install(const void *source, void *leaf_map, void *option_map,
@@ -573,7 +573,7 @@ int og_native_menu_install(const void *source, void *leaf_map, void *option_map,
                               ? native_option_predicate(word(src_rows + sihd_idx * 0x80u, 0x74) & 0xffffu)
                               : stock_disabled_hd;
 
-    /* Main 6.21 Menu Order: all 10 custom formats BEFORE stock formats in exact order:
+    /* Menu Order: all 10 custom formats BEFORE stock formats in exact order:
      *   4KFF H264 (5638), 4KFF H265 (5639), 4KOG (5641), 5.7K OG (5642),
      *   3.5KOG H264 (5644), 3.5KOG H265 (5643), 3.5KHD H264 (5645), 3.5KHD H265 (5646),
      *   5.8K->4K H265 (5650), 5.8K->HD S-I (5651),
@@ -581,7 +581,7 @@ int og_native_menu_install(const void *source, void *leaf_map, void *option_map,
     unsigned out = 0u;
     if (ff_s_idx < n) {
         memcpy(rows[out], src_rows + ff_s_idx * 0x80u, 0x80u);
-        /* Main 6.19: Use stock XAVC S 4K list icon (+0x0c = 0x02002a74) instead of R358's generic XAVC S (0x0200142a). */
+        /* Use stock XAVC S 4K list icon (+0x0c = 0x02002a74) instead of R358's generic XAVC S (0x0200142a). */
         put(rows[out], 0x0cu, word(src_rows + s4k_idx * 0x80u, 0x0cu));
         put(rows[out], 0x74, (word(rows[out], 0x74) & 0xffff0000u) | OG_NATIVE_DISABLE_INDEX_FF_S);
         out++;

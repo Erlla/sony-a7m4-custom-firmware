@@ -1,9 +1,9 @@
 /* GPL-3.0. Pure firmware-branch OpenGate synchronization + persistent /setting/open_gate.dat record.
  * Replaces legacy og_mem.c + og_reconcile.c + og_sites.S completely:
  * - libmpr.so: in-process call to codex_mpr_3504_record_v1_1416 via rp_record_api_slot (0x9310008)
- * with dlsym fallback: OG_MPR_OP_SET_MODE (0x4f01) & OG_MPR_OP_GET_STATE (0x4f02) (~20 ns).
+ *   with dlsym fallback: OG_MPR_OP_SET_MODE (0x4f01) & OG_MPR_OP_GET_STATE (0x4f02) (~20 ns).
  * - CPAPP-B.BIN: synchronous CMD 0x4000 'OGCP' sentinel RPC via previous_cp_movie_format (0x35ed6e0):
- * op=1 SET_MODE & op=2 GET_STATE (<1 ms).
+ *   op=1 SET_MODE & op=2 GET_STATE (<1 ms).
  * - av-cam.bin: 100% stateless (width, height) dispatch from libmpr.so — zero AP->AV IPC!
  */
 #include "og_fw_sync.h"
@@ -249,7 +249,7 @@ void og_mr_table_load_all(og_mr_table *movie_out, og_mr_sq_table *sq_out)
         return;
     }
     /* First-boot migration from legacy single-slot /setting/open_gate.dat into slot[0] (Normal Movie M).
- * Leave valid=0 so an existing 7.17 4K60 FF uc4k60.intent is preserved until first explicit save/sync. */
+     * Leave valid=0 so an existing 7.17 4K60 FF uc4k60.intent is preserved until first explicit save/sync. */
     if (movie_out) {
         movie_out->slot[0].og_mode = (uint8_t)og_record_load();
         og_mr_sanitize(movie_out);
@@ -353,7 +353,7 @@ static og_mpr_api_fn resolve_mpr_api(void)
 static inline og_mode og_fw_wire_mode(og_mode mode)
 {
     /* 0x0882 5.8K PAL 50p modes (7..8) drive CP via CMD 0x4000 wire tags 0xA9/0xAA
- * while keeping CP 'OGCP' & libmpr.so in stock mode 0. */
+     * while keeping CP 'OGCP' & libmpr.so in stock mode 0. */
     return (mode >= OG_58K_HS_4K) ? OG_OFF : mode;
 }
 
@@ -380,7 +380,7 @@ int og_fw_mpr_get_mode(uint32_t *out_mode)
 
 og_status og_fw_mpr_set_log_profile(uint32_t mode)
 {
-    if (mode > 2u) return OG_FOREIGN;
+    if (mode > 5u) return OG_FOREIGN;
     og_mpr_api_fn api = resolve_mpr_api();
     if (!api) return OG_NOT_READY;
     uint32_t seq = __atomic_add_fetch(&og_mpr_seq, 1u, __ATOMIC_ACQ_REL);
@@ -421,9 +421,9 @@ int og_fw_cp_get_mode(uint32_t *out_mode)
     return 0;
 }
 
-static og_status cp_ogcp_set_u8(uint8_t op, uint32_t val)
+static og_status cp_ogcp_set_u8(uint8_t op, uint32_t val, uint32_t max_val)
 {
-    if (val > 2u) return OG_FOREIGN;
+    if (val > max_val) return OG_FOREIGN;
     uint32_t rep_w = 0u;
     if (cp_ogcp_rpc(op, (uint8_t)val, 0u, &rep_w) != 0)
         return OG_IO;
@@ -433,12 +433,12 @@ static og_status cp_ogcp_set_u8(uint8_t op, uint32_t val)
 
 og_status og_fw_cp_set_proxy(uint32_t proxy_mode)
 {
-    return cp_ogcp_set_u8(OG_CP_OP_SET_PROXY, proxy_mode);
+    return cp_ogcp_set_u8(OG_CP_OP_SET_PROXY, proxy_mode, 2u);
 }
 
 og_status og_fw_cp_set_log_profile(uint32_t mode)
 {
-    return cp_ogcp_set_u8(OG_CP_OP_SET_LOG_PROFILE, mode);
+    return cp_ogcp_set_u8(OG_CP_OP_SET_LOG_PROFILE, mode, 5u);
 }
 
 int og_fw_cp_get_proxy(void)
@@ -450,9 +450,9 @@ int og_fw_cp_get_proxy(void)
     return frame >= 1 && frame <= 3 ? frame - 1 : -1;
 }
 
-/* Main 6.18: Send one synchronous CP-level HD park CMD 0x4000 (size=5, sysfr=0 NTSC / 1 PAL)
+/* Send one synchronous CP-level HD park CMD 0x4000 (size=5, sysfr=0 NTSC / 1 PAL)
  * via previous_cp_movie_format (0x035ed6e0) without touching AP Backup.bin or MR slots.
- * Matches the menu switch's proven 90-93 ms HD park (events seq 223/264) byte-for-byte so
+ * Matches the menu switch's ~90 ms HD park byte-for-byte so
  * subsequent same-carrier 4K CMD 0x4000 (e.g. PAL MR3 4K OG 25p <-> AUTO XAVC S 4K 25p)
  * executes a full ~106 ms native cross-mode HD -> 4K IMX710 + FE/ISP hardware rebuild. */
 og_status og_fw_cp_hd_park(int ntsc)

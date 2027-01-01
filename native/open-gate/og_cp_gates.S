@@ -373,7 +373,7 @@ og_stock_348ea4:
     add     r7, sp, #0xc
     b.w     cp_ret_348ea8
 
-/* ---- 6. VDF fit (0x1e4b78): Main 7.16 maps picture 2 (16:9) -> 1 (3:2) at entry for ALL panels (LCD=0, EVF=3, HDMI=2)! ---- */
+/* ---- 6. VDF fit (0x1e4b78): maps picture 2 (16:9) -> 1 (3:2) at entry for ALL panels (LCD=0, EVF=3, HDMI=2)! ---- */
     .global og_hot_vdf_fit
     .thumb_func
 og_hot_vdf_fit:
@@ -465,8 +465,8 @@ og_hot_outwh:
     b.w     cp_ret_4456b8
 
 /* ---- 10b. R356 0x44b8e0 hot slot wrapper (0x446d7c):
- * policy 0 (FF / Legacy OG / Still / stock): run R356 0x110180 untouched
- * policy 1 (ALL 3.5K Movie 3..6, 1-stripe): bypass R356 0x110180 directly to stock 0x446d7c ---- */
+ *   policy 0 (FF / Legacy OG / Still / stock): run R356 0x110180 untouched
+ *   policy 1 (ALL 3.5K Movie 3..6, 1-stripe): bypass R356 0x110180 directly to stock 0x446d7c ---- */
     .global og_hot_wrap_446d7c
     .thumb_func
 og_hot_wrap_446d7c:
@@ -482,14 +482,15 @@ og_hot_wrap_446d7c:
 1:  pop     {r0, r1, r2, r3, ip, lr}
     b.w     cp_fn_446d7c
 
-/* ---- 10c. R356 0xba5ba8 hot slot wrapper (0x464ce8): 3.5K OG 2-stripe 3520 align WITHOUT R356 0x113214 16:9 crop! ---- */
+/* ---- 10c. R356 0xba5ba8 hot slot wrapper (0x464ce8): bypass R356 0x113b48 for 3.5K Movie
+ *            and draining 0x5002 Movie bank with R356_FF_FLAG==0 (real 4KFF FF!=0 enters 0x113b48)! ---- */
     .global og_hot_wrap_464ce8
     .thumb_func
 og_hot_wrap_464ce8:
     push    {r0, r1, r2, r3, ip, lr}
     mrs     ip, apsr
     push    {ip, lr}
-    bl      og_cp_movie_is_35k
+    bl      og_cp_bypass_r356_464ce8
     pop     {ip, lr}
     msr     apsr_nzcvq, ip
     cbnz    r0, 1f
@@ -550,7 +551,7 @@ og_hot_rec30_mode:
     b.w     cp_ret_430b68
 
 /* ---- 14. Recording 60p/50p 0x5002 sensor mode (0xa1c7d0) ---- */
-/* Main 7.17: 0x4303be (cases 7 & 8 60p/50p) calls R356 gate 0xba5c60 -> 0x112f12 -> 0x110bfc,
+/* 0x4303be (cases 7 & 8 60p/50p) calls R356 gate 0xba5c60 -> 0x112f12 -> 0x110bfc,
  * which clobbers r6 with 0x004302a2 at 0x110c52 before calling 0x110cce: bl 0xa1c7d0 (lr=0x00110cd3).
  * Caller's original r6 (out_bank = CP_NEW_BANK_ADDR or stack preview) is saved at [r4, #8]
  * (after 0x110ccc: ldm r4!, {r0..r3}). Restore it when lr == 0x00110cd3 so 24p -> 60p/50p
@@ -613,7 +614,7 @@ og_cp_is_ff_or_35k_movie:
     movs    r0, #0
     bx      lr
 
-/* ---- 18. Main 7.12: Native 3:2 aspect override for 3.5K OG (0x4458f2, 0x445de6, 0x445e72) ---- */
+/* ---- 18. Native 3:2 aspect override for 3.5K OG (0x4458f2, 0x445de6, 0x445e72) ---- */
     .global og_hot_aspect_55a4
     .thumb_func
 og_hot_aspect_55a4:
@@ -643,7 +644,7 @@ og_hot_aspect_a38b:
     pop     {r1, r2, r3, r4, ip, lr}
     b.w     cp_ret_445e76
 
-/* ---- 19. Main 7.15: 24p<->30p/60p compat break (0xa1e49a, 0xa1e51e) & NEW->OLD commit (0x9ffcde) ---- */
+/* ---- 19. 24p<->30p/60p compat break (0xa1e49a, 0xa1e51e) & NEW->OLD commit (0x9ffcde) ---- */
     .global og_hot_is_same_mode
     .thumb_func
 og_hot_is_same_mode:
@@ -680,7 +681,7 @@ og_hot_commit_24p:
     add     r7, sp, #0xc
     b.w     cp_ret_9ffce2
 
-/* ---- 20. Main 7.16: VDF rect calc (0x1e4da0: picture 2->1 for EVF/LCD/HDMI 3:2) & Tracking box (0x5b08b2: 27/32 vertical fix) ---- */
+/* ---- 20. VDF rect calc (0x1e4da0: picture 2->1 for EVF/LCD/HDMI 3:2) & Tracking box (0x5b08b2: 27/32 vertical fix) ---- */
     .global og_hot_vdf_rect
     .thumb_func
 og_hot_vdf_rect:
@@ -724,14 +725,14 @@ og_hot_clk_ctl:
     movs    r3, #1
     b       og_cp_clk_dispatch
 
-/* ---- 22. Main 6.10: 4KFF IMYCO1 16:9 proportional crop (3824x2152) + R356 IPC/idle guards ---- */
+/* ---- 22. 4KFF IMYCO1 16:9 proportional crop (3824x2152) + R356 IPC/idle guards ---- */
     .global og_hot_r350_imyco1_tail
     .thumb_func
 og_hot_r350_imyco1_tail:
     /* Replaces 0x10e87c inside r350_patch_imyco1_desc (r4 = desc, {r4, lr} pushed).
- * Keep aligned_w/h=3840x2160 and crop_x/y=(0,0) (16px right VFY margin intact),
- * and set disp_w/h & disp_w2/h2 to 3824x2152 (1.77695 vs 16:9=1.77778, 8px aligned)
- * so LCD/EVF preview has zero +0.42% horizontal stretch! */
+     * Keep aligned_w/h=3840x2160 and crop_x/y=(0,0) (16px right VFY margin intact),
+     * and set disp_w/h & disp_w2/h2 to 3824x2152 (1.77695 vs 16:9=1.77778, 8px aligned)
+     * so LCD/EVF preview has zero +0.42% horizontal stretch! */
     ldr     r0, =0x08680ef0
     str     r0, [r4, #0x44]
     str     r0, [r4, #0x4c]
@@ -772,14 +773,21 @@ og_hot_r356_on_reply_done:
 1:  bx      lr
 
     /* 0x10e85c: preserve native_target(image) and R350 crop. Check channel 1
- * against this image, not a possibly newer LIVE table. A stale descriptor
- * re-arms SyncTask; only SyncTask may consume a pending SET.
- * : When OG_PROXY_MODE==0 and Log Shooting + Display LUT split is active
- * (g[0x60] low byte == 0 && high 24 bits != 0), ch1 (LCD/EVF) intentionally uses
- * slot 2 @ 1920x1080 (LUT-applied SRC2) while still confirming OG_PROXY_FRAME=1. */
+     * against this image, not a possibly newer LIVE table. A stale descriptor
+     * re-arms SyncTask; only SyncTask may consume a pending SET.
+     * When OG_PROXY_MODE==0 and Log Shooting + Display LUT split is active
+     * (g[0x60] low byte == 0 && high 24 bits != 0), ch1 (LCD/EVF) intentionally uses
+     * slot 2 @ 1920x1080 (LUT-applied SRC2) while still confirming OG_PROXY_FRAME=1. */
     .global og_proxy_frame
     .thumb_func
 og_proxy_frame:
+    movw    r1, #0x6ae0         /* gate on R356_FF_FLAG (0x00116ae0) != 0 so draining */
+    movt    r1, #0x0011         /* 0x5002 (3.5K OG exit) can never be half-hijacked to 3824x2152 */
+    ldr     r1, [r1]
+    cbnz    r1, .Lproxy_ff_ok
+    movs    r0, #0
+    bx      lr
+.Lproxy_ff_ok:
     push    {r5, lr}
     mov     r5, r0
     bl      cp_fn_11b680
@@ -837,11 +845,11 @@ og_cp_r356_4slot_proxy:
     pop.w   {r4, lr}
     b.w     og_cp_apply_4slot_proxy
 
-    /* Main 6.12: SyncTask per-frame 0x44b7c0 (bl 0xa21354) hot handler:
- * Fast path (OG_PROXY_DIRTY==0): returns stock 0xa21354(r0) untouched.
- * Dirty path (after OGCP op=3): atomically updates active frame live+0xb34 (and
- * master 0x011d11b4 when distinct) on SyncTask and returns 1 so SyncTask runs
- * 0x445a38 + 0x00a21675 (tcalc_isp), refreshing BOTH 0x01450d70 & 0x011cf838! */
+    /* SyncTask per-frame 0x44b7c0 (bl 0xa21354) hot handler:
+     * Fast path (OG_PROXY_DIRTY==0): returns stock 0xa21354(r0) untouched.
+     * Dirty path (after OGCP op=3): atomically updates active frame live+0xb34 (and
+     * master 0x011d11b4 when distinct) on SyncTask and returns 1 so SyncTask runs
+     * 0x445a38 + 0x00a21675 (tcalc_isp), refreshing BOTH 0x01450d70 & 0x011cf838! */
     .global og_hot_proxy_tcalc
     .thumb_func
 og_hot_proxy_tcalc:
@@ -906,6 +914,11 @@ og_hot_r356_yc_mode_id_tail:
     bl      og_cp_r356_yc_mode_id_tail
     add     sp, sp, #4
     pop     {r4, r5, r6, r7, pc}
+
+    .global og_hot_vdf_sync
+    .thumb_func
+og_hot_vdf_sync:
+    b.w     og_cp_vdf_sync_aspect
 
 /* =========================================================================
  * Section 3: Permanent-RX Bank-2 Gates in true .rodata padding 0x00ba6594..0x00ba66e8 (340 B, AP=7 XN=0)
@@ -1033,7 +1046,7 @@ OG_GATE2_ENT og_gate_clk_ctl,         14
 
 /* =========================================================================
  * Section 4: Permanent-RX Bank-3 Gates in true .rodata tail 0x00f31e40..0x00f31fb0 (368 B, AP=7 XN=0)
- * Hosts the single shared cold-boot-safe ready dispatcher for Banks 1, 2, and 3!
+ *            Hosts the single shared cold-boot-safe ready dispatcher for Banks 1, 2, and 3!
  * ========================================================================= */
     .section .og_cp_gates3, "ax", %progbits
     .p2align 2
@@ -1043,6 +1056,7 @@ og_gates3_base:
     .global og_gate3_dispatch_tbl
 og_gate3_dispatch_tbl:
     .hword  (.L3cold_proxy_tcalc    - og_gates3_base), (og_hot_proxy_tcalc    - og_hot_base)
+    .hword  (.L3cold_vdf_sync       - og_gates3_base), (og_hot_vdf_sync       - og_hot_base)
 
 /* Shared permanent-RX ready dispatcher for Banks 1, 2, 3.
  * Input: ip = byte offset (idx * 4) into the calling bank's dispatch table (at bank base + 0).
@@ -1110,9 +1124,13 @@ og_ready_dispatch3:
 .endm
 
 OG_GATE3_ENT og_gate_proxy_tcalc,    0
+OG_GATE3_ENT og_gate_vdf_sync,       1
 
 .L3cold_proxy_tcalc:
     b.w     cp_fn_a21354
+
+.L3cold_vdf_sync:
+    b.w     cp_fn_629a9a
 
 /* Compact Thumb-2 absolute jump stubs in .og_cp_gates3_code (16 B total),
  * patched by build_og_cp_avcam.py to k60_4kff_apply_4slot & k60_4kff_tcalc_patch in .cp_ext_stream.
@@ -1149,7 +1167,7 @@ lenswb_wb_bridge:
 lenswb_wb_bridge_target:
     .word   0
 
-/* : Single 8 B Thumb-2 literal bridge for Bulb Timer B.W hook @ 0x003f0b84
+/* Single 8 B Thumb-2 literal bridge for Bulb Timer B.W hook @ 0x003f0b84
  * (the 6 BL Bulb Timer hooks route through hsb_opt_dispatch_bridge with unique lr16s!). */
     .p2align 2
     .global blbt_cap_end_bridge

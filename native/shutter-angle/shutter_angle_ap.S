@@ -233,10 +233,35 @@ shutter_angle_code:
     adrp    x11, shutter_angle_movie_rate_words
     add     x11, x11, :lo12:shutter_angle_movie_rate_words
     umaddl  x11, w9, w10, x11
-    ldr     w9, [x11]
-    cmp     w9, #8
+    ldr     w10, [x11]
+    cmp     w10, #8
     b.hs    9f
-    adr     x10, shutter_angle_movie_rate_log
+    /* OG_32K_100P (mode == 9) runs on XAVC HS 4K (w9 == 0) PAL 50p carrier (w10 == 1);
+     * map to rate 6 (100p -> 1701, 180 deg = 1/200s = 6053) while preserving x1..x8 and standard x29 FP! */
+    cbnz    w9, 3f
+    cmp     w10, #1
+    b.ne    3f
+    stp     x29, x30, [sp, #-96]!
+    mov     x29, sp
+    stp     x0, x1, [sp, #16]
+    stp     x2, x3, [sp, #32]
+    stp     x4, x5, [sp, #48]
+    stp     x6, x7, [sp, #64]
+    stp     x8, x10, [sp, #80]
+    bl      og_movie_adapter_active_mode
+    mov     w9, w0
+    ldp     x8, x10, [sp, #80]
+    ldp     x6, x7, [sp, #64]
+    ldp     x4, x5, [sp, #48]
+    ldp     x2, x3, [sp, #32]
+    ldp     x0, x1, [sp, #16]
+    ldp     x29, x30, [sp], #96
+    cmp     w9, #9                                      /* OG_32K_100P = 9 */
+    mov     w9, #6                                      /* movie rate enum 6 = 100p (1701) */
+    csel    w9, w9, w10, eq
+    b       4f
+3:  mov     w9, w10
+4:  adr     x10, shutter_angle_movie_rate_log
 2:  ldrh    w9, [x10, w9, uxtw #1]
     add     w0, w0, w9
     add     w0, w0, #0x1000

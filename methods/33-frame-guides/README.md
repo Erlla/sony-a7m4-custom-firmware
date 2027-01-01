@@ -39,7 +39,7 @@ flowchart LR
 - **菜单（AP 表）**：页面是原厂隐藏的延时摄影设置页面（键 `0x78`）。它占用标记显示组中原厂宽高比标记（键 `0x1a5`）的槽位，原厂叶节点移到该页面原来的槽位，并在 A7 IV 上隐藏。页面使用原厂宽高比标记的标题与说明。15 个项目复用隐藏的延时摄影 `Record Setting` 叶节点（键 `0x89`–`0x97`），各自带有关 / 开两行。每个项目使用原厂宽高比标记对应行的名称与说明，因此本方法不新增字串。
   - 这些项目使用原厂自管理项目的“无 PRM”值（`0x3b98` / `0x4e21`），读取 / 设置 / 提交 / 禁用回调均为本方法代码。
   - 原厂菜单在处理键 `0x81`–`0x98` 之前，会先把它们映射到当前延时摄影格式对应的 Record Setting 叶节点（解析函数 `0x01c076c0`，`0x01c0771c` 处的 `b.hi`）。不做修改时，在任一项目上按确定都会打开另一个被禁用的叶节点。A7 IV 从不显示延时摄影，因此构建脚本把这条 `b.hi` 改为无条件跳转，每个键都解析为自身。
-- **存储**：15 个开 / 关选择保存为 `/setting/frame_guides.dat` 中的一个位掩码（"FGD2"、掩码、反码），开机后读取一次。第一版画幅参考线页面的文件（"FGD1"，八条不同的参考线）会被忽略。构建脚本为这些叶节点跳过原厂设置提交（`frame_guides_menu_commit_bypass`），不写入任何原厂设置。
+- **存储**：15 个开 / 关选择保存为 `/setting/frame_guides.dat` 中的一个位掩码（"FGD2"、掩码、反码），采用三态原子惰性初始化（`UNINIT → LOADING → READY`）保障渲染与菜单并发安全；第一版画幅参考线页面的文件（"FGD1"，八条不同的参考线）会被忽略。页面头（`+0x18`）与全部 15 个叶节点均使用无 PRM（`0x3b98`）与自有 `commit0..14` 回调，不写入任何原厂设置。
 - **重绘**：每次变更后，设置函数像原厂标记设置函数一样发送宽高比标记的设置变更通知（`0x0256c714(0x64a)`），离开菜单后参考线立即出现。
 
 ---
@@ -56,9 +56,9 @@ flowchart LR
 
 ## 源码与验证范围
 
-- **源码**：[`native/frame-guides/frame_guides_ap.c`](../../native/frame-guides/frame_guides_ap.c) 与 [`frame_guides_hooks.S`](../../native/frame-guides/frame_guides_hooks.S)，由 [`build_usb_ssd_ap_uxc.py`](../../native/usb-ssd-recording/build_usb_ssd_ap_uxc.py) 中的 `FRAME_GUIDES_*` 接入：
-  - `patch_frame_guides` 修改以下内容，每处都先校验原厂字节：页面、两个分组槽位、两张键 → 分组表、原厂宽高比标记叶节点、15 个叶节点及其 30 行，以及延时摄影键重定向。
-  - `0x018ad868` 处 1 个分支钩子（`FRAME_GUIDES_HOOK`），叶节点 / 页面回调经 RELA 重定向（`FRAME_GUIDES_RELA`）。叶节点回调接入 Stage 1C 菜单提交旁路链。
+- **源码**：[`native/frame-guides/frame_guides_ap.c`](../../native/frame-guides/frame_guides_ap.c)，由 [`build_usb_ssd_ap_uxc.py`](../../native/usb-ssd-recording/build_usb_ssd_ap_uxc.py) 中的 `FRAME_GUIDES_*` 接入：
+  - `patch_frame_guides` 修改以下内容，每处都先校验原厂字节：页面（含 `+0x18` 置为无 PRM `0x3b98`）、两个分组槽位、两张键 → 分组表、原厂宽高比标记叶节点、15 个叶节点及其 30 行，以及延时摄影键重定向。
+  - `0x018ad868` 处 1 个分支钩子（`FRAME_GUIDES_HOOK` → `void frame_guides_draw_tail`），叶节点 / 页面回调经 RELA 重定向（`FRAME_GUIDES_RELA`，直接使用活态 `commit0..14`）。
   - 不新增字串。
 - **验证**（A7 IV，基于 v0.1.7-alpha2 包，视频模式、16:9 录制）：
   - 第一版画幅参考线页面（八条参考线）中依次开启 `16:9`、`9:16` 与 `1:1`。每次变更都进入设置函数并发送宽高比标记通知，所有开启的参考线同时绘制在实时取景画面上（追踪：绘制掩码 `0x0b`，8 对空闲线条）。

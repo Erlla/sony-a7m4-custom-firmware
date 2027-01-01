@@ -115,7 +115,7 @@ https://github.com/Erlla/sony-a7m4-custom-firmware/blob/main/no-fastboot-install
 ## 二、新增功能
 
 > [!NOTE]
-> 以下为本项目面向 Sony ILCE-7M4（A7 IV）整理的 **34 项固件新增功能与底层扩展**，按使用场景分类排列。各功能源码与安装方式在独立文档中分别说明，组合集成请查看对应文档。
+> 以下为本项目面向 Sony ILCE-7M4（A7 IV）整理的 **37 项固件新增功能与底层扩展**，按使用场景分类排列。各功能源码与安装方式在独立文档中分别说明，组合集成请查看对应文档。
 > 若需走 Fastboot 底层维护/救砖路线（需 **Multi 接口刷机线 + RP2040-Zero 启动桥**，普通 USB 线不可替代），请先完成[接线](docs/wiring.md)、[环境配置](docs/setup.md)与本机备份；更易焊接的 PCB 方案见 [Sony-Fastboot 工具板](https://oshwhub.com/erlla/project_qivjuwle?jlc_vid=QwIMXwUAR1VfBAEET1VYV1EER1VfBQZfQgVbBFUFT1YxVlNfQVBZVFJXT1lbVTtWKAkaExQVTU5BCBcOAAkbBUoFGAxRDQlbHxQMSQMF)。
 
 ### 🎬 视频拍摄与录制增强
@@ -126,12 +126,14 @@ https://github.com/Erlla/sony-a7m4-custom-firmware/blob/main/no-fastboot-install
 | **OpenGate 3:2 片门全开** | 原厂菜单直切 **4K (`3840×2560` 24/25p)**、**5.7K (`5760×3840` 24/25p)** 与 **3.5K (`3456×2304` 24–60p H.264/H.265 全码率，支持 S&Q 60p/50p)**；四核纯固件分支、统一硬件 DDX、独立普通视频/S&Q 帧率码率记忆与 `MR1–3`/卡槽 `M1–4` 记忆、统一精简命名、`RemotePresenter` 静态 HEIF 保护与 5.7K 回放保护。 | [查看指南](methods/11-open-gate/README.md) |
 | **无裁切全画幅 4K 60P / 50P** | 待机与录制统一 `0x5002`（`3504×2336`）全画幅读出（`XAVC S / HS 4K FF` 共 10 档码率，支持 **S&Q 60p/50p** 与 **拍照模式直录 4K FF**）；支持 Log 拍摄 S-Log3 录制与 `显示 LUT` 监看分离、5.8K 后切回 Gate 8 保真、原生 720p/1080p 真代理、慢快门保护与 DDX 坏点校正。 | [查看指南](methods/12-uncropped-4k60-ff/README.md) |
 | **5.8K 超采 PAL 50P 视频** | 启用 `0x0882`（`5760×3240`）SplitEE 双 EE 管线（移植自 `xcsilent/a7iv-video-extensions`），在 PAL 50P 下新增 `XAVC HS 5.8K->4K` 与 `XAVC S-I 5.8K->HD`（All-Intra），支持代理与原生回放。 | [查看指南](methods/17-oversampled-58k-pal50p/README.md) |
+| **3.2K 100p 高帧率视频（含 100p 陀螺仪 / RTMD）** | 激活 IMX710 `0x5220`（`3200×1792`，约 1.1× 全宽）PAL 100p 高速读出（概念与陀螺仪半槽拆分移植自 `xcsilent/a7iv-video-extensions`），新增 `XAVC HS 3.2K 100p`（10-bit 4:2:0/4:2:2 HEVC），支持 50 Hz→100 fps LMB 陀螺仪/RTMD 元数据（Gyroflow / Catalyst 可用）、PCIe Gen2 自动升速、拍照直录、100p 快门角度与 BIG6 `1.1x` 角标。 | [查看指南](methods/35-32k-100p/README.md) |
+| **S35 4K 3:2 片门全开视频（PAL 50p）** | 激活 IMX710 `0x0822`（`3840×2560` 真 3:2 Open-Gate，Super 35 / APS-C 读出，概念参考 `xcsilent/a7iv-video-extensions`），在 PAL 50p 下新增 `XAVC HS S35 4K 3:2`（10-bit 4:2:0/4:2:2 HEVC），支持 3:2 NRT 元数据、纯 CP 无闪烁 MR 直切与 VDF 3:2 自愈、拍照直录及 BIG6 `S35` 角标。 | [查看指南](methods/36-s35-4k32/README.md) |
 | **3.5K 超采全画幅 1080P** | 复用全画幅真 `0x5002`（`3504×1972 → 1920×1080`）超采管线，新增 `XAVC S / HS 3.5K->HD`（24–60P，10-bit 4:2:2，支持 **S&Q 60p/50p** 且全拨盘移除 `120p/100p`），支持拍照预选、独立普通/S&Q 槽位记忆、代理录制、原生回放与专属 `XAVC HS HD` 相册角标。 | [查看指南](methods/15-oversampled-35k-1080p/README.md) |
 | **3.5mm 麦口一键 LTC 时间码同步** | 在 `拍摄 → TC/UB` 新增原生「3.5mm LTC同步」一键 SMPTE 12M Jam-Sync（支持 23.976–30 fps 含 DF/NDF 及 50p/60p、左右声道独立解码、自动临时解除静音/风噪与无条件还原、待机 0% CPU），配套 **S&Q 退出 Free-Run 时间码自动追赶**（CP 只读 `0xE9 LTCT`）与零依赖 Windows PC 声卡发生器 `pc_ltc_generator.py`。 | [查看指南](methods/30-ltc-timecode-jam-sync/README.md) |
 | **USB-C 外置固态硬盘录制** | 启用机身 **USB-C 10 Gbps 主机模式**直连外置 SSD，支持 **UASP 32 流 `uas.ko`**、`noop` 队列调优与 1 MiB 零拷贝 Linux AIO / `UPIN 0x80200` 跨文件异步 DNG（含 `4 KiB` RU 分片直通与 `0x0239c0` VPG `pgMode` 保活），透明接管插槽 1 或插槽 2，含三层热拔盘保护、跨进程 `FUTEX` 低功耗守护、单口 PC MSC 修复、实时型号/速率内联菜单与暖休眠联动。 | [查看指南](methods/19-usb-ssd-recording/README.md) |
 | **解除视频 SD 卡速限制** | 单条 4 字节指令解除原厂、自定义与 S&Q 全格式卡速等级拦截，完整保留无卡、写保护、卡满与未格式化安全检测。 | [查看指南](methods/14-bypass-media-speed-check/README.md) |
 | **快门角度（精确曝光）** | 在视频模式下启用 FX3 隐藏的`快门模式`（`速度` / `角度`）与`快门角度`（`360°`–`5.6°` 共 19 档），支持拨盘直调，并由 CP 执行**精确曝光时间 `角度 / (360 × 帧率)`**（如 180° 在 24p 为 `1/48 s`、60p 为 `1/120 s`），每次改角度、切换模式或改帧率都会重新计算；静态拍摄与 `P` / `A` 保持原厂快门。思路参考 `Himpq/Pilot`。 | [查看指南](methods/31-shutter-angle/README.md) |
-| **BIG6 主屏幕** | 在视频模式下解锁 FX3 隐藏的电影机式 **BIG6 主屏幕**（`scr7286_0001`，六个大号磁贴，使用原厂选择界面），可通过任一视频自定义按键（`C1`–`C4`、`AEL`、控制拨轮）的 `HOME` 功能或 `拍摄画面 → 向下滑动 → 打开主屏幕` 打开；支持自定义扫描幅面角标（`FF` / `OG` / `1.2x` / `S35`，控件 `0x1f` 放宽至 `54 px` 完整显示 `1.2x`，2 条 UXC 字串、零新增菜单叶节点），向上滑动关闭，静态拍摄保持原厂行为。思路参考 `ira-koze/project-a7cii`。 | [查看指南](methods/32-big6-home/README.md) |
+| **BIG6 主屏幕** | 在视频模式下解锁 FX3 隐藏的电影机式 **BIG6 主屏幕**（`scr7286_0001`，六个大号磁贴，使用原厂选择界面），可通过任一视频自定义按键（`C1`–`C4`、`AEL`、控制拨轮）的 `HOME` 功能或 `拍摄画面 → 向下滑动 → 打开主屏幕` 打开；支持自定义扫描幅面角标（`FF` / `OG` / `1.2x` / `1.1x` / `S35`，控件 `0x1f` 放宽至 `54 px` 完整显示 `1.2x`/`1.1x`，3 条 UXC 字串、零新增菜单叶节点），向上滑动关闭，静态拍摄保持原厂行为。思路参考 `ira-koze/project-a7cii`。 | [查看指南](methods/32-big6-home/README.md) |
 | **画幅参考线** | 把 `标记显示 → 宽高比标记` 改为 15 个可单独开 / 关的比例（原厂宽高比标记支持的全部比例，从 `9:16` 到 `2.39:1`），使用原厂标记线条与字串在实时取景画面上**同时显示**（例如 `16:9` + `9:16`，一次拍摄同时兼顾横屏与竖屏交付）。中心标记、安全区域与参考框关闭时最多同时显示 10 个；设置保存在 `/setting/frame_guides.dat`，不写入原厂设置，不新增字串。 | [查看指南](methods/33-frame-guides/README.md) |
 
 ### 🎨 色彩、LUT 与画面显示
@@ -139,9 +141,10 @@ https://github.com/Erlla/sony-a7m4-custom-firmware/blob/main/no-fastboot-install
 | 功能 | 核心特性 | 详细文档 |
 |---|---|---|
 | **自定义创意外观（自定义 LUT）** | SD / CFexpress 双路径（`CLOOK/` 与 `PRIVATE/M4ROOT/GENERAL/LUT/`）导入 16 槽 JSON LUT，紧邻原厂创意外观排列；支持触摸编号栏、8 项微调+强度、Fn 菜单、拍照四转盘、自动检视色彩同步与跨视频 Log/相册隔离，开启 PP/Log 时自动置灰并弹原厂提示。 | [查看指南](methods/08-custom-lut/README.md) |
-| **原生 17³ 3D-LUT（Log 拍摄）** | 激活 A7 IV 原生硬件 VFX MLUT（移植自 `xcsilent/a7iv-video-extensions`），支持根目录 `LUT/` 与原厂目录双路径 `.cube` 导入（16 槽持久化）、含 4K FF 在内的 Log 拍摄监看分离与 `PPLUT1–4` 烘焙直出。 | [查看指南](methods/16-native-3d-lut/README.md) |
-| **原生 ISP ARRI LogC3 / RED Log3G10** | 在 `Log 拍摄设置 → 色域` 新增 **`ARRI LogC3 / AWG3`** 与 **`RED Log3G10 / RWG`**（基准 ISO 800），CP 原生前端直接输出 7 上下文 Gamma 与 13 光源 Q10 3×3 矩阵，支持 16 槽 Movie/S&Q MR 持久化、自动隐藏 S-Log3 内置 LUT 与相册 `0x41`/`0x42` 回放 3D-LUT 联动。 | [查看指南](methods/25-arri-red-custom-log/README.md) |
-| **相册视频回放实时 17³ 3D-LUT** | 接通原厂 VEF `PathProcessPbResize` 硬件 MLUT 链路，相册回放 S-Log3 与 ARRI/RED (`0x41`/`0x42`) 影片时自动套用嵌入 LUT、外置侧车 `.cube` 或当前选择 LUT（支持热切换与冷开机直进相册，静态照片与非 Log 视频严格旁路）。 | [查看指南](methods/21-album-playback-3d-lut/README.md) |
+| **原生 17³ 3D-LUT（Log 拍摄）** | 激活 A7 IV 原生硬件 VFX MLUT（移植自 `xcsilent/a7iv-video-extensions`），支持根目录 `LUT/` 与原厂目录双路径 `.cube` 导入（16 槽持久化）、含 4K FF 在内的 Log 拍摄监看分离、`PPLUT1–4` 烘焙直出，以及 `YC2RGB +0x00A0` 旁路零偏移色彩修复。 | [查看指南](methods/16-native-3d-lut/README.md) |
+| **Cine EI / Cine EI Quick（双基准 ISO 800 / 3200）** | 激活原厂隐藏的电影机式 **`Cine EI`** 与 **`Cine EI Quick`** 模式（移植自 `xcsilent/a7iv-video-extensions`，零新增 UXC 字串），录制端锁定双原生基准 **ISO 800 / 3200**，监看端通过 `LUT1 op=5` 实时应用曝光指数（EI）补偿，含 4K FF 防烘焙保护与自定义 Log 单位增益门控。 | [查看指南](methods/34-cine-ei/README.md) |
+| **原生 ISP 自定义 Log（ARRI / RED / V-Log / F-Log2 / F-Log2 C）** | 在 `Log 拍摄设置 → 色域` 新增 **5 档原生 Log 色彩空间**：**`ARRI LogC3 / AWG3`**、**`RED Log3G10 / RWG`**、**`V-Log / V-Gamut`**、**`F-Log2 / F-Gamut`** 与 **`F-Log2 C / F-Gamut C`**（基准 ISO 800），CP 原生前端直接输出 7 上下文 Gamma 与 13 光源 Q10 3×3 矩阵，支持 16 槽 Movie/S&Q MR 持久化、自动隐藏 S-Log3 内置 LUT 与相册 `0x41..0x45` 回放 3D-LUT 联动。 | [查看指南](methods/25-arri-red-custom-log/README.md) |
+| **相册视频回放实时 17³ 3D-LUT** | 接通原厂 VEF `PathProcessPbResize` 硬件 MLUT 链路，相册回放 S-Log3 与 5 档自定义 Log (`0x41..0x45`) 影片时自动套用嵌入 LUT、外置侧车 `.cube` 或当前选择 LUT（含 `YC2RGB +0x00A0` 零偏移修复、热切换与冷开机直进相册，静态照片与非 Log 视频严格旁路）。 | [查看指南](methods/21-album-playback-3d-lut/README.md) |
 | **副厂镜头白平衡矫正（`LENSWB.BIN`）** | 移植自 `Hearts-Ace/sony-a7r5-custom-firmware`；在 `镜头补偿` 新增原生「副厂矫正」开关，自动从卡根目录只读导入 `LENSWB.BIN`（兼容 `LensWB-Studio.html`，0 字节清空），按 EXIF `LensModel` 在 CP 透射率白平衡出口实时覆写 `(R_Q8, B_Q8)`（209..303 合法钳位），换镜自动识别与恢复。 | [查看指南](methods/27-third-party-lens-wb/README.md) |
 | **FL2 / FL3 创意外观移植** | 移植 FX2 的 FL2、FL3 创意外观及色彩配置，RAW 内置两组备选参数供 Sony Edit 直接重选。 | [查看指南](methods/03-fl2-fl3/README.md) |
 | **白平衡优先优化** | 沿用原有 AWB 优先入口，优化为：氛围优先 `−1`、标准 `0`、白色优先 `97`。 | [查看指南](methods/10-awb-priority/README.md) |
@@ -154,7 +157,7 @@ https://github.com/Erlla/sony-a7m4-custom-firmware/blob/main/no-fastboot-install
 |---|---|---|
 | **高速连拍（全画幅 20 fps / APS-C 30 fps）** | 在 `拍摄 → 拍摄模式` 新增原生「高速连拍」开关，基于 IMX710 出厂 12-bit 读出模式（`0xA100` / `0xA130`，不超频传感器）解锁电子快门 `Hi+` **全画幅 20 fps / APS-C 30 fps**，支持压缩 RAW、无损压缩 S/M/L 与纯 JPEG，协同高速电子快门 `> 1/12800 s` 自动 12-bit 读出，连接 App/远控时自动暂退并断开恢复。 | [查看指南](methods/22-high-speed-burst-20-30fps/README.md) |
 | **原生高速电子快门（1/10000–1/25600 秒）** | 100% 无状态 CP 动态快门上限引擎（零菜单开关）：静态电子快门/静音下 JPEG / HEIF / 压缩 RAW / 无损压缩 RAW 原生拨盘与 AE 直达 **`1/25600 s`**（`> 1/12800 s` 自动切换出厂 12-bit 读出），未压缩 RAW 保守封顶 **`1/10000 s`（始终 14-bit）**，机械/前帘快门与视频/S&Q 严格锁定原厂 `1/8000 s`。 | [查看指南](methods/29-fast-electronic-shutter/README.md) |
-| **机内多重曝光与全屏取景重影辅助** | 参考 `Uncle-pika/A7C2-Full-Screen-Multi-Exposure-Ghost-Overlay` 原生重写；在 `拍摄 → 拍摄模式` 新增原生「多重曝光」菜单（平均 / 亮部 / 暗部 / 叠加 4 模式），独立流式 ARM64 NEON 守护进程 33 MP 合成，支持硬件 Z-Order 全屏重影（HUD/波形图置顶、LCD/EVF 横竖翻转自适应）、非阻塞 OSD 进度胶囊与相册长按删除键手动双张合成。 | [查看指南](methods/26-double-exposure/README.md) |
+| **机内多重曝光与全屏取景重影辅助** | 参考 `Uncle-pika/A7C2-Full-Screen-Multi-Exposure-Ghost-Overlay` 原生重写；在 `拍摄 → 拍摄模式` 与 **静态 Fn 快捷菜单** 新增原生「多重曝光」（平均 / 亮部 / 暗部 / 叠加 4 模式，仅限单张拍摄与含 JPEG 格式），独立流式 ARM64 NEON 守护进程 33 MP 无损加速合成（4B SWAR 码流、4:2:2 YCbCr NEON 平均、4×4 半 IDCT 重影、512 KiB 临时 `mmap`），支持硬件 Z-Order 全屏重影、非阻塞 OSD 进度胶囊与相册长按删除键手动双张合成。 | [查看指南](methods/26-double-exposure/README.md) |
 | **机械 / 电子前帘 B 门定时器（2–900 秒）** | 在 `拍摄 → 拍摄模式` 激活原厂「BULB定时器设置」（`2–900 s`，复用全 34 语种原厂 UI 零新增字串），CP 31 kHz 硬件定时支持单次轻按起拍自动结束、再次按快门随时提前中止、精确 EXIF 与长曝光降噪（LENR）兼容，以及静音/电子快门/连拍/多重曝光自动互斥。 | [查看指南](methods/28-bulb-timer/README.md) |
 | **自定义纵横比** | 新增 `17:6`、`65:24`、`5:4`、`7:6`、`21:9`、`2.35:1` 及对应菜单图标；JPEG / HEIF 按比例裁切，RAW 保留原始幅面，自动检视保持成片比例。 | [查看指南](methods/07-custom-aspect-ratios/README.md) |
 | **自定义快门与对焦声音** | 支持根目录 `SOUND/` 与 `PRIVATE/M4ROOT/GENERAL/SOUNDS/` 双路径导入 WAV，机械/电子快门均可播放；快门声与对焦声独立音频/音量且最后触发优先，支持自定义键、Fn 菜单、CP 硬件曝光同步连拍重触发（并发 `.bss` 安全隔离）与 100 ms 低功耗策略节拍。 | [查看指南](methods/06-custom-sounds/README.md) |
@@ -264,7 +267,7 @@ py -3 -m venv .venv
 | [751K/sony-look-bridge](https://github.com/751K/sony-look-bridge) | Sony Edit 的 RAW 显影算子与创意外观矩阵/Gamma 实现，为 M4 电脑模型的原生处理前段提供运算基础。 |
 | [ArcaneLantern/a7iv-open-gate-test](https://github.com/ArcaneLantern/a7iv-open-gate-test/tree/2f2a02190808797a01b31a27d5eb17cfea3d4820) | A7 IV 3:2 片门全开（OpenGate）早期测试、传感器读出与视频管线实验参考。 |
 | [leogenot/sony-a7m4-custom-firmware-open-gate](https://github.com/leogenot/sony-a7m4-custom-firmware-open-gate) | A7 IV OpenGate 自定义固件设计、传感器/编码参数表差分与原生菜单集成参考。 |
-| [xcsilent/a7iv-video-extensions](https://github.com/xcsilent/a7iv-video-extensions) | 移植 A7 IV 原生 17³ VFX MLUT 3D-LUT（Log 拍摄、用户 LUT 管理、监看分离与 `PPLUT1–4` 直出）、传感器 `0x0882` 5.8K 超采 PAL 50P 视频模式、**`.SRAW v3` 容器格式兼容与 PC 端 RDC6 转码器参考（Apache-2.0，方法 23）**，以及推荐使用的免电脑免 Root **Android USB-C OTG 工具箱（`A7IV USB Toolbox`）**。 |
+| [xcsilent/a7iv-video-extensions](https://github.com/xcsilent/a7iv-video-extensions) | 移植 A7 IV 原生 17³ VFX MLUT 3D-LUT（Log 拍摄、用户 LUT 管理、监看分离与 `PPLUT1–4` 直出）、**Cine EI / Cine EI Quick 双原生基准 ISO 800/3200（方法 34）**、传感器 `0x0882` 5.8K 超采 PAL 50P、**`0x5220` 3.2K 100p 含 100p LMB 陀螺仪/RTMD 半槽拆分（方法 35）**、**`0x0822` S35 4K 3:2 PAL 50p（方法 36）**、**`.SRAW v3` 容器格式兼容与 PC 端 RDC6 转码器参考（Apache-2.0，方法 23）**，以及推荐使用的免电脑免 Root **Android USB-C OTG 工具箱（`A7IV USB Toolbox`）**。 |
 | [Sumu559/sony-a7m4-tool-mac](https://github.com/Sumu559/sony-a7m4-tool-mac) | M4 相机工具的 Apple Silicon macOS 原生移植版（基于 `libusb` 直连，实机验证通过）。 |
 | [nolan2628/ZVE10-Plugin](https://github.com/nolan2628/ZVE10-Plugin) | 机内 LCD 屏幕校色可视化调色工作台（方法 18）的界面布局与交互设计参考。 |
 | [DavidBuchanan314/fwtool.py](https://github.com/DavidBuchanan314/fwtool.py/tree/a7iv) 与 [ma1co/fwtool.py](https://github.com/ma1co/fwtool.py) | 固件容器格式与解包方法。 |
@@ -284,4 +287,4 @@ py -3 -m venv .venv
 
 **注：本群仅面向开发者技术讨论，不解决刷机时出现的问题、不提供一键刷机包或代刷服务**
 
-[![加入 Discord 开发者交流群](https://img.shields.io/badge/Discord-Join%20Dev%20Chat-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/BjNct7Czt)
+[![加入 Discord 开发者交流群](https://img.shields.io/badge/Discord-Join%20Dev%20Chat-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/qj3AsyYvPx)

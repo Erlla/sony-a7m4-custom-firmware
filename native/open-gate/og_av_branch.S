@@ -43,8 +43,16 @@ og_av_a3_clip_hook:
 .La3_chk35:
     mov     w10, #3456
     cmp     w11, w10
-    b.ne    .La3_miss
+    b.ne    .La3_chk32
     mov     w10, #2304
+    cmp     w12, w10
+    b.eq    .La3_hit
+    b       .La3_miss
+.La3_chk32:
+    mov     w10, #3200
+    cmp     w11, w10
+    b.ne    .La3_miss
+    mov     w10, #1792
     cmp     w12, w10
     b.ne    .La3_miss
 .La3_hit:
@@ -85,8 +93,17 @@ og_av_a0_load_w22:
 .La0_w22_chk35:
     mov     w10, #3456
     cmp     w8, w10
-    b.ne    .La0_w22_stock
+    b.ne    .La0_w22_chk32
     mov     w10, #2304
+    cmp     w9, w10
+    b.ne    .La0_w22_stock
+    mov     w22, #0x486
+    b       av_a0_ret_after_w22
+.La0_w22_chk32:
+    mov     w10, #3200
+    cmp     w8, w10
+    b.ne    .La0_w22_stock
+    mov     w10, #1792
     cmp     w9, w10
     b.ne    .La0_w22_stock
     mov     w22, #0x486
@@ -132,8 +149,18 @@ og_av_a0_load_x23:
 .La0_x23_chk35:
     mov     w10, #3456
     cmp     w8, w10
-    b.ne    .La0_x23_stock
+    b.ne    .La0_x23_chk32
     mov     w10, #2304
+    cmp     w9, w10
+    b.ne    .La0_x23_stock
+    adrp    x23, og_av_a0_4k_tbl
+    add     x23, x23, :lo12:og_av_a0_4k_tbl
+    b       av_a0_ret_after_x23
+.La0_x23_chk32:
+    mov     w10, #3200
+    cmp     w8, w10
+    b.ne    .La0_x23_stock
+    mov     w10, #1792
     cmp     w9, w10
     b.ne    .La0_x23_stock
     adrp    x23, og_av_a0_4k_tbl
@@ -225,7 +252,7 @@ og_av_a1_desc_miss:
     b       av_a1_desc_epilogue
 .La1_next:
     add     x0, x0, #1
-    cmp     x0, #159
+    cmp     x0, #171
     b.lo    .La1_loop
     mov     w0, #-1
     b       av_a1_desc_epilogue
@@ -233,13 +260,13 @@ og_av_a1_desc_miss:
 /* =========================================================================
  * Hook 4: A1-desc getter tail (0xcd5cc4, inside R236 getter 0xcd5ca4)
  * R236 already handled 0x2b1..0x2b4 before reaching 0xcd5cc4.
- *   - 0x2b5 <= w0 < 0x2b5 + 159: return &og_av_descs[w0 - 0x2b5]
+ *   - 0x2b5 <= w0 < 0x2b5 + 171: return &og_av_descs[w0 - 0x2b5]
  *   - All else: stock 0xffffffc00138393c + (u64)w0 * 0x90
  * ========================================================================= */
     .global og_av_a1_desc_get
 og_av_a1_desc_get:
     sub     w8, w0, #0x2b5
-    cmp     w8, #159
+    cmp     w8, #171
     b.hs    .La1_get_stock
     mov     w9, #0x90
     adrp    x10, og_av_descs
@@ -291,7 +318,7 @@ og_av_a2_profile_hook:
 .La2_hevc:
     adrp    x11, og_av_hevc_profiles
     add     x11, x11, :lo12:og_av_hevc_profiles
-    mov     w12, #76
+    mov     w12, #88
 .La2_hevc_loop:
     ldr     w15, [x11, #0x20]
     cmp     w15, w19
@@ -440,3 +467,153 @@ og_av_ff_proxy_rc_comp:
     str     w9, [x19, #0x2c8]
 .Lrc_cp_ret:
     b       av_ff_proxy_rc_comp_ret
+
+/* =========================================================================
+ * Hook 10: Playback aspect fallback (0x2354e4, orig: bl #0x27274c)
+ * Live: w19 & 0xffff = width, w21 = height.
+ *   - 3200x1792 (3.2K 100p 16:9)          -> w0 = 2, return via 0x23552c.
+ *   - 3840x2560 (4K 3:2) / 3456x2304 (3:2)-> w0 = 1, return via 0x23552c.
+ * All other sizes call stock error logger (0x27274c) -> b 0x2354e8.
+ * ========================================================================= */
+    .global og_av_pb_aspect_hook
+og_av_pb_aspect_hook:
+    uxth    w8, w19
+    cmp     w21, #0x700
+    b.ne    .Lpb_asp_chk4k32
+    cmp     w8, #0xc80
+    b.ne    .Lpb_asp_miss
+    mov     w0, #2
+    b       av_pb_aspect_ret_hit
+.Lpb_asp_chk4k32:
+    cmp     w21, #0xa00
+    b.ne    .Lpb_asp_chk35k32
+    cmp     w8, #0xf00
+    b.eq    .Lpb_asp_32
+    b       .Lpb_asp_miss
+.Lpb_asp_chk35k32:
+    cmp     w21, #0x900
+    b.ne    .Lpb_asp_miss
+    cmp     w8, #0xd80
+    b.ne    .Lpb_asp_miss
+.Lpb_asp_32:
+    mov     w0, #1
+    b       av_pb_aspect_ret_hit
+.Lpb_asp_miss:
+    bl      av_a3_clip_log_fn
+    b       av_pb_aspect_ret_miss
+
+/* =========================================================================
+ * Hook 11: HEVC decoder preset (0x20e7f8, orig: madd x8, x23, x8, x9)
+ * Live: x23 = preset idx (0..3), x20 = clip struct ([+0x48]=w, [+0x4a]=h),
+ *       x9 = AV_BASE + 0xbaceb0 (stock preset table, stride 0x14), w8 = 0x14.
+ * For preset 0/1 on 3840x2560 or 3456x2304 (3:2 HEVC playback), redirect x9
+ * to 4096x2560 + 6/3 DPB preset table; all other cases keep stock x9 untouched.
+ * ========================================================================= */
+    .global og_av_dec_preset_hook
+og_av_dec_preset_hook:
+    lsr     x8, x23, #1
+    cbnz    x8, .Ldec_done
+    ldrh    w8, [x20, #0x48]
+    sub     w8, w8, #0xd80
+    cbnz    w8, .Ldec_chk4k
+    ldrh    w8, [x20, #0x4a]
+    sub     w8, w8, #0x900
+    cbz     w8, .Ldec_hit
+    b       .Ldec_done
+.Ldec_chk4k:
+    ldrh    w8, [x20, #0x48]
+    sub     w8, w8, #0xf00
+    cbnz    w8, .Ldec_done
+    ldrh    w8, [x20, #0x4a]
+    sub     w8, w8, #0xa00
+    cbnz    w8, .Ldec_done
+.Ldec_hit:
+    adr     x9, .Ldec_og_tbl
+.Ldec_done:
+    mov     w8, #0x14
+    madd    x8, x23, x8, x9
+    b       av_dec_preset_ret
+    .p2align 2
+.Ldec_og_tbl:
+    .word   0x0a001000, 0x00000201, 0x00000002, 0x06070003, 0x00000001
+    .word   0x0a001000, 0x00000201, 0x00000002, 0x03070003, 0x00000001
+
+/* =========================================================================
+ * Hook 12: READY-queue 6-slot full evict-oldest in
+ * sfmc_enc_input_yc sub_1406a0 (0x140740, orig: bl #0x141e7c).
+ * Mirrors Sony sibling 0x141784..0x1417b0 with defensive NULL/empty guards.
+ * Called via `bl og_av_readyq_evict_enqueue` with:
+ *   x0  = x21 = x19 + 0xbb8   (READY queue Q)
+ *   x1  = [x19 + 0xbb8]       (sentinel node)
+ *   x2  = caller_sp + 8       (&new_entry_64B: main_vfc, sub_vfc, 0x38B pin)
+ *   x19 = sfmc_enc_input_yc*  (live, callee-saved)
+ *   x20 = pin_ptr             (live on 0x140748 safety fallback, callee-saved)
+ *   x30 = AV_BASE + 0x140744  (`cbnz x0, #0x1407ac` safety net preserved)
+ * ========================================================================= */
+    .p2align 2
+    .global og_av_readyq_evict_enqueue
+og_av_readyq_evict_enqueue:
+    ldr     w8, [x19, #0xdf0]           /* free_cnt = [x19 + 0xbb8 + 0x238] */
+    cbnz    w8, .Lrq_tail_enqueue       /* fast path: slot free -> tail-call 0x141e7c */
+    cbz     x1, .Lrq_tail_enqueue       /* defensive: NULL sentinel */
+    ldr     x9, [x1, #0x48]             /* head = sentinel->next (oldest node) */
+    cbz     x9, .Lrq_tail_enqueue       /* defensive: NULL head */
+    cmp     x9, x1                      /* defensive: empty list (head == sentinel) */
+    b.eq    .Lrq_tail_enqueue
+    stp     x2, x30, [sp, #-0x10]!      /* preserve &new_entry_64B and LR; 16B aligned */
+    add     x1, x9, #8                  /* x1 = head + 8 (0x38B pin payload) */
+    mov     x0, x19                     /* x0 = this (sfmc_enc_input_yc*) */
+    bl      av_readyq_release_pin       /* 0x13ff10(x19, head + 8) */
+    ldr     x8, [x19, #0xbb8]           /* reload sentinel */
+    cbz     x8, .Lrq_restore
+    ldr     x1, [x8, #0x48]             /* reload head = sentinel->next */
+    cbz     x1, .Lrq_restore
+    cmp     x1, x8                      /* defensive: non-empty */
+    b.eq    .Lrq_restore
+    add     x0, x19, #0xbb8             /* x0 = &READY queue */
+    bl      av_readyq_unlink_free       /* 0x141e14(x19 + 0xbb8, head) */
+.Lrq_restore:
+    ldp     x2, x30, [sp], #0x10        /* restore x2 (&new_entry_64B) & x30 (0x140744) */
+    add     x0, x19, #0xbb8             /* x0 = x19 + 0xbb8 (arg0 for 0x141e7c) */
+    ldr     x1, [x19, #0xbb8]           /* x1 = sentinel (arg1 for 0x141e7c) */
+.Lrq_tail_enqueue:
+    b       av_readyq_enqueue           /* tail-call 0x141e7c -> returns to 0x140744 */
+
+/* =========================================================================
+ * Hook 13: Right-size delay_vfc ([this + 0x3f0]) for SYSHS.
+ * Called via `bl` at all 4 stock `str wN, [this, #0x3f0]` write sites:
+ *   - 0x13f6a0 (ctor, x19 = this)      -> bl og_av_set_delay_vfc_x19
+ *   - 0x140680 (ENC_OPEN, x19 = this)  -> bl og_av_set_delay_vfc_x19
+ *   - 0x140930 (ENC_STOP, x19 = this)  -> bl og_av_set_delay_vfc_x19
+ *   - 0x1414ec (rec-end, x20 = this)   -> bl og_av_set_delay_vfc_x20
+ * Leaf routine: zero stack use, clobbers ONLY x9, x10, x11 & NZCV
+ * (preserves x0..x8, x12..x29, sp).
+ * Pointer chain (verified at 0x14066c..0x140674 + LIB_VFC 0x274bec):
+ *   sysv_type = *(*(u64*)(*(u64*)this + 8) + 0x14)  (1 = SYSHS, 0 = SYSV)
+ * Stores 1 for SYSHS (max 3/6 slots at lag=0, 5/6 at lag=-1, 20-40ms buffer);
+ * stores stock 3 for SYSV or any NULL link in the chain.
+ * ========================================================================= */
+    .p2align 2
+    .global og_av_set_delay_vfc_x19
+og_av_set_delay_vfc_x19:
+    mov     x11, x19
+    b       .Ldvfc_common
+
+    .global og_av_set_delay_vfc_x20
+og_av_set_delay_vfc_x20:
+    mov     x11, x20
+.Ldvfc_common:
+    mov     w9, #3
+    cbz     x11, .Ldvfc_done
+    ldr     x10, [x11]
+    cbz     x10, .Ldvfc_store
+    ldr     x10, [x10, #8]
+    cbz     x10, .Ldvfc_store
+    ldr     w10, [x10, #0x14]
+    cmp     w10, #1
+    b.ne    .Ldvfc_store
+    mov     w9, #1
+.Ldvfc_store:
+    str     w9, [x11, #0x3f0]
+.Ldvfc_done:
+    ret

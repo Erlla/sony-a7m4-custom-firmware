@@ -80,8 +80,8 @@ port_sequence_return:
     b previous_sequence_return
     .size port_sequence_return,.-port_sequence_return
 
-/* All 4 R310 single-hop caller-x29-sensitive hooks live in hand-written assembly so
- * event_bridge.c stays compiled with -fno-omit-frame-pointer without breaking
+/* All 4 R310 single-hop caller-x29-sensitive hooks in hand-written assembly so
+ * src/event_bridge.c stays compiled with -fno-omit-frame-pointer without ever breaking
  * R310's single-hop caller FP checks:
  *   - 0x09306340 / 0x093064f4 (mpr_SetMovieRecParam) -> 0x0930b77c -> 0x0930b5b0 requires
  *     [x29, #8] == 0x035a7af8 AND x28 - [[x29], #0x10] == 0x2b0 (x28 is callee-saved).
@@ -228,7 +228,7 @@ og_r358_commit_ff_inner:
     ret
     .size og_r358_commit_ff_inner,.-og_r358_commit_ff_inner
 
-/* Main 7.07/7.10: XAVC HS 3.5K HD (1920x1080 HEVC LongGOP, res==2) playback + dedicated album badge hooks.
+/* XAVC HS 3.5K HD (1920x1080 HEVC LongGOP, res==2) playback + dedicated album badge hooks.
  * Stock appFw.so classifies (codec==1 HEVC, gop==0 LongGOP) ONLY for res==3 (4K -> 5 XAVC HS 4K)
  * and res==4 (8K -> 6 XAVC HS 8K, unused on A7M4), falling through to 0 (UNKNOWN) for res==2:
  *   - 0x360556c & 0x3605618 (internal classifiers used by BOTH playback gates 0x22657bc [x21+0xa88 in 2..5]
@@ -276,7 +276,7 @@ og_hevc_hd_ui_fmt_54dc:
     b stock_sidb_54dc
     .size og_hevc_hd_ui_fmt_54dc,.-og_hevc_hd_ui_fmt_54dc
 
-/* Main 6.04 fix: Live 6.03 proved that C wrapper port_cp_movie_format @ 0x035f8e30 shifted sp by
+/* Guard: C wrapper port_cp_movie_format @ 0x035f8e30 shifted sp by
  * 0x80 and changed 0x35ed6e0's saved LR from 0x035f8e34 to 0x093a1ba8, causing R310's 0x093091f8
  * frame validator ([x8,#8]==0x035f8e34 && [x8]==x8+0xa0) to return 0 on 100% of CMD 0x4000 calls.
  * As a result, r310_ca_encode NEVER expanded 4K FF CMD 0x4000 from 20B -> 164B, CP R356_FF_FLAG
@@ -318,7 +318,7 @@ port_cp_movie_format_epilogue:
     ret
     .size port_cp_movie_format_epilogue,.-port_cp_movie_format_epilogue
 
-/* Main 6.06: XAVC S 4K 60p/50p (PRM 0x53a) expanded bitrate mapper (18 stock 0x6c8 sites).
+/* XAVC S 4K 60p/50p (PRM 0x53a) expanded bitrate mapper (18 stock 0x6c8 sites).
  * Input: w0 = PRM 0x53a raw value, x28 = output parameter struct.
  *   8  (200M 4:2:2 10bit) -> [x28,#0xd0]=0x12, [x28,#0xd4]=1
  *   13 (150M 4:2:0 8bit)  -> [x28,#0xd0]=0x10, [x28,#0xd4]=0
@@ -365,7 +365,7 @@ port_map_s4k60_recset:
     ret
     .size port_map_s4k60_recset,.-port_map_s4k60_recset
 
-/* Main 6.06: XAVC S 4K 60p/50p (PRM 0x53a) status/SD-speed ID mapper at 0x2edd83c.
+/* XAVC S 4K 60p/50p (PRM 0x53a) status/SD-speed ID mapper at 0x2edd83c.
  * Input: w2 = PRM 0x53a raw value. Sets w21 to Sony native bitrate status ID and branches to 0x2edd628. */
     .global port_map_s4k60_status_id
     .type port_map_s4k60_status_id,%function
@@ -390,7 +390,7 @@ port_map_s4k60_status_id:
     b s4k60_status_done
     .size port_map_s4k60_status_id,.-port_map_s4k60_status_id
 
-/* Main 6.07/6.08: Fix 4KFF H.264 140M/50M crash AND snapback in Sony's Inhibit Solver:
+/* Fix 4KFF H.264 140M/50M crash AND snapback in Sony's Inhibit Solver:
  *   - 0x24d1688 (port_inhibit_map_s4k60_val):
  *       1) ONLY when called from 0x24d1740 (set_value, LR == 0x24d17d0) — NOT from the 4 read-only
  *          inhibit query callers (0x24d1834/0x24d18a8/0x24d192c/0x24d1990) — save the real requested
@@ -476,7 +476,7 @@ port_inhibit_map_s4k60_val:
     inhibit_wb_restore port_inhibit_wb1_restore,x4
     inhibit_wb_restore port_inhibit_wb2_restore,x5
 
-/* Main 6.08 (Bug #2): Fn menu direct-dial handler (0x1ba5b6c @ 0x1ba5b94: cmp w0, #0x335).
+/* Fn menu direct-dial handler (0x1ba5b6c @ 0x1ba5b94: cmp w0, #0x335).
  * Stock only calls leaf->commit (0x1c1855c) when item_id == 0x335, skipping commit for MID 34
  * (0x22, File Format) and relying on leaf->set alone. Also commit for MID 34 so Fn direct dial
  * switches cleanly across all 8 custom movie formats + stock without leaving staged=1! */
@@ -492,7 +492,7 @@ port_fn_dial_commit_mid34:
     b fn_dial_commit_hit
     .size port_fn_dial_commit_mid34,.-port_fn_dial_commit_mid34
 
-/* Main 6.09 R4: Custom Key (C1/C2/etc. -> scr7036_0009 0xd4) & Fn sublist (scr0135_0002 0xc3)
+/* Custom Key (C1/C2/etc. -> scr7036_0009 0xd4) & Fn sublist (scr0135_0002 0xc3)
  * deferred onClose commit bridge @ 0x1f064bc (sole epilogue of 0x1f05820, replacing `mov sp, x29`).
  *
  * R358 wraps 0x1f0581c (0x9307370: r358_slot_enter -> bl 0x1f05820 -> r358_slot_exit) and runs
@@ -544,7 +544,7 @@ port_ui_post_transition_dispatch:
     b ui_dispatch_epilogue_cont
     .size port_ui_post_transition_dispatch,.-port_ui_post_transition_dispatch
 
-/* Main 6.09: Fix 4KFF H.264 50M (raw 23/25) immediate crash at sequence_change_hdmi_resolution.cpp:235
+/* Fix 4KFF H.264 50M (raw 23/25) immediate crash at sequence_change_hdmi_resolution.cpp:235
  * (0x3183384) and the other 3 stock `sub w0, w0, #4; cmp w0, #0x12` chroma/bit-depth switch sites
  * (0x3183068 HDMI S&Q, 0x3489f28, 0x348a4e4). Maps 23 -> 8 (4:2:2 10bit) & 25 -> 13 (4:2:0 8bit)
  * before `sub w0, w0, #4`, preserving x1..x30 completely (no LR clobber)! */
@@ -581,7 +581,7 @@ og_inhibit_real_563:
     .text
     .balign 4
 
-/* Main 6.07: Media-rate evaluator (0x36180ac) S 4K branches @ 0x3619288 (Normal Movie) & 0x3618364 (S&Q).
+/* Media-rate evaluator (0x36180ac) S 4K branches @ 0x3619288 (Normal Movie) & 0x3618364 (S&Q).
  * Stock checks `sub w0, w0, #4; cmp w0, #0x12`, which accepts 14 (140M) but asserts (0x255f/0x2218) on
  * 23 (50M 4:2:2 10bit) and 25 (50M 4:2:0 8bit). Route 23 -> 50M VPC=2 and 25 -> 50M VPC=0! */
     .macro media_rate_s4k_hook name,cont,lbl422,lbl420
@@ -607,7 +607,7 @@ og_inhibit_real_563:
     media_rate_s4k_hook port_media_rate_s4k_nml,media_rate_nml_cont,media_rate_nml_422,media_rate_nml_420
     media_rate_s4k_hook port_media_rate_s4k_sq,media_rate_sq_cont,media_rate_sq_422,media_rate_sq_420
 
-/* Main 6.13: Reclaim dead/retired slots across AP R49/R55/R310 lineage tables when full,
+/* Reclaim dead/retired slots across AP R49/R55/R310 lineage tables when full,
  * preventing permanent 4KFF 0x5002 -> 0x0b20 degradation after 16 transactions (or 64 PO F3s).
  *
  * 1) port_fj_note_set_alloc @ 0x09303f68 (replaces `cmp w25, #0x10`):
@@ -724,7 +724,7 @@ port_po_factory_reclaim:
     b po_factory_drop
     .size port_po_factory_reclaim,.-port_po_factory_reclaim
 
-/* Main 6.17: Picture Profile ON + Custom Creative Look hang fix (3 surgical hooks):
+/* Picture Profile ON + Custom Creative Look hang fix (3 surgical hooks):
  * 1) port_lut_n6_domain_report @ 0x09006460 (replaces `cbz w8, #0x09006480` inside n6_step):
  *    When w8 == (intent.off | domain) == 0 (non-Off custom look requested while PP is ON / !domain),
  *    report -0x582 via p4c_report(-0x582, 0) instead of skipping p4c_report forever!
@@ -776,7 +776,7 @@ port_lut_ui_bind_label:
     b lut_ui_bind_label_cont
     .size port_lut_ui_bind_label,.-port_lut_ui_bind_label
 
-/* Main 6.21: Native 17^3 VFX MLUT 3D-LUT HAITA availability & PP12..15 clamp stubs
+/* Native 17^3 VFX MLUT 3D-LUT HAITA availability & PP12..15 clamp stubs
  * (linked into unified PT_LOAD[26] RX, 100% ASLR-safe via .rela.dyn R_AARCH64_RELATIVE). */
     .global ap_lut_avail_lt_2
     .type ap_lut_avail_lt_2,%function
@@ -820,7 +820,7 @@ ap_lut_pp_clamp4063:
     ret
     .size ap_lut_pp_clamp4063,.-ap_lut_pp_clamp4063
 
-/* Main 6.21: 0x0882 5.8K PAL 50p wire hooks (strictly passive when og_58k_wire_active() == 0,
+/* 0x0882 5.8K PAL 50p wire hooks (strictly passive when og_58k_wire_active() == 0,
  * leaving Stock / R359 4KFF / Legacy OG / 3.5K OG & HD 100% untouched):
  *   1) port_58k_format_input @ 0x359F2CC (replaces `stp x29, x30, [sp, #-0x20]!`):
  *      rewrites req[1..7] = {4, 2, 18, 1, 0, "FULL", 0} when 5.8K PAL 50p is active.
@@ -903,7 +903,7 @@ port_58k_frame_size_wire:
     b native_58k_frame_size_wire_cont
     .size port_58k_frame_size_wire,.-port_58k_frame_size_wire
 
-/* Main 6.04: Disable Custom Creative Look (MID 1589 = 0x635) & suppress its CP color whenever
+/* Disable Custom Creative Look (MID 1589 = 0x635) & suppress its CP color whenever
  * Log Shooting is active in Movie/S&Q (ap_lut_log_shooting_active() != 0), 100% ASLR-safe:
  *   1) port_lut_n6_effective_pp @ 0x09005a60 (replaces `blr x8` inside n6_capture):
  *      calls stock PP getter x8 (0x1c6345c); if 0 and Log Shooting is active, returns 0x100 so
@@ -977,7 +977,7 @@ port_custcl_direct_disable_fn:
     b custcl_direct_disable_cont
     .size port_custcl_direct_disable_fn,.-port_custcl_direct_disable_fn
 
-    /* Main 6.09: MenuFacade::showDisabledItemCaution @ 0x01c0ec78 (replaces `ldr x0, [x1, #0x80]`):
+    /* MenuFacade::showDisabledItemCaution @ 0x01c0ec78 (replaces `ldr x0, [x1, #0x80]`):
      * CustCL_0x635 (0x8f60000) has +0x80 == 0 and +0xb8 == 0x4e21, so stock 0x01c0ec7c fell into
      * hardcoded 0x3b98 -> generic "This function is currently disabled" (caution 0x395).
      * Redirect x1 to stock CreativeLook_0x1f2 (0x5923b08) at 0x01c0ec80 so CustCL executes the
@@ -998,11 +998,11 @@ port_custcl_disabled_caution:
     b custcl_caution_cbz_path
     .size port_custcl_disabled_caution,.-port_custcl_disabled_caution
 
-/* Main 6.12: Serialize synchronous (reply != NULL, x22 != 0) callers of stock ap_infra_exec_wait
+/* Serialize synchronous (reply != NULL, x22 != 0) callers of stock ap_infra_exec_wait
  * (0x035ed6e0) BEFORE inserting (api_id, &promise) into RB-tree 0x8a99ae0 (0x035ed79c) and
  * allocating on UIPC 0x90030001 (0x035ed86c).
  *
- * Root cause proved from live 6.11 hang: stock 0x035ed6e0 acquires mutex 0x8a999c8 ONLY at 0x035ed880
+ * Root cause: stock 0x035ed6e0 acquires mutex 0x8a999c8 ONLY at 0x035ed880
  * AFTER RB-tree insert. When the 50 Hz worker calls cp_ogcp_rpc(api_id=0x4000) concurrently with
  * Seq 0xf3 calling CMD 0x4000, the thread blocked on 0x8a999c8 steals the leftmost RB-tree match
  * (0x035ed2a8) when CP replies on 0x80020002 -> permanent AB-BA deadlock (GMSGQ 2 A=1, GMSGQ 1 A=2,
@@ -1060,7 +1060,7 @@ og_infra_sync_mtx:
     .text
     .balign 4
 
-/* Main 6.09: Skip stock PRM 0x809 (VF HDR Display) 0x01c0a2dc + 0x0256dee8 commit side effects
+/* Skip stock PRM 0x809 (VF HDR Display) 0x01c0a2dc + 0x0256dee8 commit side effects
  * for MID 0x42c (LCD Calibration, leaf 0x5933850) at 0x050bbec4 (replaces `ldr x0, [x19]`).
  * PIE/ASLR-safe via adrp+add against dcal_menu_leaf_va; matches Custom LUT / Custom CL bypass. */
     .global port_dcal_menu_commit_bypass
@@ -1076,7 +1076,7 @@ port_dcal_menu_commit_bypass:
     b    dcal_menu_commit_skip_ret
     .size port_dcal_menu_commit_bypass,.-port_dcal_menu_commit_bypass
 
-/* Main 6.28: Still-Photo 4-Dial (Front Dial, Rear Dial L, Rear Dial R, Control Wheel) Custom Creative Look
+/* Still-Photo 4-Dial (Front Dial, Rear Dial L, Rear Dial R, Control Wheel) Custom Creative Look
  * (MID 1589 = 0x635) runtime support inside execute_dial_function (0x01be7f04):
  *   1) port_dial_lock_custcl @ 0x01be803c (replaces `cmp w20, #0x59b`):
  *      includes 0x635 in the dial-lock (w25 != 0) Operation Lock caution (0x3ea) whitelist.
@@ -1111,7 +1111,7 @@ port_dial_exec_custcl:
     b    dial_exec_assert_cont
     .size port_dial_exec_custcl,.-port_dial_exec_custcl
 
-/* Main 6.52: Resume unified LCD + EVF movie_rec_time formatter @ 0x0241ccac
+/* Resume unified LCD + EVF movie_rec_time formatter @ 0x0241ccac
  * (single 4-byte B hook overwrote `mov w0, #-1` [0x12800000] -> resumes at 0x0241ccb0). */
     .global stock_movie_rec_time_resume
     .type stock_movie_rec_time_resume,%function
@@ -1120,10 +1120,10 @@ stock_movie_rec_time_resume:
     b    stock_movie_rec_time_cont
     .size stock_movie_rec_time_resume,.-stock_movie_rec_time_resume
 
-/* Main 6.63: Hide all 12 custom-repurposed dormant MenuDB leaves from Sony's stock PTP
+/* Hide all 12 custom-repurposed dormant MenuDB leaves from Sony's stock PTP
  * RemotePresenter (`remote_presenter::is_menu_supported` @ 0x024506b8, preimage `fd7bbea9`).
  *
- * Root cause (live v6.62 Still Format -> HEIF black-screen SIGABRT & cold-bootloop risk):
+ * Prevents Still Format -> HEIF SIGABRT & cold-boot crashes:
  *   Stage 1C activated dormant Still-HEIF Alt leaves MID 32 (pub 0x20, RAW视频分辨率) and
  *   MID 30 (pub 0x1e, RAW视频帧率) with col19=1. Switching Still Format -> HEIF in any
  *   non-RAW-only mode triggers RemotePresenter (even with no PC/USB remote!) to append
@@ -1172,16 +1172,16 @@ og_remote_presenter_is_menu_supported_hook:
     ret
     .size og_remote_presenter_is_menu_supported_hook,.-og_remote_presenter_is_menu_supported_hook
 
-/* Path C: Map ARRI LogC3 (0x41) / RED Log3G10 (0x42) CaptureGammaEquation -> 0x0b (S-Log3)
- * at all 6 sidb::Select default `mov w0, #0x15` sites (0x3612c68/0x3613ea8/0x36150e8/
- * 0x360dcfc/0x360ee4c/0x360ffb4) so g_pb_gamma_enum (0x8003360) passes all 6 Sony playback
- * gates (seq 0x1c4/0x1c5/OSD/ap_playback_lut.c) while g_pb_content_info+0xACC retains raw
- * 0x41/0x42. Pure ARMv8.0-A (24 B RX, 0 LSE, 0 FP/SIMD, clobbers only w0/x30/NZCV). */
+/* Path C: Map Custom Log (0x41..0x45: ARRI LogC3 / RED Log3G10 / Panasonic V-Log / FUJIFILM F-Log2 /
+ * FUJIFILM F-Log2 C) CaptureGammaEquation -> 0x0b (S-Log3) at all 6 sidb::Select default `mov w0, #0x15`
+ * sites (0x3612c68/0x3613ea8/0x36150e8/0x360dcfc/0x360ee4c/0x360ffb4) so g_pb_gamma_enum (0x8003360)
+ * passes all 6 Sony playback gates (seq 0x1c4/0x1c5/OSD/ap_playback_lut.c) while g_pb_content_info+0xACC
+ * retains raw 0x41..0x45. Pure ARMv8.0-A (24 B RX, 0 LSE, 0 FP/SIMD, clobbers only w0/x30/NZCV). */
     .global og_pblut_map_unknown_gamma
     .type og_pblut_map_unknown_gamma,%function
 og_pblut_map_unknown_gamma:
     sub  w0,w1,#0x41
-    cmp  w0,#1
+    cmp  w0,#4
     mov  w0,#0x15
     b.hi 1f
     mov  w0,#0x0b

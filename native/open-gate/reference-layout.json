@@ -1,7 +1,7 @@
 {
   "schema": 3,
   "feature": "open-gate-and-35k-pure-firmware-branch",
-  "target": "Sony ILCE-7M4 (A7 IV) 6.02-derived unified layout (OpenGate + 3.5K/5.8K + Native 17^3 VFX MLUT 3D-LUT + Album Playback 3D-LUT + LCD Color Calibration + 4KFF Log Split + Dual-Path SD/CFexpress Media + RemotePresenter MenuDB Filter + Exposure Waveform V2 + Standby Power Optimization & RemotePresenter 0.5 Hz Throttle)",
+  "target": "Sony ILCE-7M4 (A7 IV) 6.02-derived unified layout (OpenGate + 3.5K/5.8K/3.2K 100p/S35 4K 3:2 + Native 17^3 VFX MLUT 3D-LUT + Cine EI + Album Playback 3D-LUT + 5 Custom Log Profiles + LCD Color Calibration + 4KFF Log Split + Dual-Path SD/CFexpress Media + RemotePresenter MenuDB Filter + Exposure Waveform V2 + Standby Power Optimization & RemotePresenter 0.5 Hz Throttle)",
   "pure_firmware_branch": true,
   "runtime_injection_eliminated": true,
   "ap": {
@@ -542,9 +542,23 @@
     "rw_segment_va": "0x650000",
     "og_mpr_state_va": "0x650200",
     "control_ops": {"set_mode": "0x4f01", "get_state": "0x4f02", "set_log_profile": "0x4f03", "get_log_profile": "0x4f04"},
-    "hooks_count": 24,
+    "hooks_count": 34,
     "comb8_mask_patches": 8,
     "media_rate_bypass_va": "0x00105b5c",
+    "nrt_aspect_ratio_3_2_patch": "M10",
+    "gyro_100p_source": "native/open-gate/libmpr_gyro_100p.c",
+    "extended_hs_and_gyro_hooks": {
+      "H24_hevc_level_chk": "0x2228b0",
+      "H25_nrt_video_layout": "0x1181d8",
+      "H26_cmp_res_4k": "0x182f30",
+      "H27_mp4_packed_res": "0x224f98",
+      "H28_pb_key_w": "0x245860",
+      "H29_pb_key_h": "0x245888",
+      "H30_lmb_fps_gate": "0x109cd0",
+      "H31_lmb_sync_vfc": "0x1093e0",
+      "H32_fetch_lmb_100p": "0x109404",
+      "H33_lmb_pop_100p": "0x10a924"
+    },
     "cross_mode_35k_playback_hooks": {
       "H8_prof_avc": "0x225728",
       "H9_prof_hevc2": "0x225b64",
@@ -684,7 +698,8 @@
         "ei_gain_clip": {
           "reg_offset": "+0x31C",
           "value": "0x7FFF",
-          "unity_bypass": "Keep +0x300 bypassed (0) when ei == base_iso to preserve full 15-bit RGB range during VEF playback"
+          "unity_bypass": "Keep +0x300 bypassed (0) when ei == base_iso or Custom Log profile 1..5 is active",
+          "yc2rgb_offset_zero_on_l1d_bypass": "Zero YC2RGB +0x00A0 on L1D_A/B bypass across both Camera Shooting and VEF Album Playback"
         }
       },
       "stream_select_tailcall_gate8": {
@@ -753,7 +768,12 @@
     "stp_dynamic_slot15": {
       "table_base": "0x0100c454",
       "subtables": 7,
-      "modes": ["3456x2304 (2-stripe)", "3840x2560 (2-stripe)", "5760x3840 (4-stripe)"]
+      "modes": ["3456x2304 (2-stripe)", "3840x2560 (2-stripe, 4K OG & S35 4K 3:2)", "5760x3840 (4-stripe)", "3200x1792 (3.2K 100p)"]
+    },
+    "vdf_aspect_self_heal_hook": {
+      "hook_va": "0x001e59a8",
+      "gate": "og_gate_vdf_sync",
+      "purpose": "Pure-CP VDF display aspect self-healing across 3.2K 100p, S35 4K 3:2, OpenGate, and Photo Direct REC transitions"
     },
     "lut_gamma_endpoint_slots": {
       "source": "native/custom-lut/gamma-endpoints/cp_gamma_endpoints.c",
@@ -782,7 +802,7 @@
       {"va": "0xba5a10", "range": "0x118000..0x11e000"},
       {"va": "0x110018", "range": "0x111000..0x113fb2 + hdr[0..6]"}
     ],
-    "hooks_count": 50,
+    "hooks_count": 51,
     "builder": "native/open-gate/build_og_cp_avcam.py"
   },
   "dmmcfg": {
@@ -824,9 +844,11 @@
     "rx_cave_file_offset": "0xce8000..0xd00000",
     "og_hooks_count": 6,
     "ff_proxy_src0_hooks_count": 4,
+    "readyq_evict_hook_va": "0x140740",
+    "syshs_delay_vfc_hooks_count": 4,
     "dfs_4k_threshold_patches": ["0x1633c8", "0x171ef4"],
-    "synthetic_descriptors": 159,
-    "hevc_profiles": 76,
+    "synthetic_descriptors": 171,
+    "hevc_profiles": 88,
     "avc_profiles": 83,
     "builder": "native/open-gate/build_og_cp_avcam.py"
   },

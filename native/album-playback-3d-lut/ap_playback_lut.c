@@ -70,6 +70,9 @@ enum {
     CI_OFF_LUT_FILENAME  = 0xFFDu,  /* char[64]: embedded LUT filename */
     GAMMA_USER1_LOGC3    = 0x41u,   /* ARRI LogC3 / AWG3 (libmpr SetFirstMetaForNRT) */
     GAMMA_USER2_LOG3G10  = 0x42u,   /* RED Log3G10 / RWG (libmpr SetFirstMetaForNRT) */
+    GAMMA_USER3_VLOG     = 0x43u,   /* Panasonic V-Log / V-Gamut (libmpr SetFirstMetaForNRT) */
+    GAMMA_USER4_FLOG2    = 0x44u,   /* FUJIFILM F-Log2 / F-Gamut (libmpr SetFirstMetaForNRT) */
+    GAMMA_USER5_FLOG2C   = 0x45u,   /* FUJIFILM F-Log2 C / F-Gamut C (libmpr SetFirstMetaForNRT) */
     GAMMA_SLOG3          = 0x54u,   /* libmpr 0x10eae8 -> 0x11016c (Sony UL 06.04) */
     GAMMA_SLOG3_CINE     = 0x55u,   /* libmpr 0x10eaf0 -> 0x10eaf8 (Sony UL 06.05) */
     PRIM_SGAMUT3         = 0x34u,   /* libmpr 0x10ffa4 (Sony UL 03.01.04) */
@@ -391,7 +394,7 @@ void ap_pblut_sync(u32 force_refresh)
 
     u32 gamma = rd_ci_u32(CI_OFF_GAMMA_EQ);
     u32 is_slog3 = (gamma == GAMMA_SLOG3 || gamma == GAMMA_SLOG3_CINE) ? 1u : 0u;
-    u32 is_custom_log = (gamma == GAMMA_USER1_LOGC3 || gamma == GAMMA_USER2_LOG3G10) ? 1u : 0u;
+    u32 is_custom_log = ((gamma - GAMMA_USER1_LOGC3) <= (GAMMA_USER5_FLOG2C - GAMMA_USER1_LOGC3)) ? 1u : 0u;
     u32 b_embedded = (u32)g_pb_content_info[CI_OFF_LUT_EMBEDDED];
 
     /* Priority 1: Embedded LUT metadata (sidecar/registered User LUT or built-in preset). */

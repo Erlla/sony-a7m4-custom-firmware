@@ -1,4 +1,4 @@
-"""Offline unit tests for video/stills firmware methods (Methods 06..30), UXC builders & native manifests."""
+"""Offline unit tests for video/stills firmware methods (Methods 06..36), UXC builders & native manifests."""
 from __future__ import annotations
 
 import importlib.util
@@ -344,7 +344,7 @@ def test_open_gate_manifest_designs_and_builders():
         assert (ROOT / rel).exists(), f"Missing CP ext source: {rel}"
     assert manifest["dmmcfg"]["pool_0xaa"]["buffers"] == 8
     assert manifest["dmmcfg"]["pool_0xaa"]["parent"] == "0x712"
-    assert manifest["cp"]["hooks_count"] == 50
+    assert manifest["cp"]["hooks_count"] == 51
     assert manifest["cp"]["xn_protected_range"] == "0x0011c000..0x0011e000"
     assert "0x449274" in manifest["cp"]["clock_control_guard_hooks"]
     assert "0x44e392" in manifest["cp"]["clock_control_guard_hooks"]
@@ -353,10 +353,10 @@ def test_open_gate_manifest_designs_and_builders():
     assert manifest["cp"]["rw_shadow_pool"]["drec_cache"] == "0x00117180"
     assert manifest["cp"]["rw_shadow_pool"]["drec_lock"] == "0x0011718c"
     assert manifest["ap"]["native_bindings"]["native_movie_rec_media_get"] == "0x28f54c0"
-    assert manifest["mpr"]["hooks_count"] == 24
+    assert manifest["mpr"]["hooks_count"] == 34
     assert manifest["mpr"]["comb8_mask_patches"] == 8
-    assert manifest["avcam"]["synthetic_descriptors"] == 159
-    assert manifest["avcam"]["hevc_profiles"] == 76
+    assert manifest["avcam"]["synthetic_descriptors"] == 171
+    assert manifest["avcam"]["hevc_profiles"] == 88
     assert manifest["avcam"]["avc_profiles"] == 83
 
     for rel in (
@@ -678,12 +678,14 @@ def test_k60_copy1_zero_sp_delta_fix_and_method19_usb_ssd(tmp_path: Path):
     assert layout["verification"]["on_camera_verified"] is True
     assert layout["stage1c_ap_menu"]["zero_custom_osd_or_popup"] is True
     uxc_meta = layout["stage1c_ap_menu"]["uxc_strings"]
-    assert uxc_meta["count"] == 139
+    assert uxc_meta["count"] == 150
     assert uxc_meta["usb_ssd_count"] == 27
     assert uxc_meta["waveform_level_count"] == 8
     assert uxc_meta["waveform_layout_count"] == 16
-    assert uxc_meta["big6_scan_badge_count"] == 2
-    assert uxc_meta["big6_scan_badge_range"] == "0x0204e934..0x0204e935"
+    assert uxc_meta["big6_scan_badge_count"] == 3
+    assert uxc_meta["big6_scan_badge_range"] == "0x0204e934..0x0204e936"
+    assert uxc_meta["k32_s35_count"] == 4
+    assert uxc_meta["custom_log_expanded_count"] == 6
     assert uxc_meta["hsb_count"] == 4
     assert uxc_meta["cdng_count"] == 45
     assert uxc_meta["unused_sids"] == [
@@ -736,10 +738,10 @@ def test_k60_copy1_zero_sp_delta_fix_and_method19_usb_ssd(tmp_path: Path):
     for builder in ("build_uas_kmod.py", "build_usb_ssd_daemon.py", "build_usb_ssd_media.py", "build_usb_ssd_ap_uxc.py"):
         py_compile.compile(str(usb_dir / builder), doraise=True)
 
-    # Round-trip test of shared UXC extension (Methods 19..32; sparse holes strictly absent)
+    # Round-trip test of shared UXC extension (Methods 19..36; sparse holes strictly absent)
     og_uxc_mod = _load_module("build_og_uxc_m19", OG_DIR / "build_og_uxc.py")
     usb_ap_mod = _load_module("build_usb_ssd_ap_uxc", usb_dir / "build_usb_ssd_ap_uxc.py")
-    assert len(usb_ap_mod.USB_UXC_STRINGS) == 139
+    assert len(usb_ap_mod.USB_UXC_STRINGS) == 150
     base_common = _make_synthetic_common_uxc(count=10, first_rid=0x0204E886)
     _, after_og = og_uxc_mod.extend_shared_uxc(base_common, "string_simplifiedchinese.uxc")
     after_usb_sc = usb_ap_mod.extend_usb_uxc_bank(after_og, "string_simplifiedchinese.uxc")
@@ -1051,11 +1053,11 @@ def test_standby_power_opt_method24_and_v665_v674_sync():
 
 
 def test_methods_25_to_30_and_sq_direct_rec_updates():
-    # 1. Root README feature count (33 with Method 32) and bilingual links for Methods 25..30
+    # 1. Root README feature count (37 with Methods 34..36) and bilingual links for Methods 25..30
     readme_zh = (ROOT / "README.md").read_text("utf-8")
     readme_en = (ROOT / "README.en.md").read_text("utf-8")
-    assert "**34 项固件新增功能" in readme_zh
-    assert "**34 custom firmware features" in readme_en
+    assert "**37 项固件新增功能" in readme_zh
+    assert "**37 custom firmware features" in readme_en
 
     new_method_dirs = [
         "methods/25-arri-red-custom-log",
@@ -1242,9 +1244,9 @@ def test_methods_25_to_30_and_sq_direct_rec_updates():
     assert "#define CAP 16u" in shutter_c and "queue.busy_ticks = 0;" in shutter_c
     assert "0x01564fa0" in shutter_ld
 
-    # 10. Verify extended 139-string shared UXC bank in build_usb_ssd_ap_uxc.py (incl. Japanese USB SSD, HSB help, Method 20 layout & BIG6 badge)
+    # 10. Verify extended 150-string shared UXC bank in build_usb_ssd_ap_uxc.py (incl. Japanese USB SSD, HSB help, Method 20 layout, BIG6 badge, 3.2K/S35 & Custom Log 3..5)
     usb_ap_mod = _load_module("build_usb_ssd_ap_uxc_m25_30", ROOT / "native/usb-ssd-recording/build_usb_ssd_ap_uxc.py")
-    assert len(usb_ap_mod.USB_UXC_STRINGS) == 139
+    assert len(usb_ap_mod.USB_UXC_STRINGS) == 150
     assert "-Xclang" in usb_ap_mod.COMPILE_FLAGS and "-neon" in usb_ap_mod.COMPILE_FLAGS and "-fp-armv8" in usb_ap_mod.COMPILE_FLAGS
     og_uxc_mod = _load_module("build_og_uxc_m25_30", OG_DIR / "build_og_uxc.py")
     base_common = _make_synthetic_common_uxc(count=10, first_rid=0x0204E886)
@@ -1667,38 +1669,36 @@ def test_method33_frame_guides_docs_wiring_and_table_patch():
     ap_src = ap_path.read_text("utf-8")
     for name in ("**FRAME_GUIDES_BINDINGS", "*FRAME_GUIDES_GC_ROOTS", "FRAME_GUIDES_HOOK,", "**FRAME_GUIDES_RELA,",
                  "**FRAME_GUIDES_RELA_CONST,", "chain_rela_moves(rela_moves, FRAME_GUIDES_RELA_MOVES)",
-                 "patch_frame_guides(getva, putva)", "'frame_guides_ap.c'", "'frame_guides_hooks.S'",
-                 "'wfm2_prev_menu_commit_bypass = frame_guides_menu_commit_bypass;'",
-                 "'frame_guides_prev_menu_commit_bypass = cdng_menu_commit_bypass;'"):
+                 "patch_frame_guides(getva, putva)", "'frame_guides_ap.c'", "'frame_guides_enabled'"):
         assert name in ap_src, name
     fg_dir = ROOT / "native/frame-guides"
+    assert not (fg_dir / "frame_guides_hooks.S").exists()
     fg_c = (fg_dir / "frame_guides_ap.c").read_text("utf-8")
-    fg_s = (fg_dir / "frame_guides_hooks.S").read_text("utf-8")
-    assert "frame_guides_menu_commit_bypass:" in fg_s and "#(10 * 0xc0)" in fg_s and "#(5 * 0xc0)" in fg_s
-    assert "uint32_t frame_guides_draw_tail(void *widget, const int32_t *rect)" in fg_c
+    assert "void frame_guides_draw_tail(void *widget, const int32_t *rect)" in fg_c
+    assert "FG_LOAD_LOADING" in fg_c and "FG_LOAD_READY" in fg_c
     ap = _load_module("build_usb_ssd_ap_uxc_guides", ap_path)
     for sym in ap.FRAME_GUIDES_GC_ROOTS:
-        assert sym in fg_c or f"{sym}:" in fg_s or sym.rstrip("0123456789") + "##i" in fg_c, sym
+        assert sym in fg_c or sym.rstrip("0123456789") + "##i" in fg_c, sym
+    fg_c_norm = " ".join(fg_c.split())
     for i, leaf in enumerate(ap.FRAME_GUIDES_LEAVES):  # each callback's Off alias matches its leaf's
-        assert f"GUIDE_CALLBACKS({i}, {leaf[3]:#x}u)" in fg_c
+        assert f"GUIDE_CALLBACKS({i}, {leaf[3]:#x}u)" in fg_c_norm
     assert ap.FRAME_GUIDES_HOOK == (0x018AD868, 0x018AD0F8, "frame_guides_draw_tail", False)
     assert ap.FRAME_GUIDES_BINDINGS == {
-        "frame_guides_stock_guideframe": 0x018AD0F8, "frame_guides_set_line": 0x018ACBB4,
-        "frame_guides_notify": 0x0256C714, "frame_guides_leaf_va": 0x0595FB00, "frame_guides_leaf_b_va": 0x0596ABD0,
-        "frame_guides_commit_skip_ret": 0x01C15604}
-    # No UXC strings of its own: Sony's Aspect Marker strings name the page, its items and their rows
-    assert not any(0x0204E936 <= sid for sid in ap.USB_UXC_STRINGS)
+        "frame_guides_stock_guideframe": 0x018AD0F8,
+        "frame_guides_set_line": 0x018ACBB4,
+        "frame_guides_notify": 0x0256C714,
+    }
 
     leaves = ap.FRAME_GUIDES_LEAVES
     assert len(leaves) == 15 and len({leaf[0] for leaf in leaves}) == 15
-    for run in (leaves[:10], leaves[10:]):  # the two contiguous runs the commit bypass checks
+    for run in (leaves[:10], leaves[10:]):  # two contiguous leaf runs
         assert [leaf[1] for leaf in run] == [run[0][1] + 0xC0 * i for i in range(len(run))]
     page, aspect, aspect_rows = 0x0595C8A0, 0x05902880, 0x04011070
     # Sony's Aspect Marker rows 1..15: title, help (Off row: 0x0200a00f "Off", 0x021c6188)
     ratio_rows = [(0x021C6199, 0x021C6186), (0x021C6197, 0x021C6184), (0x0200A113, 0x021C617C),
                   (0x021C6196, 0x021C6183), *[(0x021C618B + i, 0x021C6177 + i) for i in range(5)],
                   *[(0x021C6190 + i, 0x021C617D + i) for i in range(6)]]
-    # Stock bytes patch_frame_guides checks, as in alpha2's appFw.so
+    # Stock bytes patch_frame_guides checks
     mem: dict[int, int] = {}
 
     def put(va: int, data: bytes) -> None:
@@ -1722,6 +1722,7 @@ def test_method33_frame_guides_docs_wiring_and_table_patch():
         put(aspect_rows + 0x80 * r + 0x08, struct.pack("<III", title, 0xFFFFFFFF, help_))
     put(page, struct.pack("<II", 0x0200A926, 0x02008B8C))
     put(page + 0x0C, struct.pack("<II", 0x2E3, 0x2E3))
+    put(page + 0x18, struct.pack("<I", 0x057C))
     put(page + 0x60, struct.pack("<HHI", 0, 0, 33))
     for i, (key, leaf, rows, alias, value0, rule0, *_) in enumerate(leaves):
         put(page + 0x70 + 16 * i, struct.pack("<Q", 0x79 + i))
@@ -1750,6 +1751,7 @@ def test_method33_frame_guides_docs_wiring_and_table_patch():
             assert getva(table + 8 * key, 8) == struct.pack("<II", key, group)
     assert getva(page, 8) == struct.pack("<II", 0x021C6170, 0x021C6176)  # "Aspect Marker", its help
     assert getva(page + 0x0C, 8) == struct.pack("<II", 0x2D7, 0x4CF)
+    assert getva(page + 0x18, 4) == struct.pack("<I", 0x3B98)  # NO_PRM
     assert getva(page + 0x60, 8) == struct.pack("<HHI", 1, 0, 15)
     for i, ((key, leaf, rows, *_), (title, help_)) in enumerate(zip(leaves, ratio_rows)):
         assert getva(page + 0x70 + 16 * i, 8) == struct.pack("<Q", key)
@@ -1786,3 +1788,103 @@ def test_method33_frame_guides_docs_wiring_and_table_patch():
     assert ap.chain_rela_moves(p0, ap.FRAME_GUIDES_RELA_MOVES) == {
         0x050FC148: (page, 0x050FE8A8, page), 0x050FC168: (0x05929CB8, 0x050FC0E8, 0x05929CB8),
         0x050FE8A0: (aspect, 0x050FC168, aspect)}
+
+
+def test_methods_34_to_36_custom_log5_double_exp_and_yc2rgb_fix():
+    readme_zh = (ROOT / "README.md").read_text("utf-8")
+    readme_en = (ROOT / "README.en.md").read_text("utf-8")
+
+    # 1. Methods 34..36 bilingual guides & root README links
+    for mdir in ("methods/34-cine-ei", "methods/35-32k-100p", "methods/36-s35-4k32"):
+        zh, en = f"{mdir}/README.md", f"{mdir}/README.en.md"
+        assert (ROOT / zh).exists(), zh
+        assert (ROOT / en).exists(), en
+        assert zh in readme_zh and en in readme_en
+
+    # 2. VFX MLUT YC2RGB +0x00A0 zeroing fix (both Shooting & VEF Album Playback) + Cine EI LUT1 op=5
+    vfx_c = (OG_DIR / "vfx_mlut.c").read_text("utf-8")
+    assert "0xA0u" in vfx_c or "0x00A0u" in vfx_c
+    assert "k60_mlut_ei_gain" in vfx_c
+
+    # 3. Double Exposure: Still Fn Menu, Single-only mask, Bulb Timer mask split, Off-toggle hardening & lossless speedups
+    me_h = (ROOT / "native/double-exposure/ap/me_dbl_ap.h").read_text("utf-8")
+    assert "ME_DBL_CONT_BURST_MASK" in me_h and "0x0007FFFEu" in me_h
+    assert "BLBT_DRIVE_DISALLOW_MASK" in me_h and "0x0007FFDEu" in me_h
+    me_ap_c = (ROOT / "native/double-exposure/ap/me_dbl_ap.c").read_text("utf-8")
+    assert "cfg_flushed_gen" in me_ap_c and "session_gen" in me_ap_c
+    me_jpeg = (ROOT / "native/double-exposure/daemon/me_dbl_jpeg.c").read_text("utf-8")
+    assert "ycbcr_422_fast" in me_jpeg
+    me_ghost = (ROOT / "native/double-exposure/daemon/me_dbl_ghost_render.c").read_text("utf-8")
+    assert "idct4x4" in me_ghost.lower() or "half" in me_ghost.lower()
+
+    # 4. Stage 1C PH[28] 256 KiB expansion & Cine EI / Double Exposure Fn hooks
+    ap_path = ROOT / "native/usb-ssd-recording/build_usb_ssd_ap_uxc.py"
+    ap_mod = _load_module("build_usb_ssd_ap_uxc_m34_36", ap_path)
+    assert ap_mod.RX_MAX == 0x40000
+    assert ap_mod.RW_VA == 0x09440000
+    assert ap_mod.RW_OFF == 0x06000000
+    usb_manifest = json.loads((ROOT / "native/usb-ssd-recording/reference-layout.json").read_text("utf-8"))
+    assert usb_manifest["stage1c_ap_menu"]["ph28_max_bytes"] == 262144
+
+    cine_dir = ROOT / "native/cine-ei"
+    for rel in ("README.md", "reference-layout.json", "cine_ei_ap.c"):
+        assert (cine_dir / rel).exists(), rel
+    cine_layout = json.loads((cine_dir / "reference-layout.json").read_text("utf-8"))
+    assert cine_layout["ap"]["base_iso_values"] == [800, 3200]
+    assert cine_layout["cp"]["uipc_op_set_ei_gain"] == 5
+    cine_c = (cine_dir / "cine_ei_ap.c").read_text("utf-8")
+    for sym in ("CINE_EI_MLUT_OP_SET_EI_GAIN", "me_dbl_fn_belt_gate_hook", "me_dbl_fn_tile_icon_hook"):
+        assert sym in cine_c, sym
+
+    # 5. Methods 35 & 36: 3.2K 100p (+ 100p Gyro/RTMD) & S35 4K 3:2 (PAL 50p)
+    k32_c = (OG_DIR / "src/ap/k32_100p_ap.c").read_text("utf-8")
+    for sym in ("k32_manual_apsc_on", "k32_og_rec_start_blocked_reason_hook",
+                "k32_og_tick_is_idle_hook", "k32_finish_switch_cycle_hook", "/setting/og_k32_100p.dat"):
+        assert sym in k32_c, sym
+    gyro_c = (OG_DIR / "libmpr_gyro_100p.c").read_text("utf-8")
+    for sym in ("mpr_hook_lmb_fps_gate", "mpr_hook_lmb_sync_vfc", "mpr_hook_fetch_lmb_100p", "mpr_hook_lmb_pop_100p"):
+        assert sym in gyro_c, sym
+    av_s = (OG_DIR / "og_av_branch.S").read_text("utf-8")
+    assert "og_av_readyq_evict_enqueue" in av_s and "og_av_set_delay_vfc_x19" in av_s
+    cp_c = (OG_DIR / "og_cp_branch.c").read_text("utf-8")
+    assert "og_vdf_sync" in cp_c or "0x001E59A8" in cp_c
+    pipe_c = (OG_DIR / "hs58k_pipeline.c").read_text("utf-8")
+    assert "k60_ensure_stp_slot15" in pipe_c and "(token & 15u) == 7u" in pipe_c
+    shutter_s = (ROOT / "native/shutter-angle/shutter_angle_ap.S").read_text("utf-8")
+    assert "OG_32K_100P" in shutter_s
+    big6_s = (ROOT / "native/big6-home/big6_home_ap.S").read_text("utf-8")
+    assert "#0xe936" in big6_s and "#0x64e2" in big6_s
+
+    # 6. Expanded 5-profile Custom Log (ARRI/RED/V-Log/F-Log2/F-Log2 C) & 150-SID UXC round-trip
+    log_dir = ROOT / "native/arri-red-custom-log"
+    log_layout = json.loads((log_dir / "reference-layout.json").read_text("utf-8"))
+    assert set(log_layout["modes"].keys()) == {"1", "2", "3", "4", "5"}
+    assert log_layout["table_generator"]["gamma_table_bytes"] == 16016
+    assert log_layout["table_generator"]["matrix_table_bytes"] == 780
+    assert log_layout["ap"]["color_gamut_menu_rows"] == 8
+    assert log_layout["ap"]["uxc_strings"]["count"] == 10
+    log_h = (log_dir / "custom_log_tables.h").read_text("utf-8")
+    assert "CUSTOM_LOG_MODE_FUJI_FLOG2C" in log_h and "CUSTOM_LOG_GAMMA_PROFILES" in log_h
+    pblut_c = (ROOT / "native/album-playback-3d-lut/ap_playback_lut.c").read_text("utf-8")
+    assert "0x45" in pblut_c or "GAMMA_USER5" in pblut_c
+
+    og_uxc_mod = _load_module("build_og_uxc_m34_36", OG_DIR / "build_og_uxc.py")
+    base_common = _make_synthetic_common_uxc(count=10, first_rid=0x0204E886)
+    _, after_og_en = og_uxc_mod.extend_shared_uxc(base_common, "string_english.uxc")
+    after_all_en = ap_mod.extend_usb_uxc_bank(after_og_en, "string_english.uxc")
+    parsed_en = ap_mod.parse_uxc(after_all_en)
+    assert parsed_en[0x0204E910] == "Unavailable in this Drive Mode"
+    assert parsed_en[0x0204E936] == "1.1x"
+    assert parsed_en[0x0204E937] == "XAVC HS 3.2K 100p"
+    assert parsed_en[0x0204E939] == "XAVC HS S35 4K 3:2"
+    assert parsed_en[0x0204E93B] == "V-Log / V-Gamut"
+    assert parsed_en[0x0204E93D] == "F-Log2 / F-Gamut"
+    assert parsed_en[0x0204E93F] == "F-Log2 C / F-Gamut C"
+
+    _, after_og_sc = og_uxc_mod.extend_shared_uxc(base_common, "string_simplifiedchinese.uxc")
+    after_all_sc = ap_mod.extend_usb_uxc_bank(after_og_sc, "string_simplifiedchinese.uxc")
+    parsed_sc = ap_mod.parse_uxc(after_all_sc)
+    assert parsed_sc[0x0204E910] == "当前拍摄模式下不可用"
+    assert parsed_sc[0x0204E936] == "1.1x"
+    assert parsed_sc[0x0204E93B] == "V-Log / V-Gamut"
+    assert parsed_sc[0x0204E93F] == "F-Log2 C / F-Gamut C"

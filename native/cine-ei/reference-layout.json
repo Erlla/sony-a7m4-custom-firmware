@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "feature": "cine-ei-and-cine-ei-quick-dual-base-iso",
+  "target": "Sony ILCE-7M4 (A7 IV) 6.02-derived unified layout",
+  "upstream_attribution": {
+    "project": "xcsilent/a7iv-video-extensions",
+    "url": "https://github.com/xcsilent/a7iv-video-extensions",
+    "license": "Apache-2.0",
+    "scope": "Cine EI / Cine EI Quick Dual Base ISO (800 / 3200) and VFX MLUT EI-gain monitoring bridge"
+  },
+  "ap": {
+    "source": "native/cine-ei/cine_ei_ap.c",
+    "builder": "native/usb-ssd-recording/build_usb_ssd_ap_uxc.py",
+    "base_iso_values": [800, 3200],
+    "base_iso_wire_codes": {"low_800": 20, "high_3200": 26},
+    "live_movie_gate": "g_still_movie_switch != 0 && g_direct_rec != 0 && g_shoot_mode == 3",
+    "prmids": {
+      "log_shooting": 1438,
+      "base_iso": 1636,
+      "switch_base_iso_ei": 1637,
+      "ei_auto": 1638,
+      "ei_low": 1639,
+      "ei_high": 1640,
+      "base_iso_high_lock": 8074,
+      "latitude_offsets": [8085, 8086, 8087]
+    },
+    "model_globals": {
+      "shoot_mode": "0x07fdb4b8",
+      "direct_rec": "0x07fe28d8",
+      "still_movie_switch": "0x08002328",
+      "log_shooting": "0x07fec770",
+      "picture_profile": "0x07feeac8",
+      "base_iso": "0x07fee3c0",
+      "base_iso_switch_ei": "0x07fee3e8",
+      "ei_auto": "0x07fee420",
+      "ei_low": "0x07fee458",
+      "ei_high": "0x07fee490"
+    },
+    "hooks": {
+      "iso_4029": "0x035f66fc",
+      "iso_4029_post": "0x035a0974",
+      "set_exposure_index": "0x035e7c68",
+      "bulk_4063": "0x035eee70",
+      "bulk_4063_post_lut": "0x0359efb4",
+      "set_lut_param": "0x035e7a68"
+    },
+    "haita_stubs": [
+      "cine_ei_avail_lt_4",
+      "cine_ei_avail_lt_3",
+      "cine_ei_avail_lt_15",
+      "cine_ei_avail_lt_26",
+      "cine_ei_avail_lt_14",
+      "cine_ei_avail_lt_13"
+    ],
+    "new_uxc_strings": 0
+  },
+  "cp": {
+    "sources": [
+      "native/open-gate/vfx_mlut.c",
+      "native/open-gate/vfx_mlut_hooks.S"
+    ],
+    "builder": "native/open-gate/build_og_cp_avcam.py",
+    "uipc_magic": "LUT1",
+    "uipc_op_set_ei_gain": 5,
+    "guards": {
+      "4kff_anti_bake": "Main IMYCO0 recording stream remains clean un-baked Log while IMYCO1 monitor receives EI gain + 3D-LUT",
+      "custom_log_unity_eigain": "Forces unity EIGAIN when Custom Log profile 1..5 is active to avoid non-S-Log3 transfer distortion",
+      "ei_gain_upper_clip": "0x7FFF (+0x31C)"
+    }
+  },
+  "verification": {
+    "offline_emulation": "2x-ASLR AP Unicorn verification covering Cine EI / Cine EI Quick Base ISO 800/3200 locking, EI gain LUT1 op=5 bridge, MR recall & Flexible ISO fallback, Stills/Direct REC/Playback isolation, and 6 HAITA availability stubs.",
+    "on_camera_verified": true
+  }
+}

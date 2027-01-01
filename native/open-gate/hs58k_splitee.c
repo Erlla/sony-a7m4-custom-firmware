@@ -83,12 +83,13 @@ uint32_t k60_split5002_build(struct k60_split5002_pair *p,
         return rc;
     if (word(p->config[0]) != 1u || word(p->config[1]) != 1u)
         return K60_SPLIT_INVALID;
-    static const u32 main_desc[2] = { 0xbf5ec8u, 0xbf6a80u };
+    u32 desc_base = (word(in->request + 0x20u) == 0x822u) ? 0xbf4758u : 0xbf5ec8u;
     for (u32 i = 0; i < 2u; ++i) {
         if (!word(p->config[i] + 0xcu + 45u * 4u) ||
             word(p->config[i] + 0xcu + 130u * 4u) == UINT32_MAX)
             return K60_SPLIT_INVALID;
-        k58_copy(p->config[i] + 4u, &main_desc[i], 4u);
+        u32 desc = desc_base + i * K60_SPLIT_CONFIG_SIZE;
+        k58_copy(p->config[i] + 4u, &desc, 4u);
     }
     k58_copy(p->request, in->request, K60_SPLIT_REQUEST_SIZE);
     __asm__ volatile("dmb ish" ::: "memory");
@@ -144,13 +145,28 @@ uint32_t k60_split5002_bind(struct k60_split5002_scope *s,
 uint32_t k60_family_build(struct k60_split5002_family *f, const u8 *r) {
     typedef void (*defaults)(u32, void *, void *, void *, void *);
     struct k60_split5002_inputs *in = &f->input;
+    u32 mode = word(r + 0x20u);
     if (__atomic_load_n(&f->publication, __ATOMIC_ACQUIRE) != 1u ||
-        !k60_stream_mode(word(r + 0x20u)))
+        !k60_stream_mode(mode))
         return K60_SPLIT_INVALID;
-    if (half(r + 0x50) != 5760 || half(r + 0x62) != 3240 ||
-        word(r + 0x24) < 300u || word(r + 0x24) > 2000u ||
-        word(r + 0x28) < 2000u || word(r + 0x28) > 12000u)
-        return K60_SPLIT_INVALID;
+    u32 tw, th, split;
+    if (mode == 0x882u) {
+        if (half(r + 0x50) != 5760 || half(r + 0x62) != 3240 ||
+            word(r + 0x24) < 300u || word(r + 0x24) > 2000u ||
+            word(r + 0x28) < 2000u || word(r + 0x28) > 12000u)
+            return K60_SPLIT_INVALID;
+        tw = 3840u; th = 2160u; split = 1920u;
+    } else if (mode == 0x822u) {
+        /* 0x0822: S35 4K 3:2 PAL 50p (5024x3350 -> SplitEE 4336x2890, L=2176 / R=2160) */
+        if (half(r + 0x50) != 5024 || half(r + 0x62) != 3350)
+            return K60_SPLIT_INVALID;
+        tw = 4336u; th = 2890u; split = 2176u;
+    } else {
+        /* 0x5220: 3.2K 100p (3200x1792 2x2 -> SplitEE 1600+1600 x 1792) */
+        if (half(r + 0x50) != 3200 || half(r + 0x62) != 1792)
+            return K60_SPLIT_INVALID;
+        tw = 3200u; th = 1792u; split = 1600u;
+    }
     k58_copy(in->request, r, 348);
     k58_copy(in->source80, r + 0x48, 38);
     *(uint16_t *)(in->source80 + 52) = *(const uint16_t *)(r + 0x30);
@@ -164,17 +180,20 @@ uint32_t k60_family_build(struct k60_split5002_family *f, const u8 *r) {
     u32 aux[2] = { 0, 0 };
     ((defaults)0x6d89fbu)(0, in->control36, in->parameters12, aux, in->coefficients20);
     k58_copy(in->control36, (const void *)0xbf6118u, 36);
+    if (mode == 0x822u)
+        *(u32 *)(in->coefficients20 + 4u) = 0x00040004u;
     f->aspect[0] = at(0x123dcf4u);
     f->aspect[1] = at(0x123dcf8u);
-    in->target[0] = 3840;
-    in->target[1] = 2160;
+    in->target[0] = (uint16_t)tw;
+    in->target[1] = (uint16_t)th;
 
     u32 rc = k60_split5002_build(&f->pair, in);
     if (!rc && (f->aspect[0] != at(0x123dcf4u) || f->aspect[1] != at(0x123dcf8u)))
         rc = K60_SPLIT_INVALID;
     for (u32 side = 0; !rc && side < 2u; ++side) {
         const uint16_t *g = (const uint16_t *)(f->pair.config[side] + 0xa24);
-        if (g[0] != side * 1920u || g[1] || g[2] != 1920u || g[3] != 2160u)
+        if (g[0] != (side ? split : 0u) || g[1] ||
+            g[2] != (side ? tw - split : split) || g[3] != th)
             rc = K60_SPLIT_INVALID;
     }
     if (rc) {

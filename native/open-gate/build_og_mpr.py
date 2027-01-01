@@ -1,14 +1,16 @@
-"""Build pure firmware-branch OpenGate + 3.5K OG/HD + 4K60 FF + ARRI/RED Log libmpr.so from locally supplied base libmpr.so.
+"""Build pure firmware-branch OpenGate + 3.5K/3.2K 100p/S35 4K 3:2 + 4K60 FF + Custom Log libmpr.so from locally supplied base libmpr.so.
 
-Compiles og_mpr_branch.S into PHDR[15] (va=0x642000), places zero-init og_mpr_state in
-PHDR[16] .bss tail (va=0x650200..0x650240), installs 24 single-instruction B/BL hooks (H0..H23:
-OpenGate/3.5K muxing & playback, H17..H20 4K FF H.264 140M/50M validation, H21 MR FIFO slot
-reclamation, H22..H23 ARRI LogC3 / RED Log3G10 CaptureGammaEquation NRT & RTMD KLV tagging),
-enables VideoParamComb==8 (HEVC FHD 4:2:2 10-bit LongGOP) across M1..M8 bitmasks, optionally
-applies M9_MediaRateInhBypass (enabled by default; disable with --no-bypass-media-speed-check),
-and applies deterministic zero-VA-shift ELF compaction removing orphaned dead PH[10]
-(VA 0x4b0000..0x505aa0, -393,216 B Flash / -350,880 B runtime VM; disable with --no-compact)
-while leaving all stock .rodata g_videoParamComb untouched.
+Compiles og_mpr_branch.S and libmpr_gyro_100p.c into PHDR[15] (va=0x642000), places zero-init
+og_mpr_state in PHDR[16] .bss tail (va=0x650200..0x650240), installs 34 single-instruction B/BL
+hooks (H0..H33: OpenGate/3.5K muxing & playback, H17..H20 4K FF H.264 140M/50M validation,
+H21 MR FIFO slot reclamation, H22..H23 Custom Log CaptureGammaEquation NRT & RTMD KLV tagging
+for ARRI LogC3 / RED Log3G10 / V-Log / F-Log2 / F-Log2 C, H24..H29 3.2K 100p & S35 4K 3:2
+HEVC/NRT/MP4/playback hooks, H30..H33 3.2K 100p LMB Gyro/RTMD half-slot splitter), enables
+VideoParamComb==8 (HEVC FHD 4:2:2 10-bit LongGOP) across M1..M8 bitmasks, patches NRT aspectRatio
+enum 3 to "3:2" (M10), optionally applies M9_MediaRateInhBypass (enabled by default; disable with
+--no-bypass-media-speed-check), and applies deterministic zero-VA-shift ELF compaction removing
+orphaned dead PH[10] (VA 0x4b0000..0x505aa0, -393,216 B Flash / -350,880 B runtime VM; disable
+with --no-compact) while leaving all stock .rodata g_videoParamComb untouched.
 """
 from __future__ import annotations
 
@@ -26,6 +28,7 @@ from elftools.elf.elffile import ELFFile
 
 HERE = Path(__file__).resolve().parent
 SRC = HERE / "og_mpr_branch.S"
+SRC_GYRO = HERE / "libmpr_gyro_100p.c"
 
 RX_SEG_VA = 0x640000
 RX_CODE_VA = 0x642000
@@ -77,9 +80,31 @@ BINDINGS = {
     "mr_alloc_normal": 0x5110E0,
     "mr_alloc_zero_and_init": 0x511114,
     "mr_alloc_drop": 0x5111A8,
-    # H22/H23: ARRI LogC3 / RED Log3G10 CaptureGammaEquation NRT + RTMD KLV bindings
+    # H22/H23: Custom Log (ARRI/RED/V-Log/F-Log2/F-Log2 C) CaptureGammaEquation NRT + RTMD KLV bindings
     "nrt_gamma_ret": 0x107F68,
     "klv_gamma_ul_conv": 0x198BE8,
+    # H24..H29: 3.2K 100p (3200x1792) & S35 4K 3:2 HEVC level/NRT/MP4/playback bindings
+    "hevc_level_stock_ret": 0x2228B4,
+    "hevc_level_4k_switch": 0x222924,
+    "hevc_level_50_ret": 0x222944,
+    "hevc_level_51_ret": 0x222968,
+    "hevc_level_52_ret": 0x222960,
+    "cmp_res_4k_ret": 0x182F34,
+    "mp4_packed_stock_ret": 0x224F9C,
+    "mp4_packed_hit_ret": 0x224F78,
+    "pb_key_w_stock_ret": 0x245864,
+    "pb_key_w_4k_ret": 0x245874,
+    "pb_key_h_stock_ret": 0x24588C,
+    "pb_key_h_4k_ret": 0x2458E4,
+    # H30..H33: 3.2K 100p LMB Gyro/RTMD 50 Hz -> 100 fps half-slot splitter bindings
+    "mpr_lmb_peek_head": 0x0FD7DC,
+    "mpr_lmb_peek_next": 0x0FD86C,
+    "mpr_lmb_pop_head": 0x0FD968,
+    "mpr_ret_109cd8": 0x109CD8,
+    "mpr_ret_1093e4": 0x1093E4,
+    "mpr_ret_109408": 0x109408,
+    "mpr_ret_10a928": 0x10A928,
+    "mpr_skip_pop_10a92c": 0x10A92C,
 }
 
 HOOKS = [
@@ -105,8 +130,18 @@ HOOKS = [
     ("H19_ff_info_4912", 0x4912A0, "og_mpr_hook_ff_info_4912", bytes.fromhex("3b620314")),
     ("H20_ff_info_6011", 0x601150, "og_mpr_hook_ff_info_6011", bytes.fromhex("94a2fd17")),
     ("H21_mr_alloc",     0x5110D8, "og_mpr_hook_mr_alloc",     bytes.fromhex("1f430071")),
-    ("H22_nrt_gamma",    0x107F64, "og_mpr_hook_nrt_gamma",    bytes.fromhex("e01e0053"), "B"),
-    ("H23_klv_gamma",    0x19DF24, "og_mpr_hook_klv_gamma",    bytes.fromhex("31ebff97"), "BL"),
+    ("H22_nrt_gamma",      0x107F64, "og_mpr_hook_nrt_gamma",   bytes.fromhex("e01e0053"), "B"),
+    ("H23_klv_gamma",      0x19DF24, "og_mpr_hook_klv_gamma",   bytes.fromhex("31ebff97"), "BL"),
+    ("H24_hevc_level",     0x2228B0, "og_mpr_hook_hevc_level",  bytes.fromhex("021c8252"), "B"),
+    ("H25_nrt_layout",     0x1181D8, "og_mpr_hook_nrt_layout",  bytes.fromhex("607e0079"), "BL"),
+    ("H26_cmp_res_4k",     0x182F30, "og_mpr_hook_cmp_res_4k",  bytes.fromhex("3fc02171"), "B"),
+    ("H27_mp4_packed",     0x224F98, "og_mpr_hook_mp4_packed",  bytes.fromhex("01c08352"), "B"),
+    ("H28_pb_key_w",       0x245860, "og_mpr_hook_pb_key_w",    bytes.fromhex("01c08352"), "B"),
+    ("H29_pb_key_h",       0x245888, "og_mpr_hook_pb_key_h",    bytes.fromhex("021c8252"), "B"),
+    ("H30_lmb_fps_gate",   0x109CD0, "mpr_hook_lmb_fps_gate",   bytes.fromhex("1ff00071"), "B"),
+    ("H31_lmb_sync_vfc",   0x1093E0, "mpr_hook_lmb_sync_vfc",   bytes.fromhex("63c20191"), "B"),
+    ("H32_lmb_fetch_100p", 0x109404, "mpr_hook_fetch_lmb_100p", bytes.fromhex("5f1c0071"), "B"),
+    ("H33_lmb_pop_100p",   0x10A924, "mpr_hook_lmb_pop_100p",   bytes.fromhex("40d30191"), "B"),
 ]
 
 # Enable VideoParamComb==8 (HEVC FHD 4:2:2 10-bit LongGOP, bit 8 = 0x0100) in all 8 bitmask getters
@@ -119,6 +154,7 @@ COMB8_MASK_PATCHES = [
     ("M6_GetChromaFormat",  0x0D27EC, bytes.fromhex("81d186d2"), bytes.fromhex("81f186d2"), "4:2:2 mask 0x368c -> 0x378c (+comb 8)"),
     ("M7_GetVideoBitLen",   0x0D28B8, bytes.fromhex("80df86d2"), bytes.fromhex("80ff86d2"), "10-bit mask 0x36fc -> 0x37fc (+comb 8)"),
     ("M8_NrtHevcHighTier",  0x117FC8, bytes.fromhex("021684d2"), bytes.fromhex("023684d2"), "NRT HEVC High Tier mask 0x20b0 -> 0x21b0 (+comb 8 4:2:2 HT)"),
+    ("M10_NrtAspect32",     0x2DDACC, b"512:389\x00",            b"3:2\x00\x00\x00\x00\x00", "NRT aspectRatio enum 3 rodata: \"512:389\" -> \"3:2\""),
 ]
 
 MEDIA_RATE_BYPASS_PATCH = (
@@ -445,7 +481,7 @@ def build_mpr(
         ld_path = work / "og_mpr_branch.ld"
         ld_path.write_text(
             "SECTIONS {\n"
-            f"  .text {hex(RX_CODE_VA)} : {{ *(.text*) *(.rodata*) }}\n"
+            f"  .text {hex(RX_CODE_VA)} : {{ *(.text*) *(.rodata*) . = ALIGN(4); }}\n"
             "  .data : { *(.data*) *(.got*) }\n"
             "  .bss : { *(.bss*) *(COMMON) }\n"
             "  /DISCARD/ : { *(.comment*) *(.note*) *(.eh_frame*) }\n"
@@ -453,26 +489,63 @@ def build_mpr(
             + "".join(f"{k} = {hex(v)};\n" for k, v in BINDINGS.items()),
             encoding="ascii",
         )
+        branch_obj = work / "og_mpr_branch.o"
+        gyro_obj = work / "libmpr_gyro_100p.o"
         elf_path = work / "og_mpr_branch.elf"
-        entries = [h[2] for h in HOOKS]
-        cmd = [
+        entries = [h[2] for h in HOOKS] + ["mpr_fetch_lmb_100p_c"]
+        common_cc = [
             zig, "cc", "-target", "aarch64-freestanding-none",
-            "-mgeneral-regs-only", "-mno-outline-atomics", "-mstrict-align",
+            "-mcpu=cortex_a53", "-mno-outline-atomics", "-mstrict-align",
             "-mbranch-protection=none", "-Os", "-g",
             "-ffreestanding", "-fno-builtin", "-fno-stack-protector",
-            "-fvisibility=hidden", "-fpie", "-nostdlib",
+            "-fvisibility=hidden", "-fpie",
             "-Wall", "-Wextra", "-Werror",
+        ]
+        res_s = subprocess.run([*common_cc, "-mgeneral-regs-only", "-c", str(SRC), "-o", str(branch_obj)], capture_output=True)
+        if res_s.returncode != 0:
+            raise RuntimeError(res_s.stderr.decode("utf-8", "replace"))
+        res_c = subprocess.run([*common_cc, "-c", str(SRC_GYRO), "-o", str(gyro_obj)], capture_output=True)
+        if res_c.returncode != 0:
+            raise RuntimeError(res_c.stderr.decode("utf-8", "replace"))
+        cmd = [
+            zig, "cc", "-target", "aarch64-freestanding-none",
+            "-mcpu=cortex_a53", "-mno-outline-atomics", "-nostdlib",
             "-Wl,--build-id=none,-e,og_mpr_api_gate",
             *(f"-Wl,-u,{e}" for e in entries),
             "-Wl,-T," + str(ld_path),
-            str(SRC), "-o", str(elf_path),
+            str(branch_obj), str(gyro_obj), "-o", str(elf_path),
         ]
         res = subprocess.run(cmd, capture_output=True)
         if res.returncode != 0:
             raise RuntimeError(res.stderr.decode("utf-8", "replace"))
         compiled = ELFFile(io.BytesIO(elf_path.read_bytes()))
-        sy = {s.name: int(s["st_value"]) for s in compiled.get_section_by_name(".symtab").iter_symbols() if s.name}
+        sy_objs = {s.name: s for s in compiled.get_section_by_name(".symtab").iter_symbols() if s.name}
+        sy = {k: int(s["st_value"]) for k, s in sy_objs.items()}
         code = compiled.get_section_by_name(".text").data()
+
+        # Cortex-A53 (ARMv8.0-A) ISA guard: verify 0 LSE atomics & 0 RCPC across all functions
+        try:
+            from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
+            cs64 = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
+            lse_prefixes = (
+                "ldadd", "ldclr", "ldeor", "ldset", "ldsmax", "ldsmin", "ldumax", "ldumin",
+                "stadd", "stclr", "steor", "stset", "stsmax", "stsmin", "stumax", "stumin",
+                "swp", "cas",
+            )
+            bad_isa = []
+            for s in sy_objs.values():
+                if s["st_info"]["type"] != "STT_FUNC" or int(s["st_size"]) == 0:
+                    continue
+                sva, ssz = int(s["st_value"]), int(s["st_size"])
+                if RX_CODE_VA <= sva and sva + ssz <= RX_CODE_VA + len(code):
+                    off = sva - RX_CODE_VA
+                    for ins in cs64.disasm(code[off:off + ssz], sva):
+                        mn = ins.mnemonic.lower()
+                        if mn.startswith("ldapr") or mn.startswith(lse_prefixes):
+                            bad_isa.append((s.name, hex(ins.address), ins.mnemonic, ins.op_str))
+            assert not bad_isa, f"Forbidden ARMv8.1+ LSE/RCPC instructions on Cortex-A53: {bad_isa[:10]}"
+        except ImportError:
+            pass
 
     code_end_va = RX_CODE_VA + len(code)
     phys_start = rx_seg["p_offset"] + (RX_CODE_VA - RX_SEG_VA)
@@ -502,10 +575,12 @@ def build_mpr(
         inline_patches.append(MEDIA_RATE_BYPASS_PATCH)
     mask_rows = []
     for name, pc, expected, replacement, reason in inline_patches:
-        at = v2o(elf, pc)
-        actual = raw[at:at + 4]
+        n = len(expected)
+        assert len(replacement) == n, (name, n, len(replacement))
+        at = v2o(elf, pc, n)
+        actual = raw[at:at + n]
         assert actual == expected, (name, hex(pc), actual.hex(), expected.hex())
-        out[at:at + 4] = replacement
+        out[at:at + n] = replacement
         mask_rows.append({"name": name, "va": hex(pc), "original": expected.hex(), "new": replacement.hex(), "reason": reason})
 
     assert out[0x2D32B8:0x2D3408] == raw[0x2D32B8:0x2D3408], ".rodata g_videoParamComb modified"

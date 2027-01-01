@@ -93,12 +93,11 @@ k60_mlut_uipc_tramp:
     ldr r2, 4f
     cmp r1, r2
     beq 5f
-    ldr.w pc, 3f        /* tail-call original sub_A64B04(msg) */
+    b.w k60_mlut_exec_cmd_hook
 2:  b.w k60_mlut_uipc_ctl
 5:  b.w k60_mlut_config_enable
     .balign 4
 1:  .word 0x4C555431
-3:  .word 0x00A64B05
 4:  .word 0x4C334443    /* MLUT_CONFIG_ENABLE */
 
 .section .note.GNU-stack,"",%progbits

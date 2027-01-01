@@ -63,6 +63,7 @@ flag 0xA5: store code · other: clear, run Sony's"]
 
 - Each term of the code is rounded to 1/256 stop; NTSC rates (23.976, 29.97, 59.94…) use the integer rate, a 1/1.001 difference of 0.4/256 stop.
 - S&Q uses its capture rate (1–240 fps) instead of the record rate.
+- Under **3.2K 100p** ([Method 35](../35-32k-100p/README.en.md), which runs over an XAVC HS 4K PAL 50p carrier), `shutter_angle_ap.S` automatically maps to the true **`100p`** frame rate (e.g. `180° = 1/200 s`).
 
 ---
 

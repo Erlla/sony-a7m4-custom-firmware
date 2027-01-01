@@ -1,6 +1,10 @@
 /*
- * Native ISP frontend ARRI LogC3 / AWG3 (mode 1) and RED Log3G10 / REDWideGamutRGB (mode 2)
- * CP gamma & 3x3 color matrix hooks for ILCE-7M4.
+ * Native ISP frontend Custom Log profiles (CP gamma & 3x3 color matrix hooks) for ILCE-7M4:
+ *   - Mode 1: ARRI LogC3 (EI 800) / ARRI Wide Gamut 3 (AWG3)
+ *   - Mode 2: RED Log3G10 (IPP2)  / REDWideGamutRGB (RWG)
+ *   - Mode 3: Panasonic V-Log     / V-Gamut
+ *   - Mode 4: FUJIFILM F-Log2     / F-Gamut
+ *   - Mode 5: FUJIFILM F-Log2 C   / F-Gamut C (shares 1D F-Log2 curve with Mode 4)
  *
  * Hook 1: GetMainGamma @ 0x003D072A (LV/Movie, PP ON, Row 31 S-Log3, ctx 0..6)
  * Hook 2: Color matrix builder @ 0x006A4D4A (PP ON, matrix_sel 0x25 / 0x11 S-Gamut3 carrier)
@@ -61,7 +65,7 @@ u32 custom_log_handle_cmd4000(const u8 *req) {
     u32 req_mode = (u32)req[12];
     u32 active = *CUSTOM_LOG_MODE_RW;
     u32 status = OG_CP_STATUS_ERR;
-    if (req_mode <= 2u) {
+    if (req_mode <= CUSTOM_LOG_MODE_MAX) {
         *CUSTOM_LOG_MODE_RW = req_mode;
         if ((active != 0u) != (req_mode != 0u)) {
             volatile u32 *g_tag = (volatile u32 *)(uintptr_t)(CP_DESIRED_STATE_G_VA + 0x94u);
@@ -92,7 +96,7 @@ u32 custom_log_gamma_select(u32 is_photo, u32 p_record, const u8 *sb) {
     if (is_photo != 0u || p_record == 0u || !sb)
         return p_record;
     u32 mode = *CUSTOM_LOG_MODE;
-    if (mode != CUSTOM_LOG_MODE_ARRI_LOGC3 && mode != CUSTOM_LOG_MODE_RED_LOG3G10)
+    if (mode == 0u || mode > CUSTOM_LOG_MODE_MAX)
         return p_record;
     if (*CP_DESIRED_PP_EN == 0u)
         return p_record;
@@ -102,7 +106,8 @@ u32 custom_log_gamma_select(u32 is_photo, u32 p_record, const u8 *sb) {
     u32 ctx = (u32)sb[0x34u];
     if (ctx >= CUSTOM_LOG_GAMMA_CTXS)
         return p_record;
-    return (u32)(uintptr_t)&k_custom_log_gamma[mode - 1u][ctx][0];
+    u32 g_idx = (mode == CUSTOM_LOG_MODE_FUJI_FLOG2C) ? 3u : (mode - 1u);
+    return (u32)(uintptr_t)&k_custom_log_gamma[g_idx][ctx][0];
 }
 
 u32 custom_log_matrix_try(s16 *out_mat9, const u8 *in_ctx) {
@@ -112,7 +117,7 @@ u32 custom_log_matrix_try(s16 *out_mat9, const u8 *in_ctx) {
     if (sel != 0x25u && sel != 0x11u)
         return 0u;
     u32 mode = *CUSTOM_LOG_MODE;
-    if (mode != CUSTOM_LOG_MODE_ARRI_LOGC3 && mode != CUSTOM_LOG_MODE_RED_LOG3G10)
+    if (mode == 0u || mode > CUSTOM_LOG_MODE_MAX)
         return 0u;
     if (*CP_DESIRED_PP_EN == 0u)
         return 0u;

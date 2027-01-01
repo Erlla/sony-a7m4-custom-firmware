@@ -29,6 +29,8 @@
  *   - mode in {1, 2, 3, 4} (OG_4K_32, OG_57K_32, OG_35K_HS_OG, OG_35K_S_OG; incl. S&Q 3.5K OG, 3.5K/7K OG RAW) -> 0x0204e934 ("OG")
  *   - mode in {5, 6} (OG_35K_S_HD, OG_35K_HS_HD; incl. S&Q 3.5K->HD)                                            -> 0x020064e8 ("FF")
  *   - mode in {7, 8} (OG_58K_HS_4K, OG_58K_SI_HD; incl. 5.8K 1.2x RAW)                                          -> 0x0204e935 ("1.2x")
+ *   - mode == 9 (OG_32K_100P; 3.2K 100p PAL)                                                                    -> 0x0204e936 ("1.1x")
+ *   - mode == 10 (OG_S35_4K_32; S35 4K 3:2 PAL 50p)                                                             -> 0x020064e2 ("S35")
  *   - mode == 0 && og_r358_ff_active() != 0 (4K FF 5638/5639 in Normal Movie or True S&Q 50/60fps)              -> 0x020064e8 ("FF")
  *   - mode == 0 && og_r358_ff_active() == 0 (all stock modes incl. manual APS-C/S35, stock 4K 50/60p,
  *     S&Q parked 1..30fps, Timelapse, 2.3K/7K FF/S35 4.6K RAW)                                                  -> untouched stock!
@@ -78,6 +80,10 @@ big6_scan_badge_ret:                                    /* x0 = view_string::par
     b.ls    .Lbadge_ff                                  /* mode in {5, 6} -> "FF" */
     cmp     w0, #8
     b.ls    .Lbadge_12x                                 /* mode in {7, 8} -> "1.2x" */
+    cmp     w0, #9
+    b.eq    .Lbadge_11x                                 /* mode == 9 (OG_32K_100P) -> "1.1x" */
+    cmp     w0, #10
+    b.eq    .Lbadge_s35                                 /* mode == 10 (OG_S35_4K_32) -> stock "S35" */
     b       .Lbadge_done
 .Lbadge_check_ff:
     bl      og_r358_ff_active
@@ -93,6 +99,14 @@ big6_scan_badge_ret:                                    /* x0 = view_string::par
 .Lbadge_12x:
     mov     w1, #0xe935
     movk    w1, #0x0204, lsl #16                        /* 0x0204e935 = custom "1.2x" */
+    b       .Lbadge_store
+.Lbadge_11x:
+    mov     w1, #0xe936
+    movk    w1, #0x0204, lsl #16                        /* 0x0204e936 = custom "1.1x" */
+    b       .Lbadge_store
+.Lbadge_s35:
+    mov     w1, #0x64e2
+    movk    w1, #0x0200, lsl #16                        /* 0x020064e2 = stock "S35" */
 .Lbadge_store:
     str     w1, [x19, #0x30]
 .Lbadge_done:

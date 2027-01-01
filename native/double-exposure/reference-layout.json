@@ -32,7 +32,11 @@
       "mid": "0x01f3",
       "public_id": "0x01e7",
       "leaf_va": "0x05910f28",
-      "inhibit_caution_id": "0x0395"
+      "inhibit_caution_id": "0x0395",
+      "still_fn_menu_enabled": true,
+      "still_fn_belt_gate_hook_va": "0x021ae194",
+      "still_fn_tile_icon_hook_va": "0x021af3ec",
+      "drive_disallow_mask": "0x0007FFFE (Single Shooting only; grays out even while ON)"
     },
     "uxc_strings": {
       "range": "0x0204e903..0x0204e910",
@@ -59,7 +63,7 @@
     "static_binary": true,
     "ext2_single_indirect_limit_bytes": 274432,
     "neon_blend_ops": ["urhadd", "umax", "umin", "uqadd"],
-    "jpeg_encoder_accel": "Fixed-point reciprocal NEON quantization (sqdmulh/sshl, 0 hot udiv, bit-exact), branchless clz bit_size_cat, NEON vld3/raddhn RGB->YCbCr, division-free DDA thumbnail accumulator",
+    "jpeg_encoder_accel": "Fixed-point reciprocal NEON quantization (sqdmulh/sshl, 0 hot udiv, bit-exact), branchless clz bit_size_cat, 4B SWAR bitstream writer, NEON vld3/raddhn RGB->YCbCr, 4:2:2 YCbCr NEON Avg fast path, 4x4 half-IDCT ghost renderer, 512 KiB transient mmap I/O, division-free DDA thumbnail accumulator",
     "zero_lse_atomics": true,
     "zero_rcpc_insns": true,
     "zero_printf_core": true,

@@ -67,9 +67,9 @@ extern volatile u32 g_pplut_link[];       /* 0x806CF78: 4 slots, stride 0x38 (14
 extern volatile u32 g_pb_gamma_enum;      /* 0x8003360: PRM 0x10FB decoded PB clip gamma (0xB=S-Log3/ARRI/RED, 0xC=S-Log2) */
 
 /* Owned 4 x u32 zero-initialized state in unified RW PT_LOAD[27] .bss:
- * [2]=sent_on, [3]=last_sent_log_profile (0=Sony, 1=ARRI LogC3, 2=RED Log3G10) */
+ * [2]=sent_on, [3]=last_sent_log_profile (0=Sony, 1=ARRI, 2=RED, 3=V-Log, 4=F-Log2, 5=F-Log2 C) */
 volatile u32 g_lut_isp_state[4];
-volatile u32 g_log_profile_mode; /* 0=Sony S-Log3, 1=ARRI LogC3/AWG3, 2=RED Log3G10/RWG */
+volatile u32 g_log_profile_mode; /* 0=Sony S-Log3, 1=ARRI, 2=RED, 3=V-Log, 4=F-Log2, 5=F-Log2 C */
 
 /* Cache Sony's last real (pre-override) Movie/S&Q DRO (0x4010), Creative Look (0x402F),
  * PP1..PP11 (0x4056), and ISO pp_min/pp_max (0x4029) payloads so exiting Log Shooting or PPLUT1..4
@@ -301,12 +301,12 @@ u32 ap_lut_log_shooting_active(void)
     return (is_movie_live() && g_log_shooting) ? 1u : 0u;
 }
 
-/* Effective custom Log profile (0=Sony S-Log3, 1=ARRI LogC3/AWG3, 2=RED Log3G10/RWG).
+/* Effective custom Log profile (0=Sony S-Log3, 1=ARRI, 2=RED, 3=V-Log, 4=F-Log2, 5=F-Log2 C).
  * Strictly gated to Movie/S&Q with Log Shooting ON (never Photo, Direct-Rec, PPLUT, or Log OFF). */
 u32 ap_lut_effective_log_profile(void)
 {
     u32 m = __atomic_load_n(&g_log_profile_mode, __ATOMIC_ACQUIRE);
-    if (m == 0u || m > 2u)
+    if (m == 0u || m > 5u)
         return 0u;
     return ap_lut_log_shooting_active() ? m : 0u;
 }
@@ -774,7 +774,7 @@ void port_user_lut_delete_cleanup(const char *fmt, u32 slot1)
  *     dial-inhibit caution (0x026e898c, identical to stock Creative Look dial handler 0x01baec44).
  *   - Otherwise requests menu screen 0x2d6 (return screen 0x351) via Shoot_controller::request_open_screen
  *     (0x01b8ec90) and stamps queue_record[+0x12] = 2 (matching menu_request.S @ 0x08fba100) so
- *     0x08fba1e8 -> 0x02217fd4(0x635) opens the Custom Creative Look selector 0xD9, where the selector
+ *     0x08fba1e8 -> 0x02217fd4(0x635) opens the Custom Creative Look selector 0xD9, where Issue #52
  *     (0x0904fc00) maps all 4 dials directly to scroll looks with live preview. */
 void ap_dial_exec_custcl(void *ctrl, s32 step, u32 dial_type)
 {

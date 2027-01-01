@@ -80,7 +80,7 @@ _Static_assert(sizeof(blbt_seq_req_t) == 12u, "blbt_seq_req_t must be 12 B");
 #define BLBT_INHIBIT_CAUTION_ID      0x0395u /* Shared Stage 1C inhibit caution slot */
 #define BLBT_SID_EMPTY               0x0200a003u
 #define BLBT_SID_CAUTION_DBL_EXP     0x0200a04cu /* Stock 34-lang "此照相模式下无法使用。" / "Unavailable in this shooting mode." */
-#define BLBT_SID_CAUTION_CONT_BURST  0x0204e910u /* Shared 34-lang "连拍模式下不可用" / "Unavailable in Cont. Shooting" */
+#define BLBT_SID_CAUTION_CONT_BURST  0x0204e910u /* Shared 34-lang "当前拍摄模式下不可用" / "Unavailable in this Drive Mode" */
 #define BLBT_SID_CAUTION_DISABLED    0x0200a05du /* Stock 34-lang "此功能当前被禁止。" / "This function is currently disabled." */
 
 /* =========================================================================

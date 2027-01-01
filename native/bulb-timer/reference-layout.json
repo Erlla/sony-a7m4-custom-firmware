@@ -51,7 +51,8 @@
       "inhibit_caution_id": "0x0395"
     },
     "new_uxc_strings": 0,
-    "shared_caution_sid": "0x0204e910"
+    "shared_caution_sid": "0x0204e910",
+    "drive_disallow_mask": "0x0007FFDE (allows Single Shooting & Self-timer Single; blocks Single Bracket & bursts)"
   },
   "verification": {
     "offline_emulation": "CP + 2x-ASLR AP Unicorn verification covering Path A Split, Path B Non-Split, 2nd-press abort, LENR/EXIF ticks, Mech/EFCS vs E-Shutter gate, and STR cancel/resync.",
