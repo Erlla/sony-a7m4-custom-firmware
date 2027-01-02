@@ -115,71 +115,71 @@ https://github.com/Erlla/sony-a7m4-custom-firmware/blob/main/no-fastboot-install
 ## 二、新增功能
 
 > [!NOTE]
-> 以下为本项目面向 Sony ILCE-7M4（A7 IV）整理的 **38 项固件新增功能与底层扩展**，按使用场景分类排列。各功能源码与安装方式在独立文档中分别说明，组合集成请查看对应文档。
+> 以下为本项目面向 Sony ILCE-7M4（A7 IV）整理的 **38 项固件新增功能与扩展**，按使用场景分类排列。详细参数、使用方法与源码见各功能独立文档。
 > 若需走 Fastboot 底层维护/救砖路线（需 **Multi 接口刷机线 + RP2040-Zero 启动桥**，普通 USB 线不可替代），请先完成[接线](docs/wiring.md)、[环境配置](docs/setup.md)与本机备份；更易焊接的 PCB 方案见 [Sony-Fastboot 工具板](https://oshwhub.com/erlla/project_qivjuwle?jlc_vid=QwIMXwUAR1VfBAEET1VYV1EER1VfBQZfQgVbBFUFT1YxVlNfQVBZVFJXT1lbVTtWKAkaExQVTU5BCBcOAAkbBUoFGAxRDQlbHxQMSQMF)。
 
 ### 🎬 视频拍摄与录制增强
 
 | 功能 | 核心特性 | 详细文档 |
 |---|---|---|
-| **机内 RAW 视频录制（CinemaDNG & `.SRAW v3`）** | 原生 4 行菜单支持两档压缩：**12-bit 无压缩 CinemaDNG**（`2.3K 16:9` 24–60p / `3.5K OG 3:2` 24/25/30/50p，直导 DaVinci Resolve）与 **Sony 硬件 RDC6 `.SRAW v3`**（`2.3K–7K 3:2 OG` 全 6 档分辨率，含 `3.5K OG 60p`，附多核 PC 转码器 `sraw_to_cdng.py`，格式兼容 `xcsilent/a7iv-video-extensions`）；支持 `X:/SONY_RAW/CDNGxxxx/` 根目录、Route B exFAT `QD=28` AIO / `UPIN` 异步 DNG + `O(1)` `0x206` 建文件、全 16 种白平衡色温/AB/GM 元数据、1-VD `Pre-DMA 1500 us` 防撕裂、2 MiB RU 对齐 BWF `.WAV`、2000 Hz Gyroflow `.gcsv`、APO 防省电抑制、我的菜单 16B 修复、录制后 **1296×864 相册预览卡片及删缩略图联动删除对应 RAW 文件夹**，以及 RAW 开启锁定 `MID 34` 与关闭自动还原开录前 Movie/S&Q 格式。 | [查看指南](methods/23-internal-raw-video-cinemadng-sraw/README.md) |
-| **OpenGate 3:2 片门全开** | 原厂菜单直切 **4K (`3840×2560` 24/25p)**、**5.7K (`5760×3840` 24/25p)** 与 **3.5K (`3456×2304` 24–60p H.264/H.265 全码率，支持 S&Q 60p/50p)**；支持 S35 裁切下直接切换至全画幅自定义格式、四核纯固件分支、统一硬件 DDX、独立普通视频/S&Q 帧率码率记忆与 `MR1–3`/卡槽 `M1–4` 记忆、Movie↔S&Q 色彩与 50% 分屏 LUT 修复、HD 50p 异常脱困、统一精简命名、`RemotePresenter` 静态 HEIF 保护与 5.7K 回放保护。 | [查看指南](methods/11-open-gate/README.md) |
-| **无裁切全画幅 4K 60P / 50P** | 待机与录制统一 `0x5002`（`3504×2336`）全画幅读出（`XAVC S / HS 4K FF` 共 10 档码率，支持 **S&Q 60p/50p** 与 **拍照模式直录 4K FF**）；支持 Log 拍摄 S-Log3 录制与 `显示 LUT` 监看分离、5.8K 后切回 Gate 8 保真、原生 720p/1080p 真代理、慢快门保护与 DDX 坏点校正。 | [查看指南](methods/12-uncropped-4k60-ff/README.md) |
-| **5.8K 超采 PAL 50P 视频** | 启用 `0x0882`（`5760×3240`）SplitEE 双 EE 管线（移植自 `xcsilent/a7iv-video-extensions`），在 PAL 50P 下新增 `XAVC HS 5.8K->4K` 与 `XAVC S-I 5.8K->HD`（All-Intra），支持代理与原生回放。 | [查看指南](methods/17-oversampled-58k-pal50p/README.md) |
-| **3.2K 100p 高帧率视频（含 100p 陀螺仪 / RTMD）** | 激活 IMX710 `0x5220`（`3200×1792`，约 1.1× 全宽）PAL 100p 高速读出（概念与陀螺仪半槽拆分移植自 `xcsilent/a7iv-video-extensions`），新增 `XAVC HS 3.2K 100p`（10-bit 4:2:0/4:2:2 HEVC），支持 50 Hz→100 fps LMB 陀螺仪/RTMD 元数据（Gyroflow / Catalyst 可用）、PCIe Gen2 自动升速、拍照直录、100p 快门角度与 BIG6 `1.1x` 角标。 | [查看指南](methods/35-32k-100p/README.md) |
-| **S35 4K 3:2 片门全开视频（PAL 50p）** | 激活 IMX710 `0x0822`（`3840×2560` 真 3:2 Open-Gate，Super 35 / APS-C 读出，概念参考 `xcsilent/a7iv-video-extensions`），在 PAL 50p 下新增 `XAVC HS S35 4K 3:2`（10-bit 4:2:0/4:2:2 HEVC），支持 3:2 NRT 元数据、纯 CP 无闪烁 MR 直切与 VDF 3:2 自愈、拍照直录及 BIG6 `S35` 角标。 | [查看指南](methods/36-s35-4k32/README.md) |
-| **3.5K 超采全画幅 1080P** | 复用全画幅真 `0x5002`（`3504×1972 → 1920×1080`）超采管线，新增 `XAVC S / HS 3.5K->HD`（24–60P，10-bit 4:2:2，支持 **S&Q 60p/50p** 且全拨盘移除 `120p/100p`），支持拍照预选、独立普通/S&Q 槽位记忆、代理录制、原生回放与专属 `XAVC HS HD` 相册角标。 | [查看指南](methods/15-oversampled-35k-1080p/README.md) |
-| **3.5mm 麦口一键 LTC 时间码同步** | 在 `拍摄 → TC/UB` 新增原生「3.5mm LTC同步」一键 SMPTE 12M Jam-Sync（支持 23.976–30 fps 含 DF/NDF 及 50p/60p、左右声道独立解码、自动临时解除静音/风噪与无条件还原、待机 0% CPU），配套 **S&Q 退出 Free-Run 时间码自动追赶**（CP 只读 `0xE9 LTCT`，全面覆盖 RAW 关闭与开启、载波切换与快速切挡场景）与零依赖 Windows PC 声卡发生器 `pc_ltc_generator.py`。 | [查看指南](methods/30-ltc-timecode-jam-sync/README.md) |
-| **USB-C 外置固态硬盘录制** | 启用机身 **USB-C 10 Gbps 主机模式**直连外置 SSD，支持 **UASP 32 流 `uas.ko`**、`noop` 队列调优与 1 MiB 零拷贝 Linux AIO / `UPIN 0x80200` 跨文件异步 DNG（含 `4 KiB` RU 分片直通与 `0x0239c0` VPG `pgMode` 保活），透明接管插槽 1 或插槽 2，含三层热拔盘保护、跨进程 `FUTEX` 低功耗守护、单口 PC MSC 修复、DMM `0x62A` 双分配互斥锁、实时型号/速率内联菜单与暖休眠联动。 | [查看指南](methods/19-usb-ssd-recording/README.md) |
-| **解除视频 SD 卡速限制** | 单条 4 字节指令解除原厂、自定义与 S&Q 全格式卡速等级拦截，完整保留无卡、写保护、卡满与未格式化安全检测。 | [查看指南](methods/14-bypass-media-speed-check/README.md) |
-| **快门角度（精确曝光）** | 在视频模式下启用 FX3 隐藏的`快门模式`（`速度` / `角度`）与`快门角度`（`360°`–`5.6°` 共 19 档），支持拨盘直调，并由 CP 执行**精确曝光时间 `角度 / (360 × 帧率)`**（如 180° 在 24p 为 `1/48 s`、60p 为 `1/120 s`），每次改角度、切换模式或改帧率都会重新计算；静态拍摄与 `P` / `A` 保持原厂快门。思路参考 `Himpq/Pilot`。 | [查看指南](methods/31-shutter-angle/README.md) |
-| **BIG6 主屏幕** | 在视频模式下解锁 FX3 隐藏的电影机式 **BIG6 主屏幕**（`scr7286_0001`，六个大号磁贴，使用原厂选择界面），可通过任一视频自定义按键（`C1`–`C4`、`AEL`、控制拨轮）的 `HOME` 功能或 `拍摄画面 → 向下滑动 → 打开主屏幕` 打开；支持自定义扫描幅面角标（`FF` / `OG` / `1.2x` / `1.1x` / `S35`，控件 `0x1f` 放宽至 `54 px` 完整显示 `1.2x`/`1.1x`，3 条 UXC 字串、零新增菜单叶节点），向上滑动关闭，静态拍摄保持原厂行为。思路参考 `ira-koze/project-a7cii`。 | [查看指南](methods/32-big6-home/README.md) |
-| **画幅参考线** | 把 `标记显示 → 宽高比标记` 改为 15 个可单独开 / 关的比例（原厂宽高比标记支持的全部比例，从 `9:16` 到 `2.39:1`），使用原厂标记线条与字串在实时取景画面上**同时显示**（例如 `16:9` + `9:16`，一次拍摄同时兼顾横屏与竖屏交付）。中心标记、安全区域与参考框关闭时最多同时显示 10 个；设置保存在 `/setting/frame_guides.dat`，不写入原厂设置，不新增字串。 | [查看指南](methods/33-frame-guides/README.md) |
+| **机内 RAW 视频录制（CinemaDNG & `.SRAW`）** | 原生菜单提供两档格式：**12-bit 无压缩 CinemaDNG**（`2.3K 16:9` 24–60p、`3.5K 3:2 片门全开` 24–50p，可直接导入达芬奇剪辑）与 **硬件压缩 `.SRAW`**（覆盖 `2.3K` 至 `7K 3:2 片门全开` 共 6 档分辨率，含 `3.5K 60p`，附 PC 多核转码工具 `sraw_to_cdng.py`）。文件写入卡根目录 `SONY_RAW/`，同步录制高音质时间码 `.WAV` 音频与 2000 Hz 陀螺仪防抖数据（支持 Gyroflow），准确记录各白平衡模式色温与偏移，录制防撕裂与防自动关机；**录完自动在相册生成预览图卡片（左侧清晰展示分辨率、帧率、时长与色温），回放中删除该预览图会自动联动删除对应 RAW 文件夹**；支持添加到「我的菜单」，关闭 RAW 后自动还原开录前的视频格式。 | [查看指南](methods/23-internal-raw-video-cinemadng-sraw/README.md) |
+| **OpenGate 3:2 片门全开** | 原厂菜单直选 **4K（`3840×2560` 24/25p）**、**5.7K（`5760×3840` 24/25p）** 与 **3.5K（`3456×2304` 24–60p，支持 H.264/H.265 全码率与 S&Q 升格）**；支持即使在 S35 裁切下也直接切回全画幅自定义格式、普通视频与 S&Q 帧率码率独立记忆、机身 `MR1–3` 与卡槽 `M1–4` 记忆召回，并修复视频/S&Q 切换色彩异常与 5.7K 相册回放保护。 | [查看指南](methods/11-open-gate/README.md) |
+| **无裁切全画幅 4K 60P / 50P** | 待机与录制全程无裁切全画幅输出（新增 `XAVC S / HS 4K FF` 共 10 档码率，支持 **S&Q 60p/50p** 及 **拍照模式下直接按录像键录制 4K FF**）；支持 Log 拍摄录制原始灰片同时屏幕挂载 LUT 监看、原生 720p/1080p 代理录制、慢快门稳定保护与自动坏点校正。 | [查看指南](methods/12-uncropped-4k60-ff/README.md) |
+| **5.8K 超采 PAL 50P 视频** | 在 PAL 50P 下新增 `XAVC HS 5.8K→4K` 与 `XAVC S-I 5.8K→HD`（全帧内编码）两档超采样格式，画质更锐利，完整支持代理录制与机内原生回放。 | [查看指南](methods/17-oversampled-58k-pal50p/README.md) |
+| **3.2K 100p 高帧率视频（含陀螺仪防抖数据）** | 在 PAL 制式下新增 `XAVC HS 3.2K 100p`（`3200×1792`，约 1.1× 轻微裁切，10-bit 4:2:0 / 4:2:2 HEVC），完整记录 100p 陀螺仪防抖元数据（支持 Gyroflow 与索尼 Catalyst），支持拍照模式直录、100p 精确快门角度，并在 BIG6 主屏幕显示 `1.1x` 画幅角标。 | [查看指南](methods/35-32k-100p/README.md) |
+| **S35 4K 3:2 片门全开视频（PAL 50p）** | 在 PAL 50p 下新增 `XAVC HS S35 4K 3:2`（`3840×2560` Super 35 真 3:2 片门全开，10-bit 4:2:0 / 4:2:2 HEVC），兼顾 50p 升格与横竖屏二次构图；支持模式记忆无闪烁直切、拍照模式直录、3:2 正确比例元数据及 BIG6 `S35` 角标。 | [查看指南](methods/36-s35-4k32/README.md) |
+| **3.5K 超采全画幅 1080P** | 新增全画幅 3.5K 超采 `XAVC S / HS 3.5K→HD`（24–60p，10-bit 4:2:2，支持 **S&Q 60p/50p**），画质显著优于原生 1080P；支持拍照模式预选、普通视频与 S&Q 独立记忆、代理录制、原生回放与专属 `XAVC HS HD` 相册角标。 | [查看指南](methods/15-oversampled-35k-1080p/README.md) |
+| **3.5mm 麦口一键 LTC 时间码同步** | 在 `拍摄 → TC/UB` 新增「3.5mm LTC 同步」，插入专业时间码器或用普通 3.5mm 音频线连接电脑（附零依赖 Windows 时间码发生器）即可一键同步多机位时间码（支持 23.976–30 fps 含丢帧/不丢帧及 50p/60p）；同步时自动临时调整音频输入并完整还原，待机零耗电，并支持 **S&Q 切回普通视频时自动追补流逝的自由运行时间码**（RAW 开/关均适用）。 | [查看指南](methods/30-ltc-timecode-jam-sync/README.md) |
+| **USB-C 外置固态硬盘录制** | 启用机身 **USB-C 10 Gbps** 接口直连外置移动固态硬盘，可任选接管插槽 1 或插槽 2 直接拍摄照片、高码率视频与 RAW 视频（另一物理卡槽正常可用）；菜单内实时显示硬盘型号与连接速率，支持高速多流传输、意外拔盘数据保护、关机自动安全落盘，关闭后无缝恢复普通电脑 USB 读卡。 | [查看指南](methods/19-usb-ssd-recording/README.md) |
+| **解除视频 SD 卡速限制** | 解除原厂、自定义与 S&Q 全视频格式对存储卡速度等级的强制拦截，同时完整保留无卡、写保护、卡满与未格式化安全检测。 | [查看指南](methods/14-bypass-media-speed-check/README.md) |
+| **快门角度（电影机精确曝光）** | 在视频模式下解锁 FX3 同款「快门模式（速度 / 角度）」与「快门角度（`360°`–`5.6°` 共 19 档）」，支持拨盘直调并按帧率精确曝光（如 `180°` 在 24p 自动为 `1/48 s`、60p 为 `1/120 s`），切换帧率自动重算；静态拍照与 P/A 档保持原厂快门。 | [查看指南](methods/31-shutter-angle/README.md) |
+| **BIG6 主屏幕** | 在视频模式下解锁 FX3 同款电影机 **BIG6 主屏幕**（六个大号常用参数卡片，直接调用原厂调节界面），可通过自定义按键 `HOME` 或取景画面向下滑动呼出、向上滑动关闭，并准确显示当前画幅角标（`FF` / `OG` / `1.2x` / `1.1x` / `S35`）。 | [查看指南](methods/32-big6-home/README.md) |
+| **多比例画幅参考线** | 将「宽高比标记」升级为 15 种比例可独立开关并**同时叠加显示**（如同时显示 `16:9` 与 `9:16`，一次拍摄兼顾横竖屏构图），关闭中心标记、安全区域与参考框时最多可同时显示 10 组，设置独立保存不干扰原厂参数。 | [查看指南](methods/33-frame-guides/README.md) |
 
 ### 🎨 色彩、LUT 与画面显示
 
 | 功能 | 核心特性 | 详细文档 |
 |---|---|---|
-| **自定义创意外观（自定义 LUT）** | SD / CFexpress 双路径（`CLOOK/` 与 `PRIVATE/M4ROOT/GENERAL/LUT/`）导入 16 槽 JSON LUT，紧邻原厂创意外观排列；支持触摸编号栏、8 项微调+强度、Fn 菜单、拍照四转盘、自动检视色彩同步与跨视频 Log/相册隔离，开启 PP/Log 时自动置灰并弹原厂提示。 | [查看指南](methods/08-custom-lut/README.md) |
-| **原生 17³ 3D-LUT（Log 拍摄）** | 激活 A7 IV 原生硬件 VFX MLUT（移植自 `xcsilent/a7iv-video-extensions`），支持根目录 `LUT/` 与原厂目录双路径 `.cube` 导入（16 槽持久化）、含 4K FF 在内的 Log 拍摄监看分离、`PPLUT1–4` 烘焙直出，以及 `YC2RGB +0x00A0` 旁路零偏移色彩修复。 | [查看指南](methods/16-native-3d-lut/README.md) |
-| **Cine EI / Cine EI Quick（双基准 ISO 800 / 3200）** | 激活原厂隐藏的电影机式 **`Cine EI`** 与 **`Cine EI Quick`** 模式（移植自 `xcsilent/a7iv-video-extensions`，零新增 UXC 字串），录制端锁定双原生基准 **ISO 800 / 3200**，监看端通过 `LUT1 op=5` 实时应用曝光指数（EI）补偿，含 4K FF 防烘焙保护与自定义 Log 单位增益门控。 | [查看指南](methods/34-cine-ei/README.md) |
-| **原生 ISP 自定义 Log（ARRI / RED / V-Log / F-Log2 / F-Log2 C）** | 在 `Log 拍摄设置 → 色域` 新增 **5 档原生 Log 色彩空间**：**`ARRI LogC3 / AWG3`**、**`RED Log3G10 / RWG`**、**`V-Log / V-Gamut`**、**`F-Log2 / F-Gamut`** 与 **`F-Log2 C / F-Gamut C`**（基准 ISO 800），CP 原生前端直接输出 7 上下文 Gamma 与 13 光源 Q10 3×3 矩阵，支持 16 槽 Movie/S&Q MR 持久化、自动隐藏 S-Log3 内置 LUT 与相册 `0x41..0x45` 回放 3D-LUT 联动。 | [查看指南](methods/25-arri-red-custom-log/README.md) |
-| **相册视频回放实时 17³ 3D-LUT** | 接通原厂 VEF `PathProcessPbResize` 硬件 MLUT 链路，相册回放 S-Log3 与 5 档自定义 Log (`0x41..0x45`) 影片时自动套用嵌入 LUT、外置侧车 `.cube` 或当前选择 LUT（含 `YC2RGB +0x00A0` 零偏移修复、热切换与冷开机直进相册，静态照片与非 Log 视频严格旁路）。 | [查看指南](methods/21-album-playback-3d-lut/README.md) |
-| **副厂镜头白平衡矫正（`LENSWB.BIN`）** | 移植自 `Hearts-Ace/sony-a7r5-custom-firmware`；在 `镜头补偿` 新增原生「副厂矫正」开关，自动从卡根目录只读导入 `LENSWB.BIN`（兼容 `LensWB-Studio.html`，0 字节清空），按 EXIF `LensModel` 在 CP 透射率白平衡出口实时覆写 `(R_Q8, B_Q8)`（209..303 合法钳位），换镜自动识别与恢复。 | [查看指南](methods/27-third-party-lens-wb/README.md) |
-| **FL2 / FL3 创意外观移植** | 移植 FX2 的 FL2、FL3 创意外观及色彩配置，RAW 内置两组备选参数供 Sony Edit 直接重选。 | [查看指南](methods/03-fl2-fl3/README.md) |
-| **白平衡优先优化** | 沿用原有 AWB 优先入口，优化为：氛围优先 `−1`、标准 `0`、白色优先 `97`。 | [查看指南](methods/10-awb-priority/README.md) |
-| **机内 LCD 屏幕校色** | 挂接 CP VPH P1 硬件色彩引擎（RGB 增益 + 列主序 3×3 `MTX2` + 49 点 Gamma），仅校准 LCD 且保持 EVF 原厂色、零 NV 写入；集成 60 fps 实拍对比调色工作台（支持 SD 配置文件开关、纯整数反分解微调与 `−50..+50` 滑块，布局参考 `nolan2628/ZVE10-Plugin`）。 | [查看指南](methods/18-display-color-calibration/README.md) |
-| **实时曝光波形图 V2 与直方图水平线** | 移植自 `Hearts-Ace/sony-a7r5-custom-firmware`；在 `设置 → 显示选项` 原生新增「波形图显示」与「直方图水平线」开关，基于 CP 1200+ 分区 OPD 测光实时绘制波形图（适配全部 10 种拍照纵横比、OpenGate 3:2、横竖屏与翻转屏镜像，支持热切换、关闭时 CP 零 OPD 计算门控且保持回放 Y/R/G/B 原厂直方图），并支持在 EVF/LCD 直方图与波形图页（含视频录制期）叠加原厂双轴电子水平仪；新增「波形图位置 / 大小 / 平滑」可将波形图移至任意角落、按 1 / 1.5 / 2 倍显示并平滑列间过渡。 | [查看指南](methods/20-exposure-waveform-v2/README.md) |
+| **自定义创意外观（自定义滤镜）** | 支持从卡内 `CLOOK/` 或原厂目录导入 16 组自定义 JSON 滤镜，紧邻原厂创意外观排列；支持触摸编号栏、8 项色彩微调与强度控制、Fn 菜单、拍照四转盘直调、自动检视色彩一致；开启 PP 或 Log 时自动置灰并弹出原厂提示。 | [查看指南](methods/08-custom-lut/README.md) |
+| **原生 3D-LUT（Log 拍摄与监看）** | 激活机身原生 3D-LUT 支持，可从卡根目录 `LUT/` 或原厂目录导入 16 组 `.cube` 文件；支持 Log 拍摄时录灰片同时屏幕挂载 LUT 监看（含 4K FF）、`PPLUT1–4` 机内直出烘焙，并修复画面轻微偏色问题。 | [查看指南](methods/16-native-3d-lut/README.md) |
+| **Cine EI / Cine EI Quick（双原生基准 ISO）** | 解锁电影机式 **`Cine EI`** 与 **`Cine EI Quick`** 模式，录制端锁定 **ISO 800 / 3200 双原生基准** 以获得最佳动态范围与纯净度，监看端实时按曝光指数（EI）预览明暗变化，不把监看增益误烤进素材。 | [查看指南](methods/34-cine-ei/README.md) |
+| **机内原生自定义 Log（ARRI / RED / V-Log / F-Log2 / F-Log2 C）** | 在 `Log 拍摄设置 → 色域` 中新增 **5 档专业电影机 Log 色彩空间**：**`ARRI LogC3 / AWG3`**、**`RED Log3G10 / RWG`**、**`V-Log / V-Gamut`**、**`F-Log2 / F-Gamut`** 与 **`F-Log2 C / F-Gamut C`**（基准 ISO 800），机内直接输出对应 Log 曲线与色域，支持模式记忆独立保存，并与相册 3D-LUT 回放自动联动。 | [查看指南](methods/25-arri-red-custom-log/README.md) |
+| **相册视频回放实时 3D-LUT** | 在机内相册回放 S-Log3 及上述 5 档自定义 Log 视频时，自动实时套用嵌入 LUT、同目录 `.cube` 或当前所选 LUT 预览还原色彩，支持回放中热切换与冷开机直进相册；静态照片与非 Log 视频完全不受影响。 | [查看指南](methods/21-album-playback-3d-lut/README.md) |
+| **副厂镜头白平衡矫正（`LENSWB.BIN`）** | 在「镜头补偿」中新增「副厂矫正」开关，自动读取卡根目录 `LENSWB.BIN` 配置文件，根据当前安装的副厂镜头型号实时矫正镜头偏色，更换镜头时自动识别切换或恢复原厂白平衡。 | [查看指南](methods/27-third-party-lens-wb/README.md) |
+| **FL2 / FL3 创意外观移植** | 移植索尼 FX2 的 FL2、FL3 创意外观及色彩配置，拍摄的 RAW 文件保留对应备选风格，导入 Sony Imaging Edge Edit 可直接重选。 | [查看指南](methods/03-fl2-fl3/README.md) |
+| **白平衡优先优化** | 沿用原厂自动白平衡优先选项，微调色彩倾向：氛围优先 `−1`、标准 `0`、白色优先 `97`。 | [查看指南](methods/10-awb-priority/README.md) |
+| **机内 LCD 屏幕校色** | 仅校准机身 LCD 屏幕色彩（EVF 保持原厂且不改写机身出厂校准数据），内置流畅的实拍对比调色界面与滑块，支持色温、RGB 增益、色彩微调与 SD 卡配置导入导出，随时可一键恢复出厂色彩。 | [查看指南](methods/18-display-color-calibration/README.md) |
+| **实时曝光波形图与直方图水平仪** | 在 `设置 → 显示选项` 新增「波形图显示」与「直方图水平线」开关：取景时实时显示曝光波形图（适配全部 10 种拍照比例、OpenGate 3:2、横竖屏与翻转屏，**可自定义四角位置、1×/1.5×/2× 大小与线条平滑**，相册保持原厂直方图），并支持在直方图/波形图界面（含录像中）同时叠加原厂双轴电子水平仪。 | [查看指南](methods/20-exposure-waveform-v2/README.md) |
 
-### 📸 静态拍摄、声音与菜单交互
+### 📸 静态拍摄、对焦、声音与菜单交互
 
 | 功能 | 核心特性 | 详细文档 |
 |---|---|---|
-| **SA07 硬件字典 AI 主体识别（自定义 `.afm` 对焦模型）** | 移植自 `xcsilent/a7iv-video-extensions`（Apache-2.0），通过独立 `/usr/lib/libaf.so` 插件与 Stage 1C 桥接（**零 CP 修改**）扩展机身 SA07 硬件识别引擎；支持从 **CFexpress Type A 与 SD 卡统一根目录 `/AFM/`** 导入并热切换外部 `.afm` 对焦模型，新增「管理识别模型」菜单（兼容我的菜单）并融合被摄体选择、切换勾选框、自定义键/触控循环、Fn/取景动态图标及暖休眠排空。 | [查看指南](methods/37-sa07-ai-subject-recognition/README.md) |
-| **高速连拍（全画幅 20 fps / APS-C 30 fps）** | 在 `拍摄 → 拍摄模式` 新增原生「高速连拍」开关，基于 IMX710 出厂 12-bit 读出模式（`0xA100` / `0xA130`，不超频传感器）解锁电子快门 `Hi+` **全画幅 20 fps / APS-C 30 fps**，支持压缩 RAW、无损压缩 S/M/L 与纯 JPEG，协同高速电子快门 `> 1/12800 s` 自动 12-bit 读出，连接 App/远控时自动暂退并断开恢复。 | [查看指南](methods/22-high-speed-burst-20-30fps/README.md) |
-| **原生高速电子快门（1/10000–1/25600 秒）** | 100% 无状态 CP 动态快门上限引擎（零菜单开关）：静态电子快门/静音下 JPEG / HEIF / 压缩 RAW / 无损压缩 RAW 原生拨盘与 AE 直达 **`1/25600 s`**（`> 1/12800 s` 自动切换出厂 12-bit 读出），未压缩 RAW 保守封顶 **`1/10000 s`（始终 14-bit）**，机械/前帘快门与视频/S&Q 严格锁定原厂 `1/8000 s`。 | [查看指南](methods/29-fast-electronic-shutter/README.md) |
-| **机内多重曝光与全屏取景重影辅助** | 参考 `Uncle-pika/A7C2-Full-Screen-Multi-Exposure-Ghost-Overlay` 原生重写；在 `拍摄 → 拍摄模式` 与 **静态 Fn 快捷菜单** 新增原生「多重曝光」（平均 / 亮部 / 暗部 / 叠加 4 模式，仅限单张拍摄与含 JPEG 格式），独立流式 ARM64 NEON 守护进程 33 MP 无损加速合成（4B SWAR 码流、4:2:2 YCbCr NEON 平均、4×4 半 IDCT 重影、512 KiB 临时 `mmap`），支持硬件 Z-Order 全屏重影、非阻塞 OSD 进度胶囊与相册长按删除键手动双张合成。 | [查看指南](methods/26-double-exposure/README.md) |
-| **机械 / 电子前帘 B 门定时器（2–900 秒）** | 在 `拍摄 → 拍摄模式` 激活原厂「BULB定时器设置」（`2–900 s`，复用全 34 语种原厂 UI 零新增字串），CP 31 kHz 硬件定时支持单次轻按起拍自动结束、再次按快门随时提前中止、精确 EXIF 与长曝光降噪（LENR）兼容，以及静音/电子快门/连拍/多重曝光自动互斥。 | [查看指南](methods/28-bulb-timer/README.md) |
-| **自定义纵横比** | 新增 `17:6`、`65:24`、`5:4`、`7:6`、`21:9`、`2.35:1` 及对应菜单图标；JPEG / HEIF 按比例裁切，RAW 保留原始幅面，自动检视保持成片比例，并修复自定义比例机内相册剪裁（Trimming）异常（Issue #144）。 | [查看指南](methods/07-custom-aspect-ratios/README.md) |
-| **自定义快门与对焦声音** | 支持根目录 `SOUND/` 与 `PRIVATE/M4ROOT/GENERAL/SOUNDS/` 双路径导入 WAV，机械/电子快门均可播放；快门声与对焦声独立音频/音量且最后触发优先，支持自定义键、Fn 菜单、CP 硬件曝光同步连拍重触发（并发 `.bss` 安全隔离）与 100 ms 低功耗策略节拍。 | [查看指南](methods/06-custom-sounds/README.md) |
-| **去除常用提示弹窗** | 原地屏蔽开机「运行于 NTSC / PAL」提示（2 处）与 H.265 `4:2:2 10bit` 播放环境提示（31 处），可按需单独或合并启用。 | [查看指南](methods/13-suppress-ntsc-pal-popup/README.md) |
+| **AI 主体识别扩展（自定义 `.afm` 对焦模型）** | 扩展机身内置硬件识别引擎，**将 `.afm` 对焦模型放入存储卡根目录 `/AFM/`（CFexpress Type A 与 SD 卡通用）** 即可在「管理识别模型」中导入并热切换更多主体识别类别；无缝融入原厂被摄体选择、切换勾选框、自定义键/触控循环及 Fn/取景器动态图标，兼容「我的菜单」，不影响原厂人/动物/鸟类识别。 | [查看指南](methods/37-sa07-ai-subject-recognition/README.md) |
+| **高速连拍（全画幅 20 张/秒、APS-C 30 张/秒）** | 在 `拍摄 → 拍摄模式` 新增「高速连拍」开关，利用传感器出厂 12-bit 读出模式（不超频）在电子快门 `Hi+` 下解锁 **全画幅 20 fps / APS-C 30 fps** 连拍，支持压缩 RAW、无损压缩 S/M/L 与纯 JPEG；连接手机 App 或电脑远控时自动暂退，断开后恢复。 | [查看指南](methods/22-high-speed-burst-20-30fps/README.md) |
+| **高速电子快门（最高 1/25600 秒）** | 无需额外开关：静态电子快门/静音拍摄下，JPEG、HEIF、压缩 RAW 与无损压缩 RAW 的快门速度直接解锁至 **`1/25600 秒`**（快于 `1/12800 秒` 自动切换 12-bit 读出），未压缩 RAW 保持 14-bit 并解锁至 **`1/10000 秒`**；机械/前帘快门与视频模式保持原厂 `1/8000 秒`。 | [查看指南](methods/29-fast-electronic-shutter/README.md) |
+| **机内多重曝光与全屏取景重影辅助** | 在 `拍摄 → 拍摄模式` 与 **静态 Fn 快捷菜单** 新增「多重曝光」，提供 **平均 / 亮部 / 暗部 / 叠加** 4 种混合模式（支持单张拍摄 + JPEG / RAW+JPEG，保留两张原图并新生成合成 JPEG）；拍完第一张后取景器与屏幕自动叠加全屏半透明重影辅助对齐构图（参数与对焦框清晰置顶），支持顶部非阻塞合成进度提示，以及**相册单张回放长按删除键手动双张合成**。 | [查看指南](methods/26-double-exposure/README.md) |
+| **机械 / 电子前帘 B 门定时器（2–900 秒）** | 在 `拍摄 → 拍摄模式` 解锁原厂「BULB 定时器设置」（`2–900 秒`，免快门线），单次轻按快门即可定时长曝光并自动结束，曝光途中再次按快门可随时提前停止；完整支持准确 EXIF 与长曝光降噪，自动与静音/电子快门/连拍/多重曝光互斥。 | [查看指南](methods/28-bulb-timer/README.md) |
+| **自定义纵横比** | 新增 **`17:6`、`65:24`、`5:4`、`7:6`、`21:9`、`2.35:1`** 六种画幅比例及对应菜单/Fn 图标；JPEG / HEIF 按比例输出成片，RAW 完整保留原始画幅，自动检视与相册放大保持正确比例，并修复自定义比例照片机内相册剪裁异常（Issue #144）。 | [查看指南](methods/07-custom-aspect-ratios/README.md) |
+| **自定义快门与对焦声音** | 支持从卡根目录 `SOUND/` 或原厂目录导入自定义 WAV 音频，机械与电子快门均可发声；快门声与对焦声独立选择音频和音量，支持自定义键、Fn 菜单快捷切换及连拍同步触发。 | [查看指南](methods/06-custom-sounds/README.md) |
+| **去除常用提示弹窗** | 屏蔽开机「运行于 NTSC / PAL」提示弹窗与 H.265 `4:2:2 10bit` 播放环境提示弹窗，减少日常操作打断（支持单独或合并启用）。 | [查看指南](methods/13-suppress-ntsc-pal-popup/README.md) |
 
 ### 🔋 硬件兼容与附件扩展
 
 | 功能 | 核心特性 | 详细文档 |
 |---|---|---|
-| **副厂电池兼容** | 正常显示电池百分比并取消副厂弹窗警告，完整保留充电与温度保护（固件更新仍须使用原厂电池）。 | [查看指南](methods/04-third-party-battery/README.md) |
+| **副厂电池兼容** | 正常显示电池剩余百分比并取消副厂电池警告弹窗，完整保留充电与温度保护（注意：刷写固件更新仍须使用原厂电池）。 | [查看指南](methods/04-third-party-battery/README.md) |
 | **镜头 AF 能力过滤** | 保留副厂镜头上报的兼容能力与速度参数（不承诺额外对焦提速）。 | [查看指南](methods/05-third-party-lens-af/README.md) |
 
 ### 🛠️ 固件签名、调试与系统维护
 
 | 功能 | 核心特性 | 详细文档 |
 |---|---|---|
-| **SD 更新救砖** | 从 Fastboot 触发机内 SD 卡恢复更新，保留同机设置。 | [查看指南](methods/00-sd-recovery/README.md) |
-| **自定义更新签名（去验签补丁）** | 替换更新公钥并修改验签逻辑以支持自签固件包；附 `BODYDATA.DAT` 内置更新器直接补丁与 12 项深度校验工具。 | [查看指南](methods/01-custom-signing/README.md) |
-| **固件版本显示** | 自定义相机报告的固件版本号，方便管理更新版本门。 | [查看指南](methods/02-firmware-version/README.md) |
-| **Shell / SSH 调试终端** | 开启与集成网络 Telnet、USB Shell、SSH / SFTP（8 文件 RAM 有界日志升级）与 Multi UART root 终端。 | [查看指南](methods/09-shell-access/README.md) |
-| **待机功耗优化与 RemotePresenter 待机降频** | 全链路事件驱动待机降功耗：AP 5 个自定义后台线程（移除废弃线程、CSND `FUTEX`、M4/DCP 10 Hz、自适应 `tick_worker` + 目录/SD 门控）、原厂 `RemotePresenter` 待机 `0.5 Hz` 降频（0 延迟唤醒 + STR 预热）、CP 波形图关闭门控及 USB-SSD `FUTEX` 守护与动态媒体检测周期。 | [查看指南](methods/24-standby-power-optimization/README.md) |
+| **SD 更新救砖** | 在无法正常开机时通过 Fastboot 触发机内 SD 卡恢复更新，保留同机设置。 | [查看指南](methods/00-sd-recovery/README.md) |
+| **自定义更新签名（去验签补丁）** | 替换更新公钥并调整校验逻辑以支持自签固件包；配套 `BODYDATA.DAT` 离线补丁与深度校验工具。 | [查看指南](methods/01-custom-signing/README.md) |
+| **固件版本显示** | 自定义相机显示的固件版本号，便于跨版本升级或回退测试。 | [查看指南](methods/02-firmware-version/README.md) |
+| **Shell / SSH 调试终端** | 为开发者提供网络 Telnet、USB Shell、SSH / SFTP（带内存上限保护）与串口调试入口；正式精简包默认不启用。 | [查看指南](methods/09-shell-access/README.md) |
+| **待机功耗优化** | 将自定义后台任务、波形图、USB 硬盘监听及闲置远控轮询全部改为事件按需唤醒或低频待机，在不影响操作响应的前提下降低待机发热与耗电。 | [查看指南](methods/24-standby-power-optimization/README.md) |
 
 ### 文档导航
 
