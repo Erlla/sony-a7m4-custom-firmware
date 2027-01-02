@@ -1,6 +1,6 @@
 # Method 37: SA07 Hardware Dictionary AI Subject Recognition (Custom `.afm` Models)
 
-[中文](README.md) · [Native Source & Builder](../../native/sa07-ai-subject-recognition/README.md) · [Layout Manifest](../../native/sa07-ai-subject-recognition/reference-layout.json) · [New features](../../README.en.md#2-modification-methods)
+[中文](README.md) · [Native Source & Builder](../../native/sa07-ai-subject-recognition/README.md) · [SA07 Custom Model Training](../../sa07-af-training/README.en.md) · [Layout Manifest](../../native/sa07-ai-subject-recognition/reference-layout.json) · [New features](../../README.en.md#2-modification-methods)
 
 > **Upstream Attribution (Apache-2.0)**: The `libaf.so` SA07 dictionary plugin (`src/af_core.c` and `include/*.h`) is ported from [`xcsilent/a7iv-video-extensions`](https://github.com/xcsilent/a7iv-video-extensions) (`9afeaf8b`) under the Apache License, Version 2.0. Complete license and Section 4(b) modification disclosures are retained in [`LICENSE`](../../native/sa07-ai-subject-recognition/LICENSE), [`NOTICE`](../../native/sa07-ai-subject-recognition/NOTICE), [THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md), and [REFERENCES.md](../../REFERENCES.md). The Stage 1C `PH[28]` AP bridge (`sa07_af_ap.c`), unified root `/AFM` card scanning across CFexpress Type A & SD, case-insensitive `/cert/af` matching, and Warm Suspend drain are authored for this project's unified A7M4 mainline.
 

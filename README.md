@@ -190,6 +190,7 @@ https://github.com/Erlla/sony-a7m4-custom-firmware/blob/main/no-fastboot-install
 | 组合功能与迁移安装 | [自定义 LUT 集成](methods/08-custom-lut/INTEGRATION.md) · [FL2 / FL3 的 SD 迁移](methods/03-fl2-fl3/sd-colour-preservation.md) |
 | 查看界面与示例文件 | [LUT 界面](methods/08-custom-lut/README.md#实机界面) · [声音与示例音频](examples/custom-sounds/README.md) · [纵横比说明](methods/07-custom-aspect-ratios/README.md) |
 | 训练与评估自定义滤镜 | [AI Agent 训练方法](docs/custom-lut-training/AGENT_TRAINING.md) · [当前15款滤镜误差报告](docs/custom-lut-training/README.md) |
+| 训练自定义 AI 对焦模型 | [SA07 对焦模型训练方法](sa07-af-training/README.md) · [5 类重训与对比报告](sa07-af-training/EVALUATION.md) |
 | 查阅技术资料 | [色彩对比报告](docs/fl23-colour-comparison-20261018/README.md) · [验证说明](docs/validation.md) · [参考清单](REFERENCES.md) |
 | 参与开发 | [贡献指南](CONTRIBUTING.md) · [第三方说明](THIRD_PARTY_NOTICES.md) |
 
@@ -233,13 +234,23 @@ py -3 -m venv .venv
 
 </details>
 
-## 三、LUT 训练方法
+## 三、LUT 与 SA07 AI 对焦训练方法
+
+### 1. 自定义 LUT 滤镜训练
 
 支持将不同来源的色彩 LUT 或全局调色配方拟合为 A7M4 自定义滤镜。在调色软件中打开提供的索尼大色卡 ARW，应用目标效果，导出原布局的 16 位 sRGB TIFF，再交给 AI Agent 使用 M4 模型训练并输出相机可导入的 JSON。训练在电脑中迭代，复现程度由拟合误差与最终拍摄效果评估。
 
 **[训练入口、代码与素材](training/README.md)** · [AI Agent 执行指南](docs/custom-lut-training/AGENT_TRAINING.md) · [M4 模型说明](training/MODEL.md) · [大色卡与自定义目标](training/DATASETS.md)
 
 模型与大色卡作为独立训练素材附件提供；Sony 参考文件由使用者自行取得。模型复现误差、滤镜匹配误差及实机验收分别记录。[已有训练评估](docs/custom-lut-training/README.md)保留其原始数据范围与时间，不作为新用户的精度保证。
+
+### 2. SA07 自定义 AI 主体对焦模型训练（`.afm`）
+
+面向[方法 37（SA07 硬件字典 AI 主体识别扩展）](methods/37-sa07-ai-subject-recognition/README.md)提供离线 `SA_AED2_SA07 v2` 双字典 QAT 训练、零泄漏多源数据构建、纯 `int64` 零溢出/零饱和门禁、定制 `70×60` AFMI 图标生成与 `.afm` 自动打包工具链，已完成 **汽车、飞机、火车、摩托、昆虫** 5 类主体重训并与上游基线完成同测对比。
+
+**[SA07 训练入口与 SOP](sa07-af-training/README.md)** · [v2 算法设计](sa07-af-training/v2/design_v2.md) · [数据集契约](sa07-af-training/v2/schema.md) · [5 类重训与对比报告](sa07-af-training/EVALUATION.md)
+
+本仓库仅公开开源训练源码与验证门禁，不附带索尼官方 `sabin` 字典、公开数据集图片或训练好的 `.afm` 权重文件。
 
 ## 声明与许可
 

@@ -1,0 +1,11 @@
+work/
+.venv/
+__pycache__/
+*.py[cod]
+*.afm
+*.bin
+*.npz
+*.pt
+*.pth
+*.jpg
+*.jpeg

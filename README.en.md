@@ -190,6 +190,7 @@ Download firmware packages (`BODYDATA.DAT`) and the Windows M4 Camera Tool from 
 | Combine features and migrate installs | [Custom LUT integration](methods/08-custom-lut/INTEGRATION.md) · [FL2 / FL3 SD migration](methods/03-fl2-fl3/sd-colour-preservation.md) |
 | View interfaces and sample files | [LUT interface](methods/08-custom-lut/README.en.md#camera-photographs) · [Sound samples](examples/custom-sounds/README.en.md) · [Aspect ratios](methods/07-custom-aspect-ratios/README.en.md) |
 | Train and evaluate custom looks | [AI Agent training method](docs/custom-lut-training/AGENT_TRAINING.en.md) · [Current 15-look error report](docs/custom-lut-training/README.en.md) |
+| Train custom SA07 AF models | [SA07 AF training method](sa07-af-training/README.en.md) · [5-subject evaluation (Chinese)](sa07-af-training/EVALUATION.md) |
 | Read technical references | [Colour comparison](docs/fl23-colour-comparison-20261018/README.md) · [Validation notes](docs/validation.md) · [Reference register](REFERENCES.md) |
 | Contribute | [Contribution guide](CONTRIBUTING.md) · [Third-party notices](THIRD_PARTY_NOTICES.md) |
 
@@ -233,13 +234,23 @@ Use `maintain --already-fastboot` if already connected in Fastboot. Backup and w
 
 </details>
 
-## 3. LUT training methods
+## 3. LUT & SA07 AI AF training methods
+
+### 1. Custom LUT look training
 
 Fit colour LUTs from different sources or global grading recipes into A7M4 custom looks. Open the supplied Sony chart ARW in a grading application, apply the desired look, export a 16-bit sRGB TIFF with the original chart layout, and give it to an AI Agent to fit with the M4 model and produce camera-importable JSON. Iterations run on the computer. Fitting errors and final photographs establish the degree of reproduction.
 
 **[Training source and assets](training/README.en.md)** · [Agent execution guide](docs/custom-lut-training/AGENT_TRAINING.en.md) · [M4 model](training/MODEL.en.md) · [Dense chart and targets](training/DATASETS.en.md)
 
 Models/charts are separate training assets; users obtain Sony reference files independently. Model agreement, style error and physical acceptance remain separate. [Existing evaluations](docs/custom-lut-training/README.en.md) retain their original scope/date and are not new-user accuracy guarantees.
+
+### 2. Custom SA07 AI subject AF model training (`.afm`)
+
+Provides an offline `SA_AED2_SA07 v2` dual-dictionary QAT training, zero-leakage multi-source dataset builder, bit-exact pure `int64` zero-overflow/zero-saturation gate, custom `70×60` AFMI icon generator, and `.afm` packaging toolchain for [Method 37 (SA07 AI Subject Recognition)](methods/37-sa07-ai-subject-recognition/README.en.md), validated offline across **Car, Airplane, Train, Motorcycle, and Insect**.
+
+**[SA07 training entry & SOP](sa07-af-training/README.en.md)** · [v2 design](sa07-af-training/v2/design_v2.md) · [Dataset contract](sa07-af-training/v2/schema.md) · [5-subject evaluation (Chinese)](sa07-af-training/EVALUATION.md)
+
+Only open-source training scripts and verification gates are published here—no official Sony `sabin` dictionaries, dataset images, or trained `.afm` model binaries are bundled.
 
 ## Disclaimer and licensing
 

@@ -1,0 +1,26 @@
+Upstream Reference Copy — SA07 AF Training & AFM Container Tooling
+==================================================================
+
+This directory contains a vendored read-only reference copy from:
+  xcsilent/a7iv-video-extensions
+  https://github.com/xcsilent/a7iv-video-extensions
+  Branch: main
+  Commit: 9afeaf8b0435b80edbe1807e1e435638ff3218be1e0c3228dfcba6bc18604b5f
+  License: Apache License, Version 2.0 (see LICENSE in this directory)
+
+Included upstream files:
+  - src/sa07_af/                             (all codec, stage1/stage2, dataset, training & verify scripts)
+  - src/af_plugin/pack_afm.py                (AFM1 v1 packer, verifier, unpacker, SA07 invariant checker)
+  - site/af-models.json                      (published baseline model catalog & SHA-256 digests)
+  - LICENSE
+
+Modifications made for local workspace path resolution (Apache-2.0 Section 4(b)):
+  - src/sa07_af/paths.py: Added local workspace resolution delegating to
+    `sa07-af-training/paths.py` (`sa07-af-training/work/`
+    and `sa07-af-training/work/official_sabin/`) while preserving all upstream symbols.
+  - src/af_plugin/pack_afm.py: Added a fallback import when `tools.common.paths`
+    is absent, resolving `DEFAULT_OFFICIAL_SABIN_DIR` from the local project
+    `paths.py` (`sa07-af-training/work/official_sabin/`). All container parsing,
+    CRC-32, AFMI/AFML/AFMX, and SA07 invariant logic is strictly unmodified.
+  - src/sa07_af/README.md: Converted two relative links pointing outside `src/`
+    to absolute upstream GitHub URLs so repository link checks pass.

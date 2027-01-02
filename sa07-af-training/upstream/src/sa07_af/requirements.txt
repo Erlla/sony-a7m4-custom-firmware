@@ -1,0 +1,12 @@
+# PyTorch CUDA 由 setup_env.ps1 单独从官方 CUDA 索引安装
+numpy>=1.26.0
+pillow>=10.0.0
+opencv-python>=4.9.0
+albumentations>=1.4.0
+scikit-learn>=1.5.0
+ultralytics>=8.3.0
+pyyaml>=6.0.1
+tqdm>=4.66.0
+onnx>=1.16.0
+scipy>=1.13.0
+matplotlib>=3.8.0

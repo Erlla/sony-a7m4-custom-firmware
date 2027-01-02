@@ -1,0 +1,44 @@
+# SA_AED2_SA07 v1 Technical Audit & v2 Architecture Design
+
+> **Target**: Sony ILCE-7M4 (`Ver. 6.02`, CXD90057 SA07 NN engine), `host_slot = 4` (`SA_AED2_SA07`, 4 payloads: `aed2_dic1.bin`, `aed2_dic2.bin`, `aed2_dica_s2f.bin`, `aed2_dicb_s2f.bin`).
+> **Audited v1 Reference**: `xcsilent/a7iv-video-extensions` (`main`: `sa07/aed2_stage1.py`, `sa07/codec.py`, `sa07/stress.py`, `train/sa07_aed2_car_2026.py`, `train/sa07_aed2_airplane_2026.py`, `train/sa07_stage2_2026.py`).
+
+---
+
+## 1. Non-Negotiable Hardware Invariants Preserved 100%
+
+1. **Exact int16 / int32 arithmetic**: All 2×84 Stage-1 tensors + 15 Stage-2 OV9 tensors exported as `<i2` (`[-32768, 32767]`), int32 MAC accumulators, `0` int32 overflows, and `0.000000%` intermediate `int16` / `T2` clamp saturation verified in pure `int64` across all 5 evaluation suites (`clean`, `night_defocus`, `ortho_camera`, `dark_dots_500`, `extreme_synth_24`).
+2. **HardSwish differentiability**: Native `torch.clamp(y + a, 0, b2)` — **zero STE on the clamp** (avoids dead-zone wrong-sign gradient explosion).
+3. **AED2 Output Polarity**: `H0=face_score (Q11 -> s2f)`, `H1=l_score (Q12)`, `H2=r_score (Q12)`, `H3=[elx, ely, erx, ery]` (**viewer-LEFT first, viewer-RIGHT second**; `elx < erx`), `H4 -> 0`, `H5=[nx, ny]`, `H6..H8 -> 0`. Horizontal flip swaps `(el, H1) <-> (er, H2)` with `x' = 1 - x`.
+4. **dicB Table Reuse**: `dicB` legally copies `dicA`'s clean Q12 `T2/T3/T4` tables (`0x75E18..0x76F5E`) to eliminate `OV8 FC1` saturation.
+5. **OV9 Stage-2 Q7 Scale**: `FA` output scale strictly locked to `Q7` (`1 << fa_q_out = 128.0`), NOT BED's `Q11` (`2048.0`); `ID_k`, clamps, shifts, and 76 B footer byte-identical to official 6.02.
+6. **Zero-Padding Alignment**: `3×3 PAD4` col3=0, `5×5 PAD8` col5..7=0, non-aligned bias/FC cols=0; verified by `pack_afm.py verify --check-invariants --strict-filename`.
+7. **Dual `s2f` LUTs (580 B each)**: Verified against exact ARM float32 `ddl_minna_keypoint_evalS2fTable (0x265CB8)` across all 65,537 Q16 points (0 OOB, monotonic non-decreasing) and `0.0%` (`0/500`) false-lock (`s2f >= 0.98`) on the 500 dark-double-dot adversarial suite.
+8. **Firmware Icon Rule (`af_core.c`)**: Never set both `HAS_ICON` (`AFMI`) and `PREFER_STOCK_ICON` simultaneously on `subject_class 1..8`.
+9. **Pure-Neg-Only Hard-Negative Mining**: Sliding-window mining scans **exclusively** confirmed 0-target `tr_pure_neg` images.
+
+---
+
+## 2. Deep Technical Audit of v1 Bottlenecks & Measurable v2 Upgrades
+
+| # | v1 Code Location & Observed Bottleneck | v2 Root-Cause Fix | Targeted Metrics |
+| :-: | :--- | :--- | :--- |
+| **1** | **No EMA / weight averaging before `int16` rounding** (`sa07_aed2_car_2026.py:615-755`). STE gradients jitter around half-integers, especially when `trunc` shift-mode turns on in the last 4 epochs; raw weights can sit on rounding cliffs. | **Shadow-weight EMA (`decay=0.995` with warmup)** evaluated in exact quantized `int16` mode alongside live weights every eval step; selects whichever passes zero-sat with higher composite score. | Clean AUC, OOD AUC, `round` vs `trunc` consistency |
+| **2** | **Zero LR warmup + flat backbone LR shock** (`sa07_aed2_car_2026.py:604-612, 848-854`). Heads are shrunk `0.40×`/`0.15×`, then full `lr=0.0045` blasts `OV1..OV7` immediately on step 0, distorting pretrained ISP edge filters before heads align. | **Linear LR warmup** (1.0 ep in R1, 0.5 ep in R2/R3) + **discriminative 3-tier LR scaling**: `OV1..OV7` (`1.00×`, with gentle `0.25→1.0` ramp during R1 epoch 1 so heads align first while keeping full stem budget to clear official `ov1_l0` saturation), `OV8` 5-branch/SE (`1.20×`), `OV8` `fc1`+heads (`1.60×`). | Faster convergence, higher clean + OOD AUC, zero stem sat |
+| **3** | **Occluded-anchor keypoint corruption + loose Huber + no geometry regularizer** (`sa07_aed2_car_2026.py:300-313, 708-711`). When `occ_l`/`occ_r` masks half the image, v1 still regresses the occluded eye with full weight! `SmoothL1(beta=0.025)` (=1.6 px) flattens gradients below 3 px, and nothing directly enforces `sym ≈ 1.0`. | **Visibility-masked Wing/tight-Huber keypoint loss (`beta=0.012`, 0.77 px)** weighted `1.5×` on peak and `1.25×` on night positives, masking out occluded `(el` or `er)` regression; plus explicit **`L_order = relu(elx - erx + 0.12)`**, **`L_sym = |d(el,n) - d(er,n)|`**, and **midpoint coherence loss**. | Keypoint MAE (`3.1→~2.2 px`), `sym_ratio`, `lr_order_ok = 1.0` |
+| **4** | **No direct AUC / pairwise ranking objective** (`sa07_aed2_car_2026.py:674-706`). Plain BCE spends gradient on easy samples while boundary hard positives (dark/blurred/non-peak) vs hard negatives (misaligned/bio/distractor/mined) compete weakly. | **Asymmetric Focal-modulated BCE (`γ+=0.5, γ-=1.5`)** + **Differentiable Top-K Pairwise AUC Surrogate** (`softplus(margin - (pos_hard_K24 - neg_hard_K32))`) + **Peak-vs-Misaligned Spatial Contrast** (`y_pk` vs `tb==2`) to sharpen full-frame NMS peaks! | Clean AUC, Night/Defocus AUC, full-frame `top1_on_target` |
+| **5** | **Night overwrite & coarse blur gap in augmentation** (`sa07_aed2_car_2026.py:216-315`). Night samples bypass `gpu_train_aug_2d`, losing blur/down-up/contrast diversity; blur uses only 2 fixed sigmas; cutout paints pure `0.0` black boxes; half-occlusion paints flat constant slabs. | **Composable ISP Y-channel GPU augmentation** (strictly orthogonal to `apply_orthogonal_camera_stress`!): continuous-sigma separable Gaussian defocus (`σ∈[0.6,2.4]`), multi-angle panning blur (H + ±diag), LiveView pyramid `2×/3×` down-up softening, smooth S-curve/haze/backlit/low-light tone regimes, local-mean textured cutout & half-occlusion, and **50% multi-pattern dark-blob anti-shortcut** (1..4 blobs: horizontal/tilted/asymmetric/bokeh) + subject-specific bright-bg dark blotches (`airplane`/`insect`). | Low-light/defocus AUC, OOD generalization, `0.0%` dark-dot false-lock |
+| **6** | **Domain distractors merged into tag 3; no dedicated bio/domain margins** (`fetch_aed2_airplane_2026.py:727`, `sa07_aed2_airplane_2026.py:553`). | Separate **`tag=4` (bio washout)** and **`tag=6` (domain distractors: bicycles/flowers/birds/buses)** with dedicated hinge margins (`m_bio`, `m_domain`) and weights (`1.75×`, `1.65×`). | Cross-class bio rejection (`>0.99`), domain FP suppression |
+| **7** | **11-image fixed extreme synthetic bank & manual R4 saturation rescue** (`sa07_aed2_airplane_2026.py:669-684`). Fixed 11 patterns missed checkerboard/high-freq saturation in R3, requiring manual `--polish-zerosat`. | **Expanded 24-pattern Extreme Synthetic Stress Bank** (1/2/4/8px checkerboards, H/V/diag stripes, starburst, salt-and-pepper, twin bright/dark dots, high-contrast edges) + **adaptive per-layer margin tracking (`max(|y|/bound)`)** + **automatic R4 targeted zero-sat polish** whenever any layer triggers >0.0% on the 5-suite pure `int64` gate! | Guaranteed `0.000000%` 5-suite `int64` sat & `0` overflow |
+| **8** | **OV9 Stage-2 augments pre-downsampled `9×9` patches & uses fixed `(0.33, 0.53)` for Stage-1 hard negs** (`sa07_aed2_car_2026.py:1066-1122`). Downsampling before augmentation degrades `FB` sub-pixel accuracy, and fixed coords mismatch real Stage-1 FP anchor boxes. | **Augment at `24×24` on GPU then area-downsample `24→9`**; **run trained `dicA`/`dicB` over mined hard-neg pools to crop Stage-2 patches at Stage-1's ACTUAL predicted `(el, er)` coordinates**; EMA + exact Q7 (`128.0`) anchoring + 4-scale (`16,24,32,48`) pure `int64` zero-sat gate. | OV9 clean/night AUC, `FB` dx/dy correlation, S2 FP gating |
+| **9** | **2/3-Pool `s2f` calibration ignores dark-dot tail & VA positive lock trade-off** (`sa07_aed2_car_2026.py:1244-1330`). | **4-Pool Split-Pool VA `s2f` calibration**: `va_cal_neg_gen` + `va_cal_neg_domain` + `va_cal_neg_night_streetlights` + `va_dark_dots_adv` (`max(va_dark_dots_adv) + 0.015` hard floor), verified over all 65,537 Q16 points for exact ARM `0x265CB8` monotonicity. | `0.0%` dark-dot false-lock + higher full-frame lock/track |
+
+---
+
+## 3. Unified CLI Entrypoints
+
+- **Dataset validation**: `sa07-af-training/v2/dataset_contract.py`
+- **Unified v2 trainer**: `sa07-af-training/v2/train_aed2_v2.py`
+  - Supports `--subject car|airplane|train|motorcycle|insect`, `--stage dicA|dicB|stage2|s2f|pack|all`, `--resume`, automatic checkpointing, automatic zero-sat auto-polish, and automatic `AFM1 v1` packaging + verification.
+- **Unified head-to-head benchmark**: `sa07-af-training/v2/eval_aed2_compare.py`
+  - Evaluates ANY `.afm` (or unpacked 4-file directory) side-by-side on identical locked in-domain + external OOD blind test sets, low-light/defocus stress, orthogonal physical stress, cross-class bio rejection, full-frame tracking (day/domain/night), 500 dark-double-dot gate, 65,537-point `s2f` monotonicity, and pure `int64` bit-exact zero-overflow / zero-saturation verification!

@@ -1,6 +1,6 @@
 # 方法 37：SA07 硬件字典 AI 主体识别扩展（自定义 `.afm` 对焦模型）
 
-[English](README.en.md) · [原生源码与构建说明](../../native/sa07-ai-subject-recognition/README.md) · [布局清单](../../native/sa07-ai-subject-recognition/reference-layout.json) · [返回新增功能](../../README.md#二修改方法)
+[English](README.en.md) · [原生源码与构建说明](../../native/sa07-ai-subject-recognition/README.md) · [SA07 自定义模型训练方法](../../sa07-af-training/README.md) · [布局清单](../../native/sa07-ai-subject-recognition/reference-layout.json) · [返回新增功能](../../README.md#二修改方法)
 
 > **上游致谢（Apache-2.0）**：本方法的 SA07 硬件字典管理插件 `libaf.so`（`src/af_core.c` 与 `include/*.h`）移植自 [`xcsilent/a7iv-video-extensions`](https://github.com/xcsilent/a7iv-video-extensions)（Apache-2.0，提交 `9afeaf8b`），并完整保留上游许可与修改声明（详见 [`LICENSE`](../../native/sa07-ai-subject-recognition/LICENSE)、[`NOTICE`](../../native/sa07-ai-subject-recognition/NOTICE)、[THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md) 与 [REFERENCES.md](../../REFERENCES.md)）。Stage 1C `PH[28]` AP 桥接层（`sa07_af_ap.c`）、根目录 `/AFM` 双卡通用扫描、FAT12 大小写不敏感匹配与暖休眠安全排空为本项目统一主线适配实现。
 
