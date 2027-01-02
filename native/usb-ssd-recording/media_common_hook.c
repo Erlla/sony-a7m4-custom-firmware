@@ -1,4 +1,4 @@
-/* Stage 1B: libInfraMediaCommon.so dual-slot USB-C SSD proxy hooks
+/* Milestone 1B / v6.63: libInfraMediaCommon.so dual-slot USB-C SSD proxy hooks
  * with Pinned-wring Zero-Copy Cross-File Sliding-Window O_DIRECT Linux AIO
  * (1 MiB UASP-aligned chunking, QD <= 28 continuous across DNG files, +0 B RAM,
  * 0 memcpy_plt, exact LBA-overlap coherency for concurrent metadata I/O).
@@ -48,6 +48,7 @@
 #define SYS_openat       56L
 #define SYS_close        57L
 #define SYS_pwrite64     68L
+#define SYS_fstat        80L
 #define SYS_futex        98L
 #define SYS_munmap       215L
 #define SYS_mmap         222L
@@ -72,7 +73,7 @@
 #define USB_PIN_UNPLUG_TICKS 30u         /* 30 x 50 ms = 1,500 ms max hot-unplug / hung-bridge drain budget */
 #define USB_MAX_IO_BYTES      0x1000000u   /* 16 MiB dev+0x6c4 single-call cap (unsplit 12M DNG / 16M writes) */
 #define USB_AIO_MIN_BYTES     0x200000ULL  /* 2 MiB threshold for non-pinned Tier-2 sync batched AIO */
-#define USB_PIN_AIO_MIN_BYTES 0x1000ULL    /* 4 KiB floor for Tier-1 pinned wring RU/cluster splits (1.5M/512K!) */
+#define USB_PIN_AIO_MIN_BYTES 0x1000ULL    /* v6.66: 4 KiB floor for Tier-1 pinned wring RU/cluster splits (1.5M/512K!) */
 #define USB_AIO_CHUNK_BYTES   0x100000ULL  /* 1 MiB UASP-aligned chunk (1:1 with uas.ko max_sectors_kb=1024) */
 
 typedef struct {
@@ -84,6 +85,32 @@ typedef struct {
     int64_t tv_sec;
     int64_t tv_nsec;
 } usb_timespec_t;
+
+/* Linux AArch64 struct stat ABI (asm-generic/stat.h: 128 B, st_size @ +0x30) */
+typedef struct {
+    uint64_t st_dev;
+    uint64_t st_ino;
+    uint32_t st_mode;
+    uint32_t st_nlink;
+    uint32_t st_uid;
+    uint32_t st_gid;
+    uint64_t st_rdev;
+    uint64_t __pad1;
+    int64_t  st_size;
+    int32_t  st_blksize;
+    int32_t  __pad2;
+    int64_t  st_blocks;
+    int64_t  st_atime_sec;
+    int64_t  st_atime_nsec;
+    int64_t  st_mtime_sec;
+    int64_t  st_mtime_nsec;
+    int64_t  st_ctime_sec;
+    int64_t  st_ctime_nsec;
+    uint32_t __unused[2];
+} usb_kstat_t;
+
+_Static_assert(sizeof(usb_kstat_t) == 128u, "aarch64 usb_kstat_t must be 128 bytes");
+_Static_assert(__builtin_offsetof(usb_kstat_t, st_size) == 48u, "usb_kstat_t.st_size must be at +0x30");
 
 typedef struct {
     uint64_t aio_data;
@@ -115,15 +142,15 @@ typedef struct {
     usb_iocb_t     iocbs[USB_PIN_MAX_SLOTS];     /* 32 x 64 B = 2048 B: live iff bit i in slot_mask */
     usb_iocb_t    *ptrs[USB_PIN_MAX_SLOTS];      /* 32 x  8 B =  256 B: io_submit pointer scratch */
     usb_io_event_t events[USB_PIN_MAX_SLOTS];    /* 32 x 32 B = 1024 B: io_getevents scratch */
-    uint64_t       pin_base;                     /* 8 B: registered wring VA start (0 = inactive) */
-    uint64_t       pin_end;                      /* 8 B: registered wring VA end (exclusive) */
-    uint32_t       slot_mask;                    /* 4 B: bit i = 1 iff iocbs[i] is in-flight */
-    uint32_t       inflight;                     /* 4 B: popcount(slot_mask) */
-    int32_t        latched_err;                  /* 4 B: 0=OK, 1=EIO, 2=ENODEV */
-    uint32_t       alloc_cursor;                 /* 4 B: round-robin free-slot search hint */
-    uint16_t       slot_gen[USB_PIN_MAX_SLOTS];  /* 64 B: defense-in-depth aio_data generation tag */
-    uint16_t       next_gen;                     /* 2 B */
-    uint16_t       _pad[3];                      /* 6 B */
+    uint64_t       pin_base;                     /*    8 B: registered wring VA start (0 = inactive) */
+    uint64_t       pin_end;                      /*    8 B: registered wring VA end (exclusive) */
+    uint32_t       slot_mask;                    /*    4 B: bit i = 1 iff iocbs[i] is in-flight */
+    uint32_t       inflight;                     /*    4 B: popcount(slot_mask) */
+    int32_t        latched_err;                  /*    4 B: 0=OK, 1=EIO, 2=ENODEV */
+    uint32_t       alloc_cursor;                 /*    4 B: round-robin free-slot search hint */
+    uint16_t       slot_gen[USB_PIN_MAX_SLOTS];  /*   64 B: defense-in-depth aio_data generation tag */
+    uint16_t       next_gen;                     /*    2 B */
+    uint16_t       _pad[3];                      /*    6 B */
 } usb_pin_ring_t;
 
 _Static_assert(sizeof(usb_iovec_t) == 16u, "usb_iovec_t must be 16 bytes");
@@ -277,6 +304,14 @@ static volatile usb_ssd_state_t *usb_cmn_get_state(void)
     long fd = raw_syscall4(SYS_openat, AT_FDCWD_VAL, (long)USB_SSD_STATE_PATH,
                            (long)(O_RDWR_VAL | O_CLOEXEC_VAL), 0L);
     if (fd < 0) {
+        return (volatile usb_ssd_state_t *)0;
+    }
+
+    usb_kstat_t sb;
+    sb.st_size = 0;
+    if (raw_syscall4(SYS_fstat, fd, (long)(uintptr_t)&sb, 0L, 0L) < 0L ||
+        sb.st_size < (int64_t)sizeof(usb_ssd_state_t)) {
+        (void)raw_syscall4(SYS_close, fd, 0L, 0L, 0L);
         return (volatile usb_ssd_state_t *)0;
     }
 
@@ -1113,7 +1148,7 @@ static uint32_t usb_cmn_writev(void *devctrl,
         return usb_cmn_fallback_writev(devctrl, iov, iovcnt, lba, sector_cnt, st);
     }
 
-    /* Sub-2 MiB writes (< USB_AIO_MIN_BYTES) may ONLY enter the AIO fast path when
+    /* v6.66: Sub-2 MiB writes (< USB_AIO_MIN_BYTES) may ONLY enter the AIO fast path when
      * pg_mode == 1 AND every iov lies inside the active pinned wring [pin_base, pin_end).
      * Reject non-pinned metadata/sidecar writes BEFORE updatepginfo_write (0 double VPG update!). */
     if (total_bytes < USB_AIO_MIN_BYTES) {
@@ -1557,7 +1592,7 @@ static uint32_t usb_cmn_writev(void *devctrl,
                     break;
                 }
 
-                /* Never abandon live kernel AIO requests or stale completions in aio_ctx!
+                /* [H11] Never abandon live kernel AIO requests or stale completions in aio_ctx!
                  * Attempt io_cancel on each un-reaped iocb + 1 non-blocking reap; if any iocb
                  * remains in-flight, detach g_usb_aio_ctx[rm_idx] = 0 and call SYS_io_destroy()
                  * after releasing usb_aio_lock so Linux waits for DMA completion on caller buffers

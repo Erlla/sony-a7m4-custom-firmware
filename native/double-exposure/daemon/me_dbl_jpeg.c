@@ -1230,7 +1230,7 @@ static int jdec_decode_block_full(me_dbl_jdec_t *dec, int comp_idx, uint8_t out[
     JDEC_HUFF_REG(ac_ht, bb, bc, rs);
     if (ME_DBL_UNLIKELY(rs < 0)) { rc = ME_DBL_ERR_JPEG_PARSE; goto done; }
     if ((rs & 0xF) == 0 && (rs >> 4) != 15) {
-        if (ME_DBL_UNLIKELY(dec->eof_hit && bc < dec->eof_pad_bits)) {
+        if (ME_DBL_UNLIKELY((dec->eof_hit || dec->marker_hit) && bc < dec->eof_pad_bits)) {
             rc = ME_DBL_ERR_TRUNCATED;
             goto done;
         }
@@ -1274,7 +1274,7 @@ static int jdec_decode_block_full(me_dbl_jdec_t *dec, int comp_idx, uint8_t out[
         if (ME_DBL_UNLIKELY(rs < 0)) { rc = ME_DBL_ERR_JPEG_PARSE; goto done; }
     }
 
-    if (ME_DBL_UNLIKELY(dec->eof_hit && bc < dec->eof_pad_bits)) {
+    if (ME_DBL_UNLIKELY((dec->eof_hit || dec->marker_hit) && bc < dec->eof_pad_bits)) {
         rc = ME_DBL_ERR_TRUNCATED;
         goto done;
     }
@@ -1360,7 +1360,7 @@ static ME_DBL_NOINLINE int jdec_decode_block_4x4(me_dbl_jdec_t *dec, int comp_id
         JDEC_SKIP_AC_TAIL_REG(dec, ac_ht, k, bb, bc, ip, iend, done);
     }
 
-    if (ME_DBL_UNLIKELY(dec->eof_hit && bc < dec->eof_pad_bits)) {
+    if (ME_DBL_UNLIKELY((dec->eof_hit || dec->marker_hit) && bc < dec->eof_pad_bits)) {
         rc = ME_DBL_ERR_TRUNCATED;
         goto done;
     }
@@ -1451,7 +1451,7 @@ static ME_DBL_NOINLINE int jdec_decode_block_2x2(me_dbl_jdec_t *dec, int comp_id
         JDEC_SKIP_AC_TAIL_REG(dec, ac_ht, k, bb, bc, ip, iend, done);
     }
 
-    if (ME_DBL_UNLIKELY(dec->eof_hit && bc < dec->eof_pad_bits)) {
+    if (ME_DBL_UNLIKELY((dec->eof_hit || dec->marker_hit) && bc < dec->eof_pad_bits)) {
         rc = ME_DBL_ERR_TRUNCATED;
         goto done;
     }
@@ -1580,10 +1580,8 @@ int me_dbl_jdec_read_mcu_row(me_dbl_jdec_t *dec, uint8_t *rgb_out,
         if (dec->num_comp == 1u) {
             for (uint32_t ry = 0; ry < rows_this; ++ry) {
                 uint8_t *dst = rgb_out + ry * rgb_stride + x_base * 3u;
-                const uint8_t *yb = dec->mcu_blocks[0][(ry >> 3) * mh] + (ry & 7u) * 8u;
                 for (uint32_t rx = 0; rx < cols_this; ++rx) {
                     uint8_t g = dec->mcu_blocks[0][(ry >> 3) * mh + (rx >> 3)][(ry & 7u) * 8u + (rx & 7u)];
-                    (void)yb;
                     dst[rx * 3u + 0u] = g;
                     dst[rx * 3u + 1u] = g;
                     dst[rx * 3u + 2u] = g;
@@ -1735,6 +1733,10 @@ int me_dbl_jdec_read_mcu_row_half(me_dbl_jdec_t *dec, uint8_t *rgb_out,
     if (!dec || !rgb_out || dec->cur_mcu_row >= dec->mcu_rows) {
         if (out_rows) *out_rows = 0;
         return ME_DBL_OK;
+    }
+    if (dec->max_h > 2u || dec->max_v > 2u) {
+        if (out_rows) *out_rows = 0;
+        return ME_DBL_ERR_JPEG_UNSUP;
     }
 
     const uint32_t half_w = ((uint32_t)dec->width + 1u) >> 1;
@@ -1976,7 +1978,7 @@ int me_dbl_jdec_decode_dc_only(me_dbl_jdec_t *dec, uint8_t **out_rgb,
 
                     int k = 1;
                     JDEC_SKIP_AC_TAIL_REG(dec, ac_ht, k, bb, bc, ip, iend, fail);
-                    if (ME_DBL_UNLIKELY(dec->eof_hit && bc < dec->eof_pad_bits)) {
+                    if (ME_DBL_UNLIKELY((dec->eof_hit || dec->marker_hit) && bc < dec->eof_pad_bits)) {
                         rc = ME_DBL_ERR_TRUNCATED;
                         goto fail;
                     }
@@ -3310,6 +3312,49 @@ void me_dbl_jpeg_set_commit_hook(int (*fn)(void *ctx), void *ctx) {
     g_blend_commit_check_ctx = ctx;
 }
 
+int me_dbl_jpeg_commit_allowed(void) {
+    if (g_blend_commit_check_fn && !g_blend_commit_check_fn(g_blend_commit_check_ctx)) {
+        return 0;
+    }
+    return 1;
+}
+
+static void jenc_patch_ifd1_thumb(FILE *out_fp, const thumb_accum_t *ta,
+                                  size_t thumb_len_off, size_t thumb_data_off,
+                                  size_t thumb_max, uint8_t *resp_flags) {
+    static const int k_thumb_quals[3] = { 82, 60, 35 };
+    uint8_t thumb_rgb[ME_DBL_THUMB_W * ME_DBL_THUMB_H * 3u];
+    uint8_t thumb_jpg[ME_DBL_EXIF_THUMB_RESERVE];
+    size_t thumb_sz = 0u;
+    thumb_finalize_rgb(ta, thumb_rgb);
+
+    int trc = ME_DBL_ERR_ENCODE;
+    for (int qi = 0; qi < 3; ++qi) {
+        trc = me_dbl_jenc_encode_mem_rgb(thumb_rgb, ME_DBL_THUMB_W, ME_DBL_THUMB_H,
+                                         k_thumb_quals[qi], thumb_jpg, thumb_max, &thumb_sz);
+        if (trc == ME_DBL_OK && thumb_sz > 0u && thumb_sz <= thumb_max) {
+            break;
+        }
+    }
+    if (trc == ME_DBL_OK && thumb_sz > 0u && thumb_sz <= thumb_max) {
+        /* SOI is 2 bytes before APP1 */
+        uint64_t len_file_off = 2u + (uint64_t)thumb_len_off;
+        uint64_t data_file_off = 2u + (uint64_t)thumb_data_off;
+        uint8_t len_le[4] = {
+            (uint8_t)(thumb_sz & 0xFFu),
+            (uint8_t)((thumb_sz >> 8) & 0xFFu),
+            (uint8_t)((thumb_sz >> 16) & 0xFFu),
+            (uint8_t)((thumb_sz >> 24) & 0xFFu)
+        };
+        if (seek64_j(out_fp, len_file_off) == 0 &&
+            fwrite(len_le, 1u, 4u, out_fp) == 4u &&
+            seek64_j(out_fp, data_file_off) == 0 &&
+            fwrite(thumb_jpg, 1u, thumb_sz, out_fp) == thumb_sz) {
+            *resp_flags |= ME_DBL_RFLAG_THUMB_REBUILT;
+        }
+    }
+}
+
 /* =========================================================================
  * Public: Full Streaming 2-Shot JPEG Blend + EXIF/ICC + 160x120 Thumbnail
  * ========================================================================= */
@@ -3323,7 +3368,7 @@ int me_dbl_blend_2shot_files(const char *path1, const char *path2,
     if (quality == 0u) quality = ME_DBL_DEFAULT_QUALITY;
     if (quality > 100u) quality = 100u;
 
-    /* Pin blend/encode worker thread to CPU 2 (CPUs 0..1 for decoders, never CPU 3) */
+    /* Pin blend/encode coordinator thread to CPU 2 (CPUs 0..1 for decoders, never CPU 3) */
     pin_current_thread_cpu(2);
 
     /* 1. Scan EXIF/ICC/MPF metadata of Shot #1 & Shot #2 */
@@ -3378,7 +3423,7 @@ int me_dbl_blend_2shot_files(const char *path1, const char *path2,
     uint32_t strip_h = ycbcr_422_fast ? 8u : lcm_u32(dec1.mcu_h, dec2.mcu_h);
     if (strip_h < 8u) strip_h = 8u;
 
-    /* Enforce strict < 4 MiB streaming working-memory ceiling even for malformed inputs */
+    /* Enforce strict < 4 MiB streaming working-memory ceiling even for adversarial inputs */
     int threaded = ((flags & ME_DBL_BFLAG_SINGLE_THREAD) == 0u && height >= strip_h * 2u);
     uint64_t strip_bytes = ycbcr_422_fast
         ? ((uint64_t)dec1.mcu_cols * 256ULL)
@@ -3585,34 +3630,7 @@ int me_dbl_blend_2shot_files(const char *path1, const char *path2,
 
     /* 7. Regenerate & patch fresh 160x120 blended JPEG thumbnail into APP1 IFD1 */
     if (rc == ME_DBL_OK && want_exif && ta) {
-        uint8_t thumb_rgb[ME_DBL_THUMB_W * ME_DBL_THUMB_H * 3u];
-        uint8_t thumb_jpg[ME_DBL_EXIF_THUMB_RESERVE];
-        size_t thumb_sz = 0;
-        thumb_finalize_rgb(ta, thumb_rgb);
-
-        int trc = me_dbl_jenc_encode_mem_rgb(thumb_rgb, ME_DBL_THUMB_W, ME_DBL_THUMB_H,
-                                             82, thumb_jpg, thumb_max, &thumb_sz);
-        if (trc != ME_DBL_OK) {
-            trc = me_dbl_jenc_encode_mem_rgb(thumb_rgb, ME_DBL_THUMB_W, ME_DBL_THUMB_H,
-                                             60, thumb_jpg, thumb_max, &thumb_sz);
-        }
-        if (trc == ME_DBL_OK && thumb_sz > 0u && thumb_sz <= thumb_max) {
-            /* SOI is 2 bytes before APP1 */
-            uint64_t len_file_off = 2u + (uint64_t)thumb_len_off;
-            uint64_t data_file_off = 2u + (uint64_t)thumb_data_off;
-            uint8_t len_le[4] = {
-                (uint8_t)(thumb_sz & 0xFFu),
-                (uint8_t)((thumb_sz >> 8) & 0xFFu),
-                (uint8_t)((thumb_sz >> 16) & 0xFFu),
-                (uint8_t)((thumb_sz >> 24) & 0xFFu)
-            };
-            if (seek64_j(out_fp, len_file_off) == 0 &&
-                fwrite(len_le, 1u, 4u, out_fp) == 4u &&
-                seek64_j(out_fp, data_file_off) == 0 &&
-                fwrite(thumb_jpg, 1u, thumb_sz, out_fp) == thumb_sz) {
-                resp_flags |= ME_DBL_RFLAG_THUMB_REBUILT;
-            }
-        }
+        jenc_patch_ifd1_thumb(out_fp, ta, thumb_len_off, thumb_data_off, thumb_max, &resp_flags);
     }
 
     uint64_t total_out = 0;
@@ -3656,5 +3674,142 @@ cleanup_decs:
 cleanup_exif:
     me_dbl_exif_free(&exif1);
     me_dbl_exif_free(&exif2);
+    return rc;
+}
+
+int me_dbl_jenc_write_rgb_file(const uint8_t *rgb, uint32_t width, uint32_t height,
+                               uint32_t stride, const char *out_path,
+                               uint8_t quality, uint32_t flags,
+                               const me_dbl_exif_info_t *exif,
+                               me_dbl_encode_result_t *res) {
+    if (!rgb || !out_path || width == 0u || height == 0u ||
+        width > 16384u || height > 16384u || stride < width * 3u) {
+        return ME_DBL_ERR_BAD_REQ;
+    }
+    if (quality == 0u) quality = ME_DBL_RAW_THUMB_DEFAULT_QUALITY;
+    if (quality > 100u) quality = 100u;
+
+    char tmp_path[ME_DBL_PATH_MAX + 8u];
+    size_t out_path_len = strlen(out_path);
+    if (out_path_len == 0u || out_path_len >= ME_DBL_PATH_MAX) {
+        return ME_DBL_ERR_BAD_REQ;
+    }
+    memcpy(tmp_path, out_path, out_path_len);
+    memcpy(tmp_path + out_path_len, ".tmp", 5u);
+
+    int want_exif = (exif != NULL && (flags & ME_DBL_RTFLAG_NO_EXIF) == 0u);
+    uint8_t *app1_buf = NULL;
+    size_t app1_len = 0, thumb_len_off = 0, thumb_data_off = 0, thumb_max = 0;
+    uint8_t resp_flags = 0u;
+    int rc = ME_DBL_OK;
+
+    if (want_exif) {
+        app1_buf = (uint8_t *)malloc(ME_DBL_EXIF_THUMB_RESERVE + 4096u);
+        if (!app1_buf) return ME_DBL_ERR_NOMEM;
+        rc = me_dbl_exif_build_app1(exif, (uint16_t)width, (uint16_t)height,
+                                    app1_buf, ME_DBL_EXIF_THUMB_RESERVE + 4096u,
+                                    &app1_len, &thumb_len_off, &thumb_data_off, &thumb_max);
+        if (rc != ME_DBL_OK) {
+            free(app1_buf);
+            return rc;
+        }
+        resp_flags |= ME_DBL_RFLAG_EXIF_COPIED;
+    }
+
+    thumb_accum_t *ta = want_exif ? (thumb_accum_t *)calloc(1u, sizeof(thumb_accum_t)) : NULL;
+    uint8_t *enc_io = (uint8_t *)malloc(ME_DBL_JDEC_IO_BUF_SIZE);
+    if ((want_exif && !ta) || !enc_io) {
+        free(ta);
+        free(enc_io);
+        free(app1_buf);
+        return ME_DBL_ERR_NOMEM;
+    }
+    if (ta) {
+        ta->src_w = width;
+        ta->src_h = height;
+    }
+
+    FILE *out_fp = fopen(tmp_path, "w+b");
+    if (!out_fp) {
+        free(ta);
+        free(enc_io);
+        free(app1_buf);
+        return ME_DBL_ERR_IO;
+    }
+
+    me_dbl_jenc_t enc;
+    memset(&enc, 0, sizeof(enc));
+    enc.fp = out_fp;
+    enc.io_buf = enc_io;
+    enc.width = width;
+    enc.height = height;
+    enc.is_444 = (flags & ME_DBL_RTFLAG_SUBSAMPLE_444) ? 1 : 0;
+    jenc_init_tables(&enc, (int)quality);
+    jenc_write_headers(&enc, app1_buf, app1_len, want_exif ? exif : NULL);
+
+    for (uint32_t y = 0u; y < height; y += 8u) {
+        uint32_t slice = (y + 8u <= height) ? 8u : (height - y);
+        const uint8_t *row_ptr = rgb + (size_t)y * (size_t)stride;
+        if (ta) {
+            thumb_accum_rows(ta, row_ptr, stride, y, slice);
+        }
+        jenc_encode_8rows(&enc, row_ptr, stride, slice);
+        if (enc.io_err) {
+            rc = ME_DBL_ERR_ENCODE;
+            break;
+        }
+        if (g_blend_commit_check_fn && !g_blend_commit_check_fn(g_blend_commit_check_ctx)) {
+            rc = ME_DBL_ERR_IO;
+            break;
+        }
+    }
+
+    if (rc == ME_DBL_OK) {
+        jenc_flush_bits(&enc);
+        jenc_put_byte(&enc, 0xFFu);
+        jenc_put_byte(&enc, 0xD9u);
+        jenc_flush_io(&enc);
+        if (enc.io_err) rc = ME_DBL_ERR_ENCODE;
+    }
+
+    if (rc == ME_DBL_OK && want_exif && ta) {
+        jenc_patch_ifd1_thumb(out_fp, ta, thumb_len_off, thumb_data_off, thumb_max, &resp_flags);
+    }
+
+    uint64_t total_out = 0u;
+    if (rc == ME_DBL_OK) {
+        if (fflush(out_fp) != 0) rc = ME_DBL_ERR_IO;
+        else total_out = file_size64_j(out_fp);
+    }
+
+    if (fclose(out_fp) != 0 && rc == ME_DBL_OK) rc = ME_DBL_ERR_IO;
+    if (rc == ME_DBL_OK && g_blend_commit_check_fn &&
+        !g_blend_commit_check_fn(g_blend_commit_check_ctx)) {
+        rc = ME_DBL_ERR_IO;
+    }
+
+    if (rc == ME_DBL_OK) {
+#if defined(_WIN32)
+        remove(out_path);
+#endif
+        if (rename(tmp_path, out_path) != 0) {
+            remove(tmp_path);
+            rc = ME_DBL_ERR_IO;
+        } else if (res) {
+            size_t enc_mem = ME_DBL_JDEC_IO_BUF_SIZE +
+                             (want_exif ? (sizeof(thumb_accum_t) + ME_DBL_EXIF_THUMB_RESERVE + 4096u) : 0u);
+            res->out_bytes = (uint32_t)(total_out <= 0xFFFFFFFFu ? total_out : 0xFFFFFFFFu);
+            res->width = (uint16_t)width;
+            res->height = (uint16_t)height;
+            res->resp_flags = resp_flags;
+            res->peak_mem_kb = (uint32_t)((enc_mem + 1023u) / 1024u);
+        }
+    } else {
+        remove(tmp_path);
+    }
+
+    free(ta);
+    free(enc_io);
+    free(app1_buf);
     return rc;
 }

@@ -91,7 +91,7 @@ Tier 1 APP2 MPF 预览 (~30 ms) -> Tier 2 4x4 半 IDCT -> Tier 3 全尺寸解码
 
 ## 源码布局与验证边界
 
-- **原生源码目录**：[`native/double-exposure/`](../../native/double-exposure/README.md)（含 `me_dbl_proto.h`、`ap/me_dbl_{ap,banner,ghost}.{c,h}`、`daemon/me_dbl_{daemon,exif,ghost_render,jpeg}.{c,h}`、`daemon/build_me_dbl_daemon.py`、`reference-layout.json`）。
+- **原生源码目录**：[`native/double-exposure/`](../../native/double-exposure/README.md)（含 `me_dbl_proto.h`、`ap/me_dbl_{ap,banner,ghost}.{c,h}`、`daemon/me_dbl_{daemon,exif,ghost_render,jpeg,raw_thumb}.{c,h}`、`daemon/build_me_dbl_daemon.py`、`reference-layout.json`；守护进程同时为[方法 23（机内 RAW 视频）](../23-internal-raw-video-cinemadng-sraw/README.md)提供 1296×864 相册预览卡片渲染服务）。
 - **验证范围**：
   - 宿主与实拍 33 MP JPEG 基准测试通过（`7008×4672` 2-Shot 流式合成峰值工作内存 `~1.4 MiB`，Tier 1 MPF 重影渲染 `~30 ms`，4 模式 ARM64 NEON 逐像素一致，支持精简 `--no-log` 守护进程构建）。
   - AP 侧 2× ASLR Unicorn 回归验证通过（覆盖 `MID 499` Group `0x05` 菜单与 34×14 UXC、连拍/格式/B 门定时器互斥、LCD/EVF 全 DISP 白名单与 6 参 EVF 硬件缩放、非阻塞 OSD 状态胶囊及与屏幕校色共存、`sidb`/`DcfNamer` 更新与回放长按删除键）。

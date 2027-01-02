@@ -2,15 +2,15 @@
  * me_dbl_daemon.c — Standalone AP Linux Daemon & Host CLI for A7M4 Double Exposure
  *
  * AP Linux Daemon Mode (default on Linux/AArch64):
- * - Unix domain socket `/tmp_wbshd/me_dbl.sock` (overridable via `--sock <path>`)
- * - `poll` + `accept` => 0 Hz idle CPU
- * - `nice(+10)` + `sched_setaffinity` pinned to CPUs 0..2 (never touches RT CPU 3!)
- * - Clean `SIGTERM`/`SIGINT`/`SIGPIPE` handling & stale socket unlink on startup
+ *   - Unix domain socket `/tmp_wbshd/me_dbl.sock` (overridable via `--sock <path>`)
+ *   - `poll()` + `accept()` => 0 Hz idle CPU
+ *   - `nice(+10)` + `sched_setaffinity` pinned to CPUs 0..2 (never touches RT CPU 3!)
+ *   - Clean `SIGTERM`/`SIGINT`/`SIGPIPE` handling & stale socket unlink on startup
  *
  * CLI Mode (works on BOTH Linux & Windows host binary for deterministic testing):
- * me_dbl_daemon ping
- * me_dbl_daemon ghost <in.jpg> <out.bin> [alpha] [flags]
- * me_dbl_daemon blend <in1.jpg> <in2.jpg> <out.jpg> <mode:1..4> [quality] [flags]
+ *   me_dbl_daemon ping
+ *   me_dbl_daemon ghost <in.jpg> <out.bin> [alpha] [flags]
+ *   me_dbl_daemon blend <in1.jpg> <in2.jpg> <out.jpg> <mode:1..4> [quality] [flags]
  */
 #if !defined(_WIN32)
 #define _GNU_SOURCE
@@ -19,6 +19,7 @@
 #include "../me_dbl_proto.h"
 #include "me_dbl_ghost_render.h"
 #include "me_dbl_jpeg.h"
+#include "me_dbl_raw_thumb.h"
 
 #include <stdarg.h>
 #include <stddef.h>
@@ -30,9 +31,11 @@
 
 #if !defined(_WIN32)
 #include <errno.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <sched.h>
 #include <signal.h>
+#include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
@@ -47,10 +50,10 @@
 static uint32_t g_ghost_gen = 0u;
 static int g_no_log = 0;
 
-#define ME_DBL_STAGE_OUT_TMP  ME_DBL_STAGE_OUT ".tmp"
-#define ME_DBL_GHOST_BIN_TMP  ME_DBL_GHOST_BIN ".tmp"
-
-extern void me_dbl_jpeg_set_commit_hook(int (*fn)(void *ctx), void *ctx);
+#define ME_DBL_STAGE_OUT_TMP     ME_DBL_STAGE_OUT ".tmp"
+#define ME_DBL_GHOST_BIN_TMP     ME_DBL_GHOST_BIN ".tmp"
+#define ME_DBL_RAW_THUMB_OUT_TMP ME_DBL_RAW_THUMB_OUT ".tmp"
+#define ME_DBL_LOCK_PATH         "/tmp_wbshd/me_dbl_daemon.lock"
 
 static uint64_t monotonic_ms(void) {
 #if !defined(_WIN32)
@@ -313,6 +316,26 @@ static void handle_rpc_req(const me_dbl_req_t *req, me_dbl_resp_t *resp) {
             break;
         }
 
+        case ME_DBL_OP_RAW_THUMB: {
+            if (!path_is_safe(req->path1) || !path_is_safe(req->out_path)) {
+                resp->status = ME_DBL_ERR_BAD_REQ;
+                break;
+            }
+            me_dbl_raw_thumb_result_t rtres;
+            int rc = me_dbl_render_raw_thumb_file(req->path1, req->out_path,
+                                                  req->quality, req->flags, &rtres);
+            resp->status = rc;
+            if (rc == ME_DBL_OK) {
+                resp->out_bytes = rtres.out_bytes;
+                resp->out_width = rtres.width;
+                resp->out_height = rtres.height;
+                resp->exif_orient = 1u;
+                resp->flags = rtres.resp_flags;
+                resp->peak_mem_kb = rtres.peak_mem_kb;
+            }
+            break;
+        }
+
         default:
             resp->status = ME_DBL_ERR_BAD_OP;
             break;
@@ -333,7 +356,7 @@ static char g_active_tmp_path[ME_DBL_PATH_MAX + 8u];
 static void on_stop_signal(int sig) {
     (void)sig;
     g_stop_flag = 1;
-    /* unlink is POSIX async-signal-safe: ensure no stale 15-25 MiB .tmp survives SIGTERM/SIGINT */
+    /* unlink() is POSIX async-signal-safe: ensure no stale 15-25 MiB .tmp survives SIGTERM/SIGINT */
     (void)unlink(ME_DBL_STAGE_OUT_TMP);
     if (g_active_tmp_valid) {
         (void)unlink(g_active_tmp_path);
@@ -450,12 +473,40 @@ static int write_full_fd(int fd, const void *buf, size_t n) {
     return 0;
 }
 
+static int acquire_daemon_lock(const char *sock_path) {
+    char lock_buf[ME_DBL_PATH_MAX + 16u];
+    const char *lock_path = ME_DBL_LOCK_PATH;
+    if (sock_path && strcmp(sock_path, ME_DBL_SOCK_PATH) != 0) {
+        size_t slen = strlen(sock_path);
+        if (slen > 0u && slen + 5u < sizeof(lock_buf)) {
+            memcpy(lock_buf, sock_path, slen);
+            memcpy(lock_buf + slen, ".lock", 6u);
+            lock_path = lock_buf;
+        }
+    }
+    int fd = open(lock_path, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (fd < 0) return -errno;
+    if (flock(fd, LOCK_EX | LOCK_NB) < 0) {
+        int err = -errno;
+        close(fd);
+        return err;
+    }
+    return fd;
+}
+
 static int run_unix_daemon(const char *sock_path) {
     configure_ap_process_policy();
+
+    int lock_fd = acquire_daemon_lock(sock_path);
+    if (lock_fd < 0) {
+        log_msg("another me_dbl_daemon instance is already running (lock rc=%d)", lock_fd);
+        return 1;
+    }
 
     int srv = socket(AF_UNIX, SOCK_STREAM, 0);
     if (srv < 0) {
         log_msg("socket() failed (errno=%d)", errno);
+        close(lock_fd);
         return 1;
     }
 
@@ -465,6 +516,7 @@ static int run_unix_daemon(const char *sock_path) {
     if (strlen(sock_path) >= sizeof(addr.sun_path)) {
         log_msg("socket path too long");
         close(srv);
+        close(lock_fd);
         return 1;
     }
     strcpy(addr.sun_path, sock_path);
@@ -473,10 +525,12 @@ static int run_unix_daemon(const char *sock_path) {
     (void)unlink(sock_path);
     (void)unlink(ME_DBL_STAGE_OUT_TMP);
     (void)unlink(ME_DBL_GHOST_BIN_TMP);
+    (void)unlink(ME_DBL_RAW_THUMB_OUT_TMP);
 
     if (bind(srv, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
         log_msg("bind(%s) failed (errno=%d)", sock_path, errno);
         close(srv);
+        close(lock_fd);
         return 1;
     }
     (void)chmod(sock_path, 0666);
@@ -485,9 +539,18 @@ static int run_unix_daemon(const char *sock_path) {
         log_msg("listen(%s) failed (errno=%d)", sock_path, errno);
         close(srv);
         (void)unlink(sock_path);
+        close(lock_fd);
         return 1;
     }
     log_msg("listening on %s", sock_path);
+
+    sigset_t stop_mask, orig_mask;
+    sigemptyset(&stop_mask);
+    sigaddset(&stop_mask, SIGTERM);
+    sigaddset(&stop_mask, SIGINT);
+
+    uint32_t err_streak = 0u;
+    int fatal_err = 0;
 
     while (!g_stop_flag) {
         struct pollfd pfd;
@@ -495,19 +558,47 @@ static int run_unix_daemon(const char *sock_path) {
         pfd.events = POLLIN;
         pfd.revents = 0;
 
-        /* Blocking poll with infinite timeout = 0 Hz idle CPU */
-        int pr = poll(&pfd, 1, -1);
+        /* Block SIGTERM/SIGINT across g_stop_flag check -> ppoll() so signals can never
+         * be lost before sleeping while preserving true 0 Hz idle CPU. */
+        (void)sigprocmask(SIG_BLOCK, &stop_mask, &orig_mask);
+        if (g_stop_flag) {
+            (void)sigprocmask(SIG_SETMASK, &orig_mask, NULL);
+            break;
+        }
+        int pr = ppoll(&pfd, 1, NULL, &orig_mask);
+        int saved_errno = errno;
+        (void)sigprocmask(SIG_SETMASK, &orig_mask, NULL);
+
         if (pr < 0) {
-            if (errno == EINTR) continue;
+            if (saved_errno == EINTR) continue;
+            log_msg("ppoll() failed (errno=%d)", saved_errno);
+            fatal_err = 1;
+            break;
+        }
+        if ((pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
+            log_msg("listen socket error revents=%u", (unsigned)pfd.revents);
+            fatal_err = 1;
             break;
         }
         if ((pfd.revents & POLLIN) == 0) continue;
 
         int cli = accept(srv, NULL, NULL);
         if (cli < 0) {
-            if (errno == EINTR) continue;
+            int ae = errno;
+            if (ae == EINTR || ae == EAGAIN || ae == EWOULDBLOCK || ae == ECONNABORTED) {
+                continue;
+            }
+            err_streak++;
+            log_msg("accept() failed (errno=%d, streak=%u)", ae, err_streak);
+            if (ae == EBADF || ae == EINVAL || ae == ENOTSOCK || err_streak >= 8u) {
+                fatal_err = 1;
+                break;
+            }
+            struct timespec backoff = { 0, 100000000L }; /* 100 ms backoff */
+            (void)nanosleep(&backoff, NULL);
             continue;
         }
+        err_streak = 0u;
 
         /* Bound client I/O stalls so broken peers cannot hang the daemon */
         struct timeval tv;
@@ -520,12 +611,15 @@ static int run_unix_daemon(const char *sock_path) {
         me_dbl_resp_t resp;
         if (read_full_fd(cli, &req, sizeof(req)) == 0) {
             int track_tmp = ((req.opcode == ME_DBL_OP_BLEND_2SHOT ||
-                              req.opcode == ME_DBL_OP_RENDER_GHOST) &&
+                              req.opcode == ME_DBL_OP_RENDER_GHOST ||
+                              req.opcode == ME_DBL_OP_RAW_THUMB) &&
                              path_is_safe(req.out_path));
             if (track_tmp) {
                 set_active_tmp_path(req.out_path);
             }
-            if (req.opcode == ME_DBL_OP_BLEND_2SHOT) {
+            if (req.opcode == ME_DBL_OP_BLEND_2SHOT ||
+                req.opcode == ME_DBL_OP_RENDER_GHOST ||
+                req.opcode == ME_DBL_OP_RAW_THUMB) {
                 me_dbl_jpeg_set_commit_hook(unix_client_is_alive, &cli);
             }
             handle_rpc_req(&req, &resp);
@@ -537,9 +631,12 @@ static int run_unix_daemon(const char *sock_path) {
             log_msg("rpc op=%u seq=%u status=%d ms=%u bytes=%u",
                     (unsigned)resp.opcode, resp.seq, resp.status, resp.elapsed_ms, resp.out_bytes);
             int wrc = write_full_fd(cli, &resp, sizeof(resp));
-            if (wrc != 0 && req.opcode == ME_DBL_OP_BLEND_2SHOT &&
+            if (wrc != 0 &&
+                (req.opcode == ME_DBL_OP_BLEND_2SHOT ||
+                 req.opcode == ME_DBL_OP_RENDER_GHOST ||
+                 req.opcode == ME_DBL_OP_RAW_THUMB) &&
                 resp.status == ME_DBL_OK && path_is_safe(req.out_path)) {
-                /* Client disconnected between rename and response write: remove orphan output */
+                /* Client disconnected between rename() and response write: remove orphan output */
                 (void)unlink(req.out_path);
             }
         }
@@ -557,9 +654,11 @@ static int run_unix_daemon(const char *sock_path) {
     log_msg("exiting cleanly on signal");
     (void)unlink(ME_DBL_STAGE_OUT_TMP);
     (void)unlink(ME_DBL_GHOST_BIN_TMP);
+    (void)unlink(ME_DBL_RAW_THUMB_OUT_TMP);
     close(srv);
     (void)unlink(sock_path);
-    return 0;
+    close(lock_fd);
+    return fatal_err ? 1 : 0;
 }
 #endif
 
@@ -607,7 +706,9 @@ static void print_usage(const char *prog) {
     mb_puts(&b, prog);
     mb_puts(&b, " [--no-log] ghost <in.jpg> <out.bin> [alpha] [flags]\n  ");
     mb_puts(&b, prog);
-    mb_puts(&b, " [--no-log] blend <in1.jpg> <in2.jpg> <out.jpg> <mode:1..4> [quality] [flags]\n");
+    mb_puts(&b, " [--no-log] blend <in1.jpg> <in2.jpg> <out.jpg> <mode:1..4> [quality] [flags]\n  ");
+    mb_puts(&b, prog);
+    mb_puts(&b, " [--no-log] rawthumb <in.bin> <out.jpg> [quality] [flags]\n");
     write_stream_all(1, b.p, b.len);
 #endif
 }
@@ -696,6 +797,17 @@ int main(int argc, char **argv) {
         req.mode = (uint8_t)parse_u32(cargv[4]);
         req.quality = (rem >= 6) ? (uint8_t)parse_u32(cargv[5]) : ME_DBL_DEFAULT_QUALITY;
         req.flags = (rem >= 7) ? parse_u32(cargv[6]) : 0u;
+        handle_rpc_req(&req, &resp);
+        print_resp_json(&resp);
+        return resp.status == ME_DBL_OK ? 0 : 1;
+    }
+
+    if (strcmp(cmd, "rawthumb") == 0 && rem >= 3) {
+        req.opcode = ME_DBL_OP_RAW_THUMB;
+        copy_path(req.path1, cargv[1]);
+        copy_path(req.out_path, cargv[2]);
+        req.quality = (rem >= 4) ? (uint8_t)parse_u32(cargv[3]) : ME_DBL_RAW_THUMB_DEFAULT_QUALITY;
+        req.flags = (rem >= 5) ? parse_u32(cargv[4]) : 0u;
         handle_rpc_req(&req, &resp);
         print_resp_json(&resp);
         return resp.status == ME_DBL_OK ? 0 : 1;

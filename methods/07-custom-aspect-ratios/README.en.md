@@ -24,7 +24,7 @@ The capture chain also includes [frozen-ratio inheritance for task copies](../..
 | RAW | Original image area retained; the JPEG in RAW+JPEG uses the selected crop |
 | Face/eye-priority AF | JPEG and RAW+JPEG retain the selected custom crop with AF enabled; RAW keeps its original frame |
 | Automatic review | Centered display with side or top/bottom bars without a histogram; the maintainer confirmed the RAW+JPEG stretch fix |
-| In-camera album | Custom-ratio JPEG / RAW+JPEG photos support magnified playback using their actual cropped dimensions |
+| In-camera album | Custom-ratio JPEG / RAW+JPEG photos support magnified playback and accurate in-camera trimming ([`trim_aspect_ap.c`](../../native/aspect-playback/trim_aspect_ap.c), fixes Issue #144) using their actual cropped dimensions |
 | Labels and Fn icons | Display the selected custom ratio |
 | Aspect-ratio selection page | Preview follows the highlighted option; confirmation applies it, cancellation returns to the saved selection |
 | Fn menu and shooting view | Show the mask for the selected ratio |

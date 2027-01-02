@@ -91,7 +91,7 @@ Preserves EXIF/ICC, strips stale MPF, rebuilds 160x120 thumbnail, atomic write"]
 
 ## Source Layout & Validation Scope
 
-- **Native source**: [`native/double-exposure/`](../../native/double-exposure/README.md) (`me_dbl_proto.h`, `ap/me_dbl_{ap,banner,ghost}.{c,h}`, `daemon/me_dbl_{daemon,exif,ghost_render,jpeg}.{c,h}`, `daemon/build_me_dbl_daemon.py`, `reference-layout.json`).
+- **Native source**: [`native/double-exposure/`](../../native/double-exposure/README.md) (`me_dbl_proto.h`, `ap/me_dbl_{ap,banner,ghost}.{c,h}`, `daemon/me_dbl_{daemon,exif,ghost_render,jpeg,raw_thumb}.{c,h}`, `daemon/build_me_dbl_daemon.py`, `reference-layout.json`; the daemon also co-hosts 1296×864 Playback preview card rendering for [Method 23: Internal RAW Video](../23-internal-raw-video-cinemadng-sraw/README.en.md)).
 - **Validation**:
   - Host & 33 MP real-photo JPEG benchmarks pass (`~1.4 MiB` peak working RAM at `7008×4672`, `~30 ms` Tier-1 MPF ghost render, bit-exact 4-mode ARM64 NEON parity, plus `--no-log` production daemon build audit).
   - Dual-ASLR AP Unicorn regressions pass across `MID 499` (`Group 0x05`) and 34×14 UXC strings, burst/format/Bulb Timer interlocks, full LCD/EVF DISP allowlists with 6-arg EVF scaling, OSD status pill & LCD Calibration coexistence, `sidb`/`DcfNamer` registration, and Playback Delete long-press.

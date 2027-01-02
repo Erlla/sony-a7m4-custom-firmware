@@ -80,6 +80,8 @@ X:/SONY_RAW/
 ```
 
 > **使用与介质建议**：
+> - **白平衡元数据与防撕裂加固**：[`cdng_wb_meta.c`](../../native/cinemadng-raw-video/cdng_wb_meta.c) 覆盖全部 16 种索尼白平衡模式（手动色温/滤光片、9 档预设、CWB 1–3 与 AWB），实时向 `.SRAW v3` 文件头/帧头与 `.DNG` 写入准确色温 Kelvin 及 AB/GM 偏移；1-VD 防撕裂采用 `Pre-DMA 1500 us` 帧龄守卫消除剧烈运动画面撕裂；Table-2 16B 修复确保将 `RAW视频分辨率` 与 `RAW视频帧率` 添加至「我的菜单」时名称与条目完全准确。
+> - **回放预览缩略图与联动删除 RAW 文件夹**：每次录制完成后，[`raw_thumb_ap.c`](../../native/cinemadng-raw-video/raw_thumb_ap.c) 通过守护进程 [`me_dbl_raw_thumb.c`](../../native/double-exposure/daemon/me_dbl_raw_thumb.c) 在后台零阻塞生成一张 **1296×864（16 px MCU 对齐，无底部紫线）** 预览 JPEG 并注册进原厂 DCF/SIDB 相册，在画面左侧无遮挡区域展示分辨率、帧率、时长、色温、格式与掉帧标记；在相册回放中**删除该 RAW 预览缩略图时，自动联动删除对应的 `X:/SONY_RAW/CDNGxxxx/` 视频文件夹**。
 > - **双卡槽录制目标选择（插槽 1 / 插槽 2 / USB SSD）**：[`cdng_ap_bridge.c`](../../native/cinemadng-raw-video/cdng_ap_bridge.c) 自动读取机身原厂「摄像媒体设置」（`native_movie_rec_media_get`，`0x28f54c0`），透明支持录制至 **插槽 1（CFexpress Type A / SD）**、**插槽 2（SD）** 或被接管的 **USB-C SSD**，并在 exFAT Route B 遇空间不足（`ENOSPC`）时安全排空收尾；
 > - **开启互锁与关闭自动还原**：开启 `RAW视频` 时，[`cdng_menu_hooks.c`](../../native/cinemadng-raw-video/cdng_menu_hooks.c) 与 [`cdng_ap_bridge.c`](../../native/cinemadng-raw-video/cdng_ap_bridge.c) 自动将开启前全部常规视频与 S&Q 格式/帧率/代理/APS-C 配置原子快照至 `/setting/cdng_prev.bin`（`'CDPR'` 校验），同时实时置灰锁定 `文件格式 (MID 34)`、动态影像设置、S&Q、代理与 APS-C 菜单项；关闭 `RAW视频` 后自动无损恢复原厂或自定义视频格式（不再重置回默认 XAVC S 4K），并严格保持原厂 MenuDB `0x03eb07a0` 表字节一致。
 > - **2.3K 24/25/30p DNG** 或 **2.3K–3.5K RDC6 SRAW**：CFexpress Type A 或外置 10 Gbps USB-C SSD（[方法 19](../19-usb-ssd-recording/README.md)）均有充足裕度；

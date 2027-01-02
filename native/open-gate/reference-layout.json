@@ -608,7 +608,14 @@
       "stream_rx_va": "0x02af0000..0x02b00000",
       "payload_rom_va": "0x01048000",
       "bss_va": "0x01566000",
-      "mlut_hooks_count": 10,
+      "mlut_hooks_count": 15,
+      "mlut_smp_and_sq_color_hooks": {
+        "0x00a93856": "k60_mlut_preserve_37b0_bridge (dual-core SyncTask vs Task160 Dekker drain)",
+        "0x00a252ce": "k60_mlut_reset_bridge (k60_mlut_on_reset)",
+        "0x00a940dc": "k60_mlut_vfx_close_bridge (k60_mlut_close_enter)",
+        "0x00a94aca": "k60_mlut_vfx_xfer_close_bridge (k60_mlut_close_leave)",
+        "0x0023195a": "k60_isp_color_mutex_bridge (Movie <-> S&Q color stacking & 50% split-LUT fix)"
+      },
       "hs58k_frontend_hooks_count": 10,
       "hs58k_pipeline_hooks_count": 32,
       "sources": [

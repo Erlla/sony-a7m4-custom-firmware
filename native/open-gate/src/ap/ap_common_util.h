@@ -32,9 +32,10 @@ __attribute__((visibility("hidden"))) long     cdng_sys4(long nr, long a0, long 
 __attribute__((visibility("hidden"))) long     cdng_sys6(long nr, long a0, long a1, long a2, long a3, long a4, long a5);
 __attribute__((visibility("hidden"))) uint64_t cdng_rd64(const uint8_t *p);
 __attribute__((visibility("hidden"))) void     cdng_wr64(uint8_t *p, uint64_t v);
-__attribute__((visibility("hidden"))) void     cdng_fast_bzero(void *dst, size_t n);
 __attribute__((visibility("hidden"))) void     cdng_fast_copy(void *dst_v, const void *src_v, size_t n);
 __attribute__((visibility("hidden"))) uint64_t cdng_monotonic_us(void);
+__attribute__((visibility("hidden"))) void     cdng_uipc_dmm_free_ex(uint32_t reply_qid, uint32_t handle, uint16_t flag16);
+#define cdng_fast_bzero cdng_bzero
 void     ap_tick_set_dt_ms(uint32_t dt_ms);
 uint32_t ap_tick_dt_ms(void);
 void     ap_tmpfs_poll_begin(int any_enabled, int suspended);

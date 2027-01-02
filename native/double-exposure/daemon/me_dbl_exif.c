@@ -677,6 +677,21 @@ static void ifd_add_rat_buf(tiff_ifd_list_t *l, uint16_t tag, uint16_t typ, cons
     it->ext_len = 8u;
 }
 
+static void ifd_add_undef_buf(tiff_ifd_list_t *l, uint16_t tag, const uint8_t *ptr, size_t len) {
+    if (!ptr || len == 0u || l->count >= 24u) return;
+    tiff_tag_item_t *it = &l->items[l->count++];
+    memset(it, 0, sizeof(*it));
+    it->tag = tag;
+    it->typ = 7u;
+    it->count = (uint32_t)len;
+    if (len <= 4u) {
+        memcpy(it->inline_val, ptr, len);
+    } else {
+        it->ext_ptr = ptr;
+        it->ext_len = len;
+    }
+}
+
 static int serialize_ifd(const tiff_ifd_list_t *l, uint8_t *tiff, size_t tiff_cap,
                          size_t *cursor, uint32_t next_ifd_off,
                          size_t *out_next_ifd_field_pos,
@@ -768,6 +783,7 @@ int me_dbl_exif_build_app1(const me_dbl_exif_info_t *src,
     /* Build IFD0 in strictly ascending tag order */
     tiff_ifd_list_t ifd0;
     memset(&ifd0, 0, sizeof(ifd0));
+    if (src->image_description[0]) ifd_add_ascii(&ifd0, 0x010Eu, src->image_description);
     if (src->make[0])     ifd_add_ascii(&ifd0, 0x010Fu, src->make);
     if (src->model[0])    ifd_add_ascii(&ifd0, 0x0110u, src->model);
     ifd_add_short(&ifd0, 0x0112u, orient);
@@ -780,6 +796,17 @@ int me_dbl_exif_build_app1(const me_dbl_exif_info_t *src,
     ifd_add_short(&ifd0, 0x0213u, src->has_ycbcr_pos ? src->ycbcr_pos : 2u);
     if (src->copyright[0]) ifd_add_ascii(&ifd0, 0x8298u, src->copyright);
     ifd_add_long(&ifd0, 0x8769u, 0u, 1); /* patched to ExifIFD offset */
+
+    /* UserComment (0x9286): 8-byte "ASCII\0\0\0" encoding header + ASCII payload */
+    uint8_t ucomment_buf[8u + sizeof(src->user_comment)];
+    size_t ucomment_len = 0u;
+    if (src->user_comment[0]) {
+        memcpy(ucomment_buf, "ASCII\0\0\0", 8u);
+        size_t slen = strlen(src->user_comment);
+        if (slen >= sizeof(src->user_comment)) slen = sizeof(src->user_comment) - 1u;
+        memcpy(ucomment_buf + 8u, src->user_comment, slen);
+        ucomment_len = 8u + slen;
+    }
 
     /* Build ExifIFD in strictly ascending tag order */
     tiff_ifd_list_t exif_ifd;
@@ -794,6 +821,7 @@ int me_dbl_exif_build_app1(const me_dbl_exif_info_t *src,
     if (src->exp_bias.present)      ifd_add_rat_buf(&exif_ifd, 0x9204u, 10u, r_bias);
     if (src->has_metering_mode)     ifd_add_short(&exif_ifd, 0x9207u, src->metering_mode);
     if (src->focal_length.present)  ifd_add_rat_buf(&exif_ifd, 0x920Au, 5u, r_fl);
+    if (ucomment_len > 0u)          ifd_add_undef_buf(&exif_ifd, 0x9286u, ucomment_buf, ucomment_len);
     ifd_add_short(&exif_ifd, 0xA001u, src->has_color_space ? src->color_space : 1u);
     ifd_add_long(&exif_ifd, 0xA002u, (uint32_t)out_w, 0);
     ifd_add_long(&exif_ifd, 0xA003u, (uint32_t)out_h, 0);

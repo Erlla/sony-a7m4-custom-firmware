@@ -32,6 +32,7 @@ FORBIDDEN_LSE_PREFIXES = (
     "ldadd", "ldclr", "ldeor", "ldset", "ldsmax", "ldsmin", "ldumax", "ldumin",
     "stadd", "stclr", "steor", "stset", "swp", "cas",
 )
+FORBIDDEN_RCPC_PREFIXES = ("ldapr", "ldapur", "stlur")
 
 COMPILE_FLAGS = [
     "-target", "aarch64-freestanding-none",
@@ -207,6 +208,8 @@ def compile_payload(
     for ins in md.disasm(code[:code_end - rx_code_va], rx_code_va):
         if ins.mnemonic.startswith(FORBIDDEN_LSE_PREFIXES):
             raise RuntimeError(f"{name}: forbidden ARMv8.1 LSE insn @ {ins.address:#x}: {ins.mnemonic} {ins.op_str}")
+        if ins.mnemonic.startswith(FORBIDDEN_RCPC_PREFIXES):
+            raise RuntimeError(f"{name}: forbidden ARMv8.3 RCPC insn @ {ins.address:#x}: {ins.mnemonic} {ins.op_str}")
         if re.search(r"\b[vqds]\d+\b", ins.op_str):
             raise RuntimeError(f"{name}: forbidden FP/SIMD insn @ {ins.address:#x}: {ins.mnemonic} {ins.op_str}")
 

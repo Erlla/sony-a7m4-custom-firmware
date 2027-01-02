@@ -29,6 +29,7 @@
 
 #define SYS_openat 56L
 #define SYS_close  57L
+#define SYS_fstat  80L
 #define SYS_munmap 215L
 #define SYS_mmap   222L
 
@@ -71,6 +72,32 @@ typedef struct {
     uint32_t cur4;
     uint32_t extra4;
 } rm_snap_t;
+
+/* Linux AArch64 struct stat ABI (asm-generic/stat.h: 128 B, st_size @ +0x30) */
+typedef struct {
+    uint64_t st_dev;
+    uint64_t st_ino;
+    uint32_t st_mode;
+    uint32_t st_nlink;
+    uint32_t st_uid;
+    uint32_t st_gid;
+    uint64_t st_rdev;
+    uint64_t __pad1;
+    int64_t  st_size;
+    int32_t  st_blksize;
+    int32_t  __pad2;
+    int64_t  st_blocks;
+    int64_t  st_atime_sec;
+    int64_t  st_atime_nsec;
+    int64_t  st_mtime_sec;
+    int64_t  st_mtime_nsec;
+    int64_t  st_ctime_sec;
+    int64_t  st_ctime_nsec;
+    uint32_t __unused[2];
+} usb_kstat_t;
+
+_Static_assert(sizeof(usb_kstat_t) == 128u, "aarch64 usb_kstat_t must be 128 bytes");
+_Static_assert(__builtin_offsetof(usb_kstat_t, st_size) == 48u, "usb_kstat_t.st_size must be at +0x30");
 
 /* Stock entry trampolines defined in inline asm below */
 extern void     orig_thread_init(void *self);
@@ -268,6 +295,14 @@ static volatile const usb_ssd_state_t *usb_det_get_state(void)
     long fd = raw_syscall4(SYS_openat, AT_FDCWD_VAL, (long)USB_SSD_STATE_PATH,
                            (long)(O_RDONLY_VAL | O_CLOEXEC_VAL), 0L);
     if (fd < 0) {
+        return (volatile const usb_ssd_state_t *)0;
+    }
+
+    usb_kstat_t sb;
+    sb.st_size = 0;
+    if (raw_syscall4(SYS_fstat, fd, (long)(uintptr_t)&sb, 0L, 0L) < 0L ||
+        sb.st_size < (int64_t)sizeof(usb_ssd_state_t)) {
+        (void)raw_syscall4(SYS_close, fd, 0L, 0L, 0L);
         return (volatile const usb_ssd_state_t *)0;
     }
 

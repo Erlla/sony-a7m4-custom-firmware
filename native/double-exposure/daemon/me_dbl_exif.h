@@ -48,6 +48,7 @@ typedef struct me_dbl_exif_info {
     uint8_t  has_mpf;
 
     /* IFD0 strings */
+    char     image_description[128];
     char     make[ME_DBL_EXIF_STR_MAX];
     char     model[ME_DBL_EXIF_STR_MAX];
     char     software[ME_DBL_EXIF_STR_MAX];
@@ -81,6 +82,7 @@ typedef struct me_dbl_exif_info {
     uint8_t  has_focal_35mm;
     char     dt_original[ME_DBL_EXIF_STR_MAX];
     char     dt_digitized[ME_DBL_EXIF_STR_MAX];
+    char     user_comment[128];
     char     lens_model[ME_DBL_EXIF_STR_MAX];
 
     /* MPF preview pointer (if found in APP2 MPF) */

@@ -1,4 +1,4 @@
-/* Milestone 1C ( — 100% Pure Native A7M4 Inline Menu Rows):
+/* Milestone 1C (v6.36 — 100% Pure Native A7M4 Inline Menu Rows):
  * appFw.so USB-C SSD Setup > USB Controls, Inline Read-Only SSD Name & Link Speed Rows,
  * Global USB Interlock, Menu Stay-Open on USB SSD Switch & Warm Suspend/Resume Quiesce.
  *
@@ -8,40 +8,40 @@
  *
  * Pure native menu footprint (ZERO popup screen, ZERO custom OSD overlay, ZERO dcal_ui hooks,
  * Shooting > Media > 摄像媒体设置 MID 190/191 left 100% untouched stock):
- * 1. Shared-memory IPC with /usr/ssh/usb_ssd_daemon (/tmp_wbshd/usb_ssd_state.bin)
- * + real Movie recording_busy tracking via MAIN_704 port_trace_mpr_callback
- * (0x1006 MPR_STARTED -> busy=1; 0x1007/0x100a/0x1031 -> busy=0; Movie standby
- * 0x1030 no longer greys out Setup > USB > USB硬盘外录!).
- * 2. Single-port USB stack preservation (verified live on 6.29):
- * - usb_is_supported_hook (@ 0x1c14cb0) & usb_is_visible_hook (@ 0x1c14b90) return 0
- * strictly for id == 0x449, preserving stock single-port A7M4 USB MSC/MTP/Remote!
- * 3. Menu stay-open on USB SSD media change ( + scr7001_1001..1005 0x2d4..0x2d7/0x2ed):
- * - Hooks the 4 callers (0x1ba8e2c/0x1ba8fac/0x1ba9178/0x1ba92f0) of
- * master_input_eventgp_media_screen_screengp_Other_controller::open_screen (0x1b97d78)
- * so toggling USB硬盘外录, switching target slot, or plugging/unplugging SSD inside
- * Setup > USB completes background mount/unmount WITHOUT kicking back to Live View!
- * 4. Warm Suspend/Resume power lifecycle hooks (verified live on 6.31):
- * - Hooks sequence_power_off::run (vtable 0x59cd9f8 -> 0x34b84b0) to synchronously
- * quiesce SSD/xHCI/DWC3/Beets back to stock Sink/Device BEFORE Warm Suspend.
- * - Hooks sequence_power_on::run (0x59cdb10) & sequence_power_off_cancel::run (0x59cdac0)
- * to send USB_SSD_CMD_RESUME after Sony's power-on USB init completes.
- * 5. Setup > USB (Group 0x3d @ 0x510c5a8, count 6 -> 9; all 7 visible rows fit on 1 page 59/61):
- * - [5] USB硬盘外录 (MID 0x45d @ 0x594e548): native 开 / 关 toggle + global grey-out
- * interlock on MID 1113/1120/1121.
- * - [6] USB硬盘接管插槽 (MID 0x45c @ 0x596b110): native 插槽1 / 插槽2 selector;
- * greyed out when OFF or recording.
- * - [7] USB硬盘名称 (MID 0x45b @ 0x596b050): selectable (orange highlight), synced
- * white/grey with USB硬盘外录, NON-CLICKABLE in both ON & OFF states (leaf+0x20 =
- * 0x4cf routes scr7001_1003 ENTER/RIGHT @ 0x2218054 -> 0x2218364 -> 0x1c14efc ->
- * silent return 1 without caution or sub-screen!). Right-side value rendered via
- * Sony's native 0x1c07fd0 (get_menu_value_text, called by scr7001_1003_presenter @
- * 0x221bc28): "-" when OFF; live trimmed SSD name via ${v1} when connected;
- * "连接中" / "已弹出" / "未连接" otherwise.
- * - [8] USB连接速率 (MID 0x45e @ 0x5960400): selectable (orange highlight), synced
- * white/grey with USB硬盘外录, NON-CLICKABLE in both ON & OFF states (leaf+0x20 =
- * 0x4cf -> silent no-op). Right-side value via 0x1c07fd0: "-" when OFF;
- * "10 Gbps" / "5 Gbps" / "480 Mbps" when connected; "连接中" / "已弹出" / "未连接"
- * otherwise. */
+ *   1. Shared-memory IPC with /usr/ssh/usb_ssd_daemon (/tmp_wbshd/usb_ssd_state.bin)
+ *      + real Movie recording_busy tracking via MAIN_704 port_trace_mpr_callback
+ *        (0x1006 MPR_STARTED -> busy=1; 0x1007/0x100a/0x1031 -> busy=0; Movie standby
+ *        0x1030 no longer greys out Setup > USB > USB硬盘外录!).
+ *   2. Single-port USB stack preservation (verified live on 6.29):
+ *        - usb_is_supported_hook (@ 0x1c14cb0) & usb_is_visible_hook (@ 0x1c14b90) return 0
+ *          strictly for id == 0x449, preserving stock single-port A7M4 USB MSC/MTP/Remote!
+ *   3. Menu stay-open on USB SSD media change (v6.30 + v6.34 scr7001_1001..1005 0x2d4..0x2d7/0x2ed):
+ *        - Hooks the 4 callers (0x1ba8e2c/0x1ba8fac/0x1ba9178/0x1ba92f0) of
+ *          master_input_eventgp_media_screen_screengp_Other_controller::open_screen (0x1b97d78)
+ *          so toggling USB硬盘外录, switching target slot, or plugging/unplugging SSD inside
+ *          Setup > USB completes background mount/unmount WITHOUT kicking back to Live View!
+ *   4. Warm Suspend/Resume power lifecycle hooks (verified live on 6.31):
+ *        - Hooks sequence_power_off::run (vtable 0x59cd9f8 -> 0x34b84b0) to synchronously
+ *          quiesce SSD/xHCI/DWC3/Beets back to stock Sink/Device BEFORE Warm Suspend.
+ *        - Hooks sequence_power_on::run (0x59cdb10) & sequence_power_off_cancel::run (0x59cdac0)
+ *          to send USB_SSD_CMD_RESUME after Sony's power-on USB init completes.
+ *   5. Setup > USB (Group 0x3d @ 0x510c5a8, count 6 -> 9; all 7 visible rows fit on 1 page 59/61):
+ *        - [5] USB硬盘外录 (MID 0x45d @ 0x594e548): native 开 / 关 toggle + global grey-out
+ *              interlock on MID 1113/1120/1121.
+ *        - [6] USB硬盘接管插槽 (MID 0x45c @ 0x596b110): native 插槽1 / 插槽2 selector;
+ *              greyed out when OFF or recording.
+ *        - [7] USB硬盘名称 (MID 0x45b @ 0x596b050): selectable (orange highlight), synced
+ *              white/grey with USB硬盘外录, NON-CLICKABLE in both ON & OFF states (leaf+0x20 =
+ *              0x4cf routes scr7001_1003 ENTER/RIGHT @ 0x2218054 -> 0x2218364 -> 0x1c14efc ->
+ *              silent return 1 without caution or sub-screen!). Right-side value rendered via
+ *              Sony's native 0x1c07fd0 (get_menu_value_text, called by scr7001_1003_presenter @
+ *              0x221bc28): "-" when OFF; live trimmed SSD name via ${v1} when connected;
+ *              "连接中" / "已弹出" / "未连接" otherwise.
+ *        - [8] USB连接速率 (MID 0x45e @ 0x5960400): selectable (orange highlight), synced
+ *              white/grey with USB硬盘外录, NON-CLICKABLE in both ON & OFF states (leaf+0x20 =
+ *              0x4cf -> silent no-op). Right-side value via 0x1c07fd0: "-" when OFF;
+ *              "10 Gbps" / "5 Gbps" / "480 Mbps" when connected; "连接中" / "已弹出" / "未连接"
+ *              otherwise. */
 #include <stddef.h>
 #include <stdint.h>
 #include "stage1c_util.h"
@@ -50,12 +50,13 @@
 /* Linux AArch64 syscalls */
 #define SYS_openat        56L
 #define SYS_close         57L
+#define SYS_fstat         80L
 #define SYS_futex         98L
 #define SYS_nanosleep     101L
 #define SYS_munmap        215L
 #define SYS_mmap          222L
 
-/* cross-process (NON-private) FUTEX_WAKE on st->cmd_seq so usb_ssd_daemon, which now blocks
+/* v6.71: cross-process (NON-private) FUTEX_WAKE on st->cmd_seq so usb_ssd_daemon, which now blocks
  * in FUTEX_WAIT instead of a 20/50 ms usleep mailbox poll, handles menu/lifecycle commands in < 1 ms.
  * usb_ssd_state.bin is a MAP_SHARED tmpfs file shared with another process -> FUTEX_PRIVATE_FLAG
  * must NOT be set. */
@@ -69,7 +70,7 @@
 #define PROT_WRITE_VAL 2L
 #define MAP_SHARED_VAL 1L
 
-/* Shared UXC String IDs (allocated in build_usb_ssd_ap_uxc.py @ slots 2213..2239) */
+/* Shared UXC String IDs (allocated in build_stage1c.py @ slots 2213..2239) */
 #define USB_SID_CAUTION_USB_LOCK    0x0204e8abu /* USB硬盘外录开启时不可更改。 */
 #define USB_SID_CAUTION_INFO_OFF    0x0204e8aeu /* 请先开启USB硬盘外录。 */
 #define USB_SID_STATUS_DISCONNECTED 0x0204e8afu /* 未连接 / 未連線 / Not Connected */
@@ -93,6 +94,8 @@ extern void prev_usb_inhibit_caution_clear(void *mgr, uint32_t id);
 extern void main_trace_mpr_callback(const uint32_t *payload, uint32_t id); /* 0x93a0510 */
 extern void main_cp_power_suspend(void);                                   /* og_cp_power_suspend */
 extern void me_dbl_quiesce_for_power_off(void);                            /* PH[28] me_dbl_ap.c */
+extern int  raw_thumb_is_usb_busy(void);                                   /* PH[28] raw_thumb_ap.c */
+extern void raw_thumb_kick_after_usb_resume(void);                         /* PH[28] raw_thumb_ap.c */
 extern int  ap_cdng_is_recording(void);                                    /* ap_cdng_is_recording */
 extern uint32_t stock_get_menu_value_text(void *menu_db, uint32_t mid,
                                           void *out_var_container);        /* 0x1c07fd0 */
@@ -121,8 +124,8 @@ static volatile usb_ssd_state_t *g_state;
 static volatile uint32_t g_usb_caution_kind; /* 0=none, 1=usb_lock, 2=slot_off */
 static volatile uint32_t g_usb_suppress_exit_cnt; /* recent toggle-OFF / slot-switch media events */
 static volatile uint32_t g_rec_busy_local;
-static volatile uint32_t g_usb_cmd_lock;     /* pure ARMv8.0 LL/SC mailbox spinlock */
-static uint32_t g_usb_last_set_op;           /* set+commit dedup (guarded by g_usb_cmd_lock) */
+static volatile uint32_t g_usb_cmd_lock;     /* [M13] pure ARMv8.0 LL/SC mailbox spinlock */
+static uint32_t g_usb_last_set_op;           /* [M13] set()+commit() dedup (guarded by g_usb_cmd_lock) */
 static uint32_t g_usb_last_set_arg;
 
 /* Pure uint32_t inhibit caution string table (zero pointers / zero relocs; indexed by kind - 1) */
@@ -249,6 +252,19 @@ static volatile usb_ssd_state_t *usb_ap_get_state(void)
                            (long)(O_RDWR_VAL | O_CLOEXEC_VAL), 0L);
     if (fd < 0) return (volatile usb_ssd_state_t *)0;
 
+    /* [H2] Guard against 0-byte tmpfs file before mmap() to prevent SIGBUS on cold boot */
+    uint8_t stbuf[128];
+    if (raw_syscall4(SYS_fstat, fd, (long)stbuf, 0L, 0L) != 0L) {
+        (void)raw_syscall4(SYS_close, fd, 0L, 0L, 0L);
+        return (volatile usb_ssd_state_t *)0;
+    }
+    int64_t fsz = 0;
+    s1c_memcpy(&fsz, stbuf + 48u, sizeof(fsz)); /* AArch64 struct stat.st_size @ +0x30 */
+    if (fsz < (int64_t)sizeof(usb_ssd_state_t)) {
+        (void)raw_syscall4(SYS_close, fd, 0L, 0L, 0L);
+        return (volatile usb_ssd_state_t *)0;
+    }
+
     long addr = raw_syscall6(SYS_mmap, 0L, 4096L,
                              PROT_READ_VAL | PROT_WRITE_VAL,
                              MAP_SHARED_VAL, fd, 0L);
@@ -266,7 +282,8 @@ static volatile usb_ssd_state_t *usb_ap_get_state(void)
     if (mapped && mapped->magic == USB_SSD_STATE_MAGIC &&
         mapped->version == USB_SSD_STATE_VERSION) {
         if (__atomic_load_n(&g_rec_busy_local, __ATOMIC_ACQUIRE) != 0u ||
-            ap_cdng_is_recording() != 0) {
+            ap_cdng_is_recording() != 0 ||
+            raw_thumb_is_usb_busy() != 0) {
             __atomic_store_n(&mapped->recording_busy, 1u, __ATOMIC_RELEASE);
         }
         return mapped;
@@ -284,8 +301,15 @@ static int usb_ap_is_recording(void)
 {
     if (__atomic_load_n(&g_rec_busy_local, __ATOMIC_ACQUIRE) != 0u) return 1;
     if (ap_cdng_is_recording() != 0) return 1;
+    if (raw_thumb_is_usb_busy() != 0) return 1;
     volatile usb_ssd_state_t *st = usb_ap_get_state();
     return (st && __atomic_load_n(&st->recording_busy, __ATOMIC_ACQUIRE) != 0u) ? 1 : 0;
+}
+
+__attribute__((visibility("hidden")))
+int usb_ap_is_stock_movie_recording(void)
+{
+    return (__atomic_load_n(&g_rec_busy_local, __ATOMIC_ACQUIRE) != 0u) ? 1 : 0;
 }
 
 typedef struct {
@@ -317,7 +341,7 @@ static inline int usb_cas_u32(volatile uint32_t *ptr, uint32_t expected, uint32_
     return (int)status;
 }
 
-/* Pure ARMv8.0-A LL/SC spinlock (0 LSE) serializing shared mailbox writes,
+/* [M13] Pure ARMv8.0-A LL/SC spinlock (0 LSE) serializing shared mailbox writes,
  * with 64-yield fast path -> 1 ms nanosleep backoff so a contended AP thread
  * never busy-spins / priority-inverts while another AP thread waits up to 100 ms. */
 __attribute__((noinline))
@@ -359,17 +383,17 @@ static uint64_t usb_mono_ms(int *ok_out)
     return ok ? (us / 1000ULL) : 0ULL;
 }
 
-/* True cross-process even/odd seqlock on st->cmd_seq (ABI unchanged, 0 LSE, noinline):
- * 1) Fast path (64 iters): claim even -> odd via ARMv8.0 LL/SC CAS (ldaxr/stlxr); yield if odd.
- * 2) Slow path (single while(!claimed) loop mirroring daemon_post_cmd):
- * - Even cur: reset odd-tracking state and attempt normal even -> odd LL/SC CAS.
- * - Odd cur: track (observed_odd, odd_since_ms, have_clk, stale_ticks); reset timer on any
- * new odd value so back-to-back live writers or winning concurrent recoverers are NEVER stomped.
- * - Only after the exact same odd cur persists >= 100 ms (monotonic clock with backward-clock
- * guard; strictly else-branch >= 100 non-EINTR 1 ms sleeps ONLY when CLOCK_MONOTONIC fails)
- * attempt crashed-odd LL/SC CAS cur -> ((cur + 2u) | 1u) (0xFFFFFFFF -> 1u), retrying cleanly
- * on CAS fail with ZERO blind-stomp fallback.
- * 3) dmb ish -> write (cmd_op, cmd_arg) -> dmb ish -> stlr(even) (wrapping 0 -> 2). */
+/* [M12] True cross-process even/odd seqlock on st->cmd_seq (ABI unchanged, 0 LSE, noinline):
+ *   1) Fast path (64 iters): claim even -> odd via ARMv8.0 LL/SC CAS (ldaxr/stlxr); yield if odd.
+ *   2) Slow path (single while(!claimed) loop mirroring daemon_post_cmd):
+ *      - Even cur: reset odd-tracking state and attempt normal even -> odd LL/SC CAS.
+ *      - Odd cur: track (observed_odd, odd_since_ms, have_clk, stale_ticks); reset timer on any
+ *        new odd value so back-to-back live writers or winning concurrent recoverers are NEVER stomped.
+ *      - Only after the exact same odd cur persists >= 100 ms (monotonic clock with backward-clock
+ *        guard; strictly else-branch >= 100 non-EINTR 1 ms sleeps ONLY when CLOCK_MONOTONIC fails)
+ *        attempt crashed-odd LL/SC CAS cur -> ((cur + 2u) | 1u) (0xFFFFFFFF -> 1u), retrying cleanly
+ *        on CAS fail with ZERO blind-stomp fallback.
+ *   3) dmb ish -> write (cmd_op, cmd_arg) -> dmb ish -> stlr(even) (wrapping 0 -> 2). */
 __attribute__((noinline))
 static uint32_t usb_ap_enqueue_cmd_locked(volatile usb_ssd_state_t *st, uint32_t op, uint32_t arg)
 {
@@ -497,7 +521,7 @@ static int usb_ap_send_cmd_sync(uint32_t op, uint32_t arg, uint32_t timeout_ms)
     return (__atomic_load_n(&st->cmd_ack_seq, __ATOMIC_ACQUIRE) == next_seq) ? st->cmd_result : -110;
 }
 
-/* Serialized menu command dispatch with set+commit deduplication under g_usb_cmd_lock. */
+/* [M13] Serialized menu command dispatch with set()+commit() deduplication under g_usb_cmd_lock. */
 static void usb_menu_dispatch_cmd(uint32_t op, uint32_t arg, int from_commit)
 {
     volatile usb_ssd_state_t *st = usb_ap_get_state();
@@ -558,13 +582,13 @@ static void usb_menu_dispatch_cmd(uint32_t op, uint32_t arg, int from_commit)
 }
 
 /* Warm Suspend / Resume lifecycle hooks (vtable .rela.dyn replacements):
- * - sequence_power_off::run (vtable 0x59cd9f8 -> 0x34b84b0):
- * 1) Quiesce MAIN_704/CinemaDNG via main_cp_power_suspend FIRST.
- * 2) Quiesce any in-flight Double Exposure blend / PrFILE2 / sidb::Flush worker
- * BEFORE USB_SSD_CMD_SUSPEND tears down /dev/sda.
- * 3) Synchronously quiesce SSD/xHCI/DWC3/Beets back to 100% stock Sink/Device
- * with 5000 ms timeout (matching daemon's CinemaDNG+MP4 flush window).
- * 4) Chain to stock_sequence_power_off_run(self). */
+ *   - sequence_power_off::run (vtable 0x59cd9f8 -> 0x34b84b0):
+ *       1) Quiesce MAIN_704/CinemaDNG via main_cp_power_suspend() FIRST.
+ *       2) [H14] Quiesce any in-flight Double Exposure blend / PrFILE2 / sidb::Flush worker
+ *          BEFORE USB_SSD_CMD_SUSPEND tears down /dev/sda.
+ *       3) [M12] Synchronously quiesce SSD/xHCI/DWC3/Beets back to 100% stock Sink/Device
+ *          with 5000 ms timeout (matching daemon's CinemaDNG+MP4 flush window).
+ *       4) Chain to stock_sequence_power_off_run(self). */
 __attribute__((visibility("default")))
 void usb_power_off_run_hook(void *self)
 {
@@ -582,6 +606,7 @@ void usb_power_on_run_hook(void *self)
     stock_sequence_power_on_run(self);
     if (usb_ap_is_enabled()) {
         (void)usb_ap_send_cmd(USB_SSD_CMD_RESUME, 0u);
+        raw_thumb_kick_after_usb_resume();
     }
 }
 
@@ -591,14 +616,15 @@ void usb_power_off_cancel_run_hook(void *self)
     stock_sequence_power_off_cancel_run(self);
     if (usb_ap_is_enabled()) {
         (void)usb_ap_send_cmd(USB_SSD_CMD_RESUME, 0u);
+        raw_thumb_kick_after_usb_resume();
     }
 }
 
 /* Real Movie recording start/stop hook chained onto MAIN_704 port_trace_mpr_callback (0x93a0510):
- * - 0x1006 (MPR_STARTED) with payload[2] == 0 -> recording_busy = 1
- * - 0x100a (MPR_ALL_WRITTEN) / 0x1031 (MPR_EXIT_REC) -> recording_busy = 0 (NOT prematurely
- * on 0x1007 MPR_STOPPED while MP4 tail is still flushing to SSD!). Also preserves busy=1 if
- * ap_cdng_is_recording is active! */
+ *   - 0x1006 (MPR_STARTED) with payload[2] == 0 -> recording_busy = 1
+ *   - [H7] 0x100a (MPR_ALL_WRITTEN) / 0x1031 (MPR_EXIT_REC) -> recording_busy = 0 (NOT prematurely
+ *     on 0x1007 MPR_STOPPED while MP4 tail is still flushing to SSD!). Also preserves busy=1 if
+ *     ap_cdng_is_recording() OR raw_thumb_is_usb_busy() [M5] is active! */
 __attribute__((visibility("default")))
 void usb_trace_mpr_callback_hook(const uint32_t *payload, uint32_t id)
 {
@@ -612,9 +638,12 @@ void usb_trace_mpr_callback_hook(const uint32_t *payload, uint32_t id)
     }
     if (next_busy <= 1u) {
         __atomic_store_n(&g_rec_busy_local, next_busy, __ATOMIC_RELEASE);
+        __asm__ volatile("dmb ish" ::: "memory");
         volatile usb_ssd_state_t *st = usb_ap_get_state();
         if (st) {
-            uint32_t shm_busy = (next_busy != 0u || ap_cdng_is_recording() != 0) ? 1u : 0u;
+            uint32_t shm_busy = (next_busy != 0u ||
+                                 ap_cdng_is_recording() != 0 ||
+                                 raw_thumb_is_usb_busy() != 0) ? 1u : 0u;
             __atomic_store_n(&st->recording_busy, shm_busy, __ATOMIC_RELEASE);
         }
     }
@@ -623,7 +652,7 @@ void usb_trace_mpr_callback_hook(const uint32_t *payload, uint32_t id)
 
 /* ============================================================================
  * 2. Setup > USB: USB硬盘外录 (0x45d), USB硬盘接管插槽 (0x45c),
- * USB硬盘名称 (0x45b, read-only), USB连接速率 (0x45e, read-only)
+ *    USB硬盘名称 (0x45b, read-only), USB连接速率 (0x45e, read-only)
  * ============================================================================ */
 
 __attribute__((visibility("default")))
@@ -663,8 +692,8 @@ void usb_menu_045d_commit(uint32_t alias)
 }
 
 /* Setup > USB > USB硬盘接管插槽 (MID 0x45c @ 0x596b110):
- * - Pure native 插槽1 (raw 0, alias 0xd65) / 插槽2 (raw 1, alias 0xd66) selector.
- * - Greyed out when USB硬盘外录 == 关 (caution "请先开启USB硬盘外录。") or recording. */
+ *   - Pure native 插槽1 (raw 0, alias 0xd65) / 插槽2 (raw 1, alias 0xd66) selector.
+ *   - Greyed out when USB硬盘外录 == 关 (caution "请先开启USB硬盘外录。") or recording. */
 __attribute__((visibility("default")))
 int usb_menu_045c_disabled(void)
 {
@@ -701,9 +730,9 @@ void usb_menu_045c_commit(uint32_t alias)
 }
 
 /* Setup > USB > USB硬盘名称 (MID 0x45b @ 0x596b050):
- * - Selectable (orange focus bar), synced white/grey with USB硬盘外录.
- * - leaf+0x20 = 0x4cf + silent caution hook => completely non-clickable in both ON & OFF!
- * - Live right-side text rendered via usb_get_menu_value_text_hook (0x1c07fd0). */
+ *   - Selectable (orange focus bar), synced white/grey with USB硬盘外录.
+ *   - leaf+0x20 = 0x4cf + silent caution hook => completely non-clickable in both ON & OFF!
+ *   - Live right-side text rendered via usb_get_menu_value_text_hook (0x1c07fd0). */
 __attribute__((visibility("default")))
 int usb_menu_045b_disabled(void)
 {
@@ -734,9 +763,9 @@ void usb_menu_045b_commit(uint32_t alias)
 }
 
 /* Setup > USB > USB连接速率 (MID 0x45e @ 0x5960400):
- * - Selectable (orange focus bar), synced white/grey with USB硬盘外录.
- * - leaf+0x20 = 0x4cf + silent caution hook => completely non-clickable in both ON & OFF!
- * - Live right-side speed rendered via usb_get_menu_value_text_hook (0x1c07fd0). */
+ *   - Selectable (orange focus bar), synced white/grey with USB硬盘外录.
+ *   - leaf+0x20 = 0x4cf + silent caution hook => completely non-clickable in both ON & OFF!
+ *   - Live right-side speed rendered via usb_get_menu_value_text_hook (0x1c07fd0). */
 __attribute__((visibility("default")))
 int usb_menu_045e_disabled(void)
 {
@@ -791,7 +820,7 @@ int usb_leaf_1121_disabled(void)
 
 /* ============================================================================
  * 3. Native Dynamic Right-Side Value Text Engine (0x1c07fd0),
- * Single-Port USB Stack Preservation (0x449) & Menu Stay-Open
+ *    Single-Port USB Stack Preservation (0x449) & Menu Stay-Open
  * ============================================================================ */
 
 /* Format live SSD device name (vendor + model, fallback product / "USB-C SSD"), capped cleanly
@@ -806,8 +835,8 @@ static void format_ssd_short_name(volatile usb_ssd_state_t *st, char *out, size_
     size_t after_v = sb.len;
     if (st->model[0] != '\0') {
         /* USB-to-NVMe/SATA bridges often split a single model string across the 8-byte
- * SCSI INQUIRY vendor + 16-byte model fields (e.g. "WDC WDS5" + "00G2B0C-00PXH0").
- * Only insert a space when vendor did not fill all 8 non-space chars. */
+         * SCSI INQUIRY vendor + 16-byte model fields (e.g. "WDC WDS5" + "00G2B0C-00PXH0").
+         * Only insert a space when vendor did not fill all 8 non-space chars. */
         if (after_v > 0u && after_v != 8u) sb_putc(&sb, ' ');
         sb_put_trimmed(&sb, st->model, sizeof(st->model));
     }
@@ -840,8 +869,8 @@ static void format_ssd_short_name(volatile usb_ssd_state_t *st, char *out, size_
  *
  * IMPORTANT: Sony's public MenuDB API (0x1c14748 -> 0x1c07fd0) receives the public
  * menu_item_id (mapped to leaf_id via MenuDB vt+0x740 @ 0x1c10f20 / table 0x8ff8f40):
- * - 0x448 -> leaf 0x45b (USB硬盘名称 @ 0x596b050)
- * - 0x44b -> leaf 0x45e (USB连接速率 @ 0x5960400)
+ *   - 0x448 -> leaf 0x45b (USB硬盘名称 @ 0x596b050)
+ *   - 0x44b -> leaf 0x45e (USB连接速率 @ 0x5960400)
  * (0x45b/0x45e as public IDs belong to unrelated stock leaves 0x46e/0x471 and MUST
  * forward untouched to stock_get_menu_value_text!) */
 #define USB_MENU_ITEM_ID_SSD_NAME   0x448u
@@ -917,11 +946,11 @@ uint32_t usb_get_menu_value_text_hook(void *menu_db, uint32_t mid, void *out_var
 }
 
 /* Preserve stock single-port A7M4 USB behavior (direct MSC/MTP/Remote via PRM 0x828):
- * Repurposing leaves 0x45b/0x45c/0x45d/0x45e with col19=1 flipped Sony's dual-port FX3/A1
- * feature check (id == 0x449) from 0 -> 1 across 37 USB stack sites, popping up the
- * dual-port "选择USB连接模式 / 已连接到PORT1。" chooser instead of entering MSC.
- * Returning 0 strictly for id == 0x449 restores 100% stock single-port PC USB while
- * keeping 0x45d/0x45c/0x45b/0x45e fully visible in Setup > USB. */
+ *   Repurposing leaves 0x45b/0x45c/0x45d/0x45e with col19=1 flipped Sony's dual-port FX3/A1
+ *   feature check (id == 0x449) from 0 -> 1 across 37 USB stack sites, popping up the
+ *   dual-port "选择USB连接模式 / 已连接到PORT1。" chooser instead of entering MSC.
+ *   Returning 0 strictly for id == 0x449 restores 100% stock single-port PC USB while
+ *   keeping 0x45d/0x45c/0x45b/0x45e fully visible in Setup > USB. */
 __attribute__((visibility("default")))
 uint32_t usb_is_supported_hook(void *this_ptr, uint32_t id)
 {
@@ -974,12 +1003,12 @@ void usb_media_other_open_screen_hook(void *this_ptr, const uint32_t *p_scr1,
  * Returns 1 if handled (branch directly to epilogue 0x01c0ec2c), 0 to fall through.
  *
  * For read-only inline status rows MID 0x45b (USB硬盘名称) & MID 0x45e (USB连接速率):
- * - When OFF (grey): scr7001_1003 ENTER/RIGHT @ 0x2218048 calls 0x1c14efc -> 0x1c0ec78.
- * - When ON (white): leaf+0x20 == 0x4cf causes scr7001_1003 @ 0x2218054 -> 0x2218364 ->
- * 0x2218048 -> 0x1c14efc -> 0x1c0ec78!
- * - Returning 1 directly WITHOUT calling s1c_trigger_inhibit_caution makes BOTH rows
- * 100% silent & non-clickable in BOTH ON (white) and OFF (grey) states while staying
- * fully selectable (orange focus highlight)! */
+ *   - When OFF (grey): scr7001_1003 ENTER/RIGHT @ 0x2218048 calls 0x1c14efc -> 0x1c0ec78.
+ *   - When ON (white): leaf+0x20 == 0x4cf causes scr7001_1003 @ 0x2218054 -> 0x2218364 ->
+ *     0x2218048 -> 0x1c14efc -> 0x1c0ec78!
+ *   - Returning 1 directly WITHOUT calling s1c_trigger_inhibit_caution() makes BOTH rows
+ *     100% silent & non-clickable in BOTH ON (white) and OFF (grey) states while staying
+ *     fully selectable (orange focus highlight)! */
 __attribute__((visibility("default")))
 int usb_check_leaf_disabled_caution(const void *leaf)
 {

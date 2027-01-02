@@ -26,6 +26,10 @@ extern void     ltc_stock_prm_unlock(void *guard);                            /*
 extern void     ltc_stock_prm_notify(uint32_t prm_id);                        /* 0x0256d4ec */
 extern volatile uint32_t *ltc_prm_scr1003_refresh_ptr(void);                  /* 0x02916fa8 */
 extern void    *ltc_prm_scr1003_refresh_meta(void);                           /* 0x02916fbc */
+extern uint32_t s1c_stock_dmm62a_open(void);                                  /* 0x0313a1b8 */
+extern uint32_t s1c_stock_dmm62a_close(void);                                 /* 0x0313a27c */
+extern volatile uint32_t s1c_dmm62a_h0;                                       /* 0x08a8b0fc */
+extern volatile uint32_t s1c_dmm62a_h1;                                       /* 0x08a8b114 */
 
 #define S1C_NR_UNLINKAT       35L
 #define S1C_NR_RENAMEAT       38L
@@ -159,7 +163,7 @@ int s1c_write_atomic_vfs(const char *tmp_path, const char *dst_path,
     while (sent < len) {
         long w = s1c_sys3(S1C_NR_WRITE, fd, (long)(src + sent), (long)(len - sent));
         if (w == -4L) {
-            continue; /* EINTR retry */
+            continue; /* [L7] EINTR retry */
         }
         if (w <= 0L) {
             (void)s1c_sys1(S1C_NR_CLOSE, fd);
@@ -187,7 +191,7 @@ static long s1c_read_loop(long fd, uint8_t *dst, size_t cap) {
     while (got < cap) {
         long r = s1c_sys3(S1C_NR_READ, fd, (long)(dst + got), (long)(cap - got));
         if (r == -4L) {
-            continue; /* EINTR retry */
+            continue; /* [L7] EINTR retry */
         }
         if (r < 0L) {
             return -1L;
@@ -257,7 +261,7 @@ void s1c_sleep_us(uint32_t us) {
     (void)s1c_sys2(S1C_NR_NANOSLEEP, (long)&req, 0L);
 }
 
-/* Always clear ALL upstream + downstream shared 0x0395 owners via direct BL to chain head
+/* [L5] Always clear ALL upstream + downstream shared 0x0395 owners via direct BL to chain head
  * (cdng_inhibit_caution_clear_hook), then arm *slot = value and latch native_inhibit_caution_set. */
 int s1c_trigger_inhibit_caution(volatile uint32_t *slot, uint32_t value) {
     void *mgr = native_caution_mgr_ptr;
@@ -325,6 +329,48 @@ void s1c_scr1003_force_repaint_inplace(void) {
         ltc_stock_prm_notify(S1C_PRM_ID_SCR1003_REFRESH);
     }
     ltc_stock_prm_unlock(&guard);
+}
+
+/* v6.25 (+0 B PH[26]): Serialize & make idempotent ALL DMM 0x62A open/close callers
+ * (sequence_lut_memory_alloc @ 0x321c5cc, sequence_lut_memory_free @ 0x321c6c0,
+ * and PH[26] ap_util_ensure_dmm62a) so T04 never double-allocates the 2-unit 0x62A pool
+ * and half-allocated (h0 != 0) ^ (h1 != 0) states always clean up before reopen. */
+static volatile uint32_t g_s1c_dmm62a_lock;
+
+static __attribute__((noinline)) uint32_t s1c_dmm62a_exec(uint32_t is_close) {
+    while (__atomic_exchange_n(&g_s1c_dmm62a_lock, 1u, __ATOMIC_ACQUIRE) != 0u) {
+        __asm__ volatile("yield" ::: "memory");
+    }
+    uint32_t ok;
+    if (is_close) {
+        ok = s1c_stock_dmm62a_close();
+    } else {
+        uint32_t h0 = s1c_dmm62a_h0;
+        uint32_t h1 = s1c_dmm62a_h1;
+        if (h0 != 0u && h1 != 0u) {
+            ok = 1u;
+        } else {
+            if (h0 != 0u || h1 != 0u) {
+                (void)s1c_stock_dmm62a_close();
+            }
+            ok = s1c_stock_dmm62a_open();
+            if (!ok && (s1c_dmm62a_h0 != 0u || s1c_dmm62a_h1 != 0u)) {
+                (void)s1c_stock_dmm62a_close();
+            }
+        }
+    }
+    __atomic_store_n(&g_s1c_dmm62a_lock, 0u, __ATOMIC_RELEASE);
+    return ok;
+}
+
+__attribute__((visibility("default")))
+uint32_t s1c_dmm62a_open_safe(void) {
+    return s1c_dmm62a_exec(0u);
+}
+
+__attribute__((visibility("default")))
+uint32_t s1c_dmm62a_close_safe(void) {
+    return s1c_dmm62a_exec(1u);
 }
 
 #pragma GCC visibility pop

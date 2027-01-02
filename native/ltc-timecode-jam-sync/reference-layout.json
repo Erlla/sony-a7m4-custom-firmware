@@ -50,7 +50,8 @@
     },
     "sq_freerun_catchup_vtable_hooks": {
       "0x59dc3a0": "ltc_manual_tc_preset_hook",
-      "0x59dc3f0": "ltc_tc_run_set_hook"
+      "0x59dc3f0": "ltc_tc_run_set_hook",
+      "raw_on_and_carrier_hop_hardening": "Handles both RAW OFF and RAW ON S&Q->Movie returns with 1500 ms entry grace, 650 ms post-carrier settle (monitoring cdng_carrier_sync_pending / ad_mr_* / og_movie_adapter_busy / k32_carrier_busy), FIRING bounce -> ARMED retry, and FIRING -> TRACKING clean transition"
     },
     "uxc_strings": {
       "range": "0x0204e918..0x0204e923",

@@ -8,7 +8,18 @@
 /* Shared minimal byte/LE helpers used across cdng_{ap_bridge,format,audio,gyro}.c */
 CDNG_SHARED_HIDDEN void cdng_bzero(void *dst, size_t n) {
     uint8_t *p = (uint8_t *)dst;
-    for (size_t i = 0u; i < n; i++) p[i] = 0u;
+    while (n > 0u && (((uintptr_t)p) & 7u) != 0u) {
+        *p++ = 0u;
+        n--;
+    }
+    uint64_t *p64 = (uint64_t *)(void *)p;
+    for (; n >= 8u; n -= 8u) {
+        *p64++ = 0ULL;
+    }
+    p = (uint8_t *)p64;
+    while (n-- > 0u) {
+        *p++ = 0u;
+    }
 }
 CDNG_SHARED_HIDDEN void cdng_bcopy(void *dst, const void *src, size_t n) {
     uint8_t *d = (uint8_t *)dst;
@@ -62,16 +73,16 @@ static size_t cdng_strlen_b(const char *s) {
 #define CDNG_EXIF_LIMIT   1024u /* 0x0400: shared 4B-aligned data pool [1024..4096) */
 
 /* Verified Sony ILCE-7M4 / IMX710 pre-white-balanced DNG 1.4 color matrices (scaled by 10000):
- * BIONZ XR L1 already applies digital AWB gain before writing ENC_TYPE=16 to DDR (verified on
- * live DNGs: white-wall net R/G~0.98, B/G~1.02 -> neutral=[1,1,1]).
- * With raw IMX710 n_D65 = CM2_raw * XYZ_D65 = [0.408527, 1.073044, 0.773176] and
- * n_StdA = CM1_raw * XYZ_StdA = [0.527706, 0.802675, 0.314840]:
- * - ColorMatrix1 (StdA, illum 17): diag(1/n_D65) * CM1_raw (preserves physical Kelvin/Tint axis)
- * - ColorMatrix2 (D65, illum 21): diag(1/n_D65) * CM2_raw (CM2 * XYZ_D65 = [1,1,1] exact!)
- * - ForwardMatrix1 (StdA -> D50): Bradford(StdA->D50) * inv(CM1_raw) * diag(n_StdA)
- * - ForwardMatrix2 (D65 -> D50): Bradford(D65 ->D50) * inv(CM2_raw) * diag(n_D65)
- * Guarantees: FM1/FM2 * [1,1,1]^T = XYZ_D50, Bradford(D50->D65) * FM2 == inv(CM2),
- * LibRaw rgb_cam identical to raw A7M4 IMX710 (diff < 1e-15), and cam_wb == daylight_wb == [1,1,1].
+ *   BIONZ XR L1 already applies digital AWB gain before writing ENC_TYPE=16 to DDR (verified on
+ *   live v6.51 DNGs: white-wall net R/G~0.98, B/G~1.02 -> neutral=[1,1,1]).
+ *   With raw IMX710 n_D65 = CM2_raw * XYZ_D65 = [0.408527, 1.073044, 0.773176] and
+ *   n_StdA = CM1_raw * XYZ_StdA = [0.527706, 0.802675, 0.314840]:
+ *     - ColorMatrix1 (StdA, illum 17): diag(1/n_D65) * CM1_raw  (preserves physical Kelvin/Tint axis)
+ *     - ColorMatrix2 (D65,  illum 21): diag(1/n_D65) * CM2_raw  (CM2 * XYZ_D65 = [1,1,1] exact!)
+ *     - ForwardMatrix1 (StdA -> D50):  Bradford(StdA->D50) * inv(CM1_raw) * diag(n_StdA)
+ *     - ForwardMatrix2 (D65  -> D50):  Bradford(D65 ->D50) * inv(CM2_raw) * diag(n_D65)
+ *   Guarantees: FM1/FM2 * [1,1,1]^T = XYZ_D50, Bradford(D50->D65) * FM2 == inv(CM2),
+ *   LibRaw rgb_cam identical to raw A7M4 IMX710 (diff < 1e-15), and cam_wb == daylight_wb == [1,1,1].
  */
 static const int32_t k_cm1_num[9] = {
     21502, -11727,  2881,
@@ -315,31 +326,28 @@ static void ifd_put_inline(ifd_builder_t *b, uint16_t tag, uint16_t type,
     b->last_tag = tag;
 }
 
-static void ifd_put_short(ifd_builder_t *b, uint16_t tag, uint16_t v) {
-    uint8_t val[4] = {0, 0, 0, 0};
-    wr16(val, v);
-    ifd_put_inline(b, tag, TIFF_SHORT, 1u, val);
+static void ifd_put_u32(ifd_builder_t *b, uint16_t tag, uint16_t type, uint32_t count, uint32_t v) {
+    uint8_t val[4];
+    wr32(val, v);
+    ifd_put_inline(b, tag, type, count, val);
 }
 
-static void ifd_put_short2(ifd_builder_t *b, uint16_t tag, uint16_t v0, uint16_t v1) {
-    uint8_t val[4];
-    wr16(val + 0u, v0);
-    wr16(val + 2u, v1);
-    ifd_put_inline(b, tag, TIFF_SHORT, 2u, val);
+static void ifd_put_short(ifd_builder_t *b, uint16_t tag, uint16_t v) {
+    ifd_put_u32(b, tag, TIFF_SHORT, 1u, (uint32_t)v);
 }
 
 static void ifd_put_long(ifd_builder_t *b, uint16_t tag, uint32_t v) {
-    uint8_t val[4];
-    wr32(val, v);
-    ifd_put_inline(b, tag, TIFF_LONG, 1u, val);
+    ifd_put_u32(b, tag, TIFF_LONG, 1u, v);
 }
 
-static void ifd_put_undef_inline(ifd_builder_t *b, uint16_t tag,
-                                 const uint8_t *src, uint32_t count) {
+#define ifd_put_short2(b, tag, v0, v1) ifd_put_u32((b), (tag), TIFF_SHORT, 2u, (uint32_t)(uint16_t)(v0) | ((uint32_t)(uint16_t)(v1) << 16))
+
+static void ifd_put_raw(ifd_builder_t *b, uint16_t tag, uint16_t type,
+                        const void *src, uint32_t count) {
     if (count <= 4u) {
         uint8_t val[4] = {0, 0, 0, 0};
         cdng_memcpy_b(val, src, count);
-        ifd_put_inline(b, tag, TIFF_UNDEFINED, count, val);
+        ifd_put_inline(b, tag, type, count, val);
         return;
     }
     if (b->error) return;
@@ -347,45 +355,17 @@ static void ifd_put_undef_inline(ifd_builder_t *b, uint16_t tag,
     if (off + count > b->cap) { b->error = -4; return; }
     cdng_memcpy_b(b->buf + off, src, count);
     b->data_pos = off + count;
-    uint8_t val[4];
-    wr32(val, (uint32_t)off);
-    ifd_put_inline(b, tag, TIFF_UNDEFINED, count, val);
+    ifd_put_u32(b, tag, type, count, (uint32_t)off);
 }
 
-static void ifd_put_bytes_inline(ifd_builder_t *b, uint16_t tag,
-                                 const uint8_t *src, uint32_t count) {
-    if (count <= 4u) {
-        uint8_t val[4] = {0, 0, 0, 0};
-        cdng_memcpy_b(val, src, count);
-        ifd_put_inline(b, tag, TIFF_BYTE, count, val);
-        return;
-    }
-    if (b->error) return;
-    size_t off = (b->data_pos + 3u) & ~(size_t)3u;
-    if (off + count > b->cap) { b->error = -4; return; }
-    cdng_memcpy_b(b->buf + off, src, count);
-    b->data_pos = off + count;
-    uint8_t val[4];
-    wr32(val, (uint32_t)off);
-    ifd_put_inline(b, tag, TIFF_BYTE, count, val);
+static void ifd_put_bytes_inline(ifd_builder_t *b, uint16_t tag, const uint8_t *src, uint32_t count) {
+    ifd_put_raw(b, tag, TIFF_BYTE, src, count);
 }
+
+#define ifd_put_undef_inline(b, tag, src, cnt) ifd_put_raw((b), (tag), TIFF_UNDEFINED, (src), (cnt))
 
 static void ifd_put_ascii(ifd_builder_t *b, uint16_t tag, const char *s) {
-    uint32_t len = (uint32_t)cdng_strlen_b(s) + 1u; /* include NUL */
-    if (len <= 4u) {
-        uint8_t val[4] = {0, 0, 0, 0};
-        cdng_memcpy_b(val, s, len);
-        ifd_put_inline(b, tag, TIFF_ASCII, len, val);
-        return;
-    }
-    if (b->error) return;
-    size_t off = (b->data_pos + 3u) & ~(size_t)3u;
-    if (off + len > b->cap) { b->error = -4; return; }
-    cdng_memcpy_b(b->buf + off, s, len);
-    b->data_pos = off + len;
-    uint8_t val[4];
-    wr32(val, (uint32_t)off);
-    ifd_put_inline(b, tag, TIFF_ASCII, len, val);
+    ifd_put_raw(b, tag, TIFF_ASCII, s, (uint32_t)cdng_strlen_b(s) + 1u);
 }
 
 static void ifd_put_rationals(ifd_builder_t *b, uint16_t tag, uint16_t type,
@@ -402,6 +382,14 @@ static void ifd_put_rationals(ifd_builder_t *b, uint16_t tag, uint16_t type,
     uint8_t val[4];
     wr32(val, (uint32_t)off);
     ifd_put_inline(b, tag, type, count, val);
+}
+
+static void ifd_put_rat1(ifd_builder_t *b, uint16_t tag, uint16_t type, int32_t n, int32_t d) {
+    ifd_put_rationals(b, tag, type, &n, &d, 1u);
+}
+
+static void ifd_put_urat1(ifd_builder_t *b, uint16_t tag, int32_t n, int32_t d) {
+    ifd_put_rationals(b, tag, TIFF_RATIONAL, &n, &d, 1u);
 }
 
 static void ifd_put_longs(ifd_builder_t *b, uint16_t tag, const uint32_t *vals, uint32_t count) {
@@ -433,9 +421,9 @@ int cdng_build_dng_header(uint8_t *hdr_out, size_t hdr_cap, const cdng_frame_par
     wr32(hdr_out + 4u, 8u); /* IFD0 at byte 8 */
 
     /* Strict 4096 B layout (0 B file-size growth, StripOffsets == 4096):
- * [ 8 .. 640): IFD0 (up to 49 tags = 594 B, 38 B spare)
- * [ 640 .. 1024): ExifIFD (0x8769, up to 27 tags = 330 B, 54 B spare)
- * [1024 .. 4096): Shared 4B-aligned out-of-line data pool (3072 B) */
+     *   [   8 ..  640): IFD0 (up to 49 tags = 594 B, 38 B spare)
+     *   [ 640 .. 1024): ExifIFD (0x8769, up to 27 tags = 330 B, 54 B spare)
+     *   [1024 .. 4096): Shared 4B-aligned out-of-line data pool (3072 B) */
     ifd_builder_t b;
     b.buf       = hdr_out;
     b.cap       = CDNG_HEADER_BYTES;
@@ -512,13 +500,10 @@ int cdng_build_dng_header(uint8_t *hdr_out, size_t hdr_cap, const cdng_frame_par
     }
 
     uint32_t strip_bytes = (uint32_t)cdng_packed12_bytes(p->width, p->height);
-    int32_t res_n = 72, res_d = 1;
-    int32_t zero_n = 0, hun_d = 100, hun_n = 100;
-    int32_t d10000[9] = {10000,10000,10000,10000,10000,10000,10000,10000,10000};
-    int32_t scale_n[2] = {1, 1}, scale_d[2] = {1, 1};
-    int32_t crop_org_n[2] = {0, 0}, crop_org_d[2] = {1, 1};
+    static const int32_t d10000[9] = {10000,10000,10000,10000,10000,10000,10000,10000,10000};
+    static const int32_t ones2[2]  = {1, 1};
+    static const int32_t zeros2[2] = {0, 0};
     int32_t crop_sz_n[2]  = {(int32_t)p->width, (int32_t)p->height};
-    int32_t crop_sz_d[2]  = {1, 1};
     int32_t neut_n[3] = {(int32_t)p->as_shot_num[0], (int32_t)p->as_shot_num[1], (int32_t)p->as_shot_num[2]};
     int32_t neut_d[3] = {(int32_t)p->as_shot_den[0], (int32_t)p->as_shot_den[1], (int32_t)p->as_shot_den[2]};
 
@@ -533,12 +518,10 @@ int cdng_build_dng_header(uint8_t *hdr_out, size_t hdr_cap, const cdng_frame_par
         0, 0, 0, 0
     };
 
-    uint8_t cfa_pat[4]  = { 0u, 1u, 1u, 2u }; /* RGGB */
-    uint8_t tiffep[4]   = { 1u, 0u, 0u, 0u };
-    uint8_t dng_ver[4]  = { 1u, 4u, 0u, 0u };
-    uint8_t cfa_pln[3]  = { 0u, 1u, 2u };     /* R, G, B */
-    int32_t fps_n = (int32_t)p->fps_num;
-    int32_t fps_d = (int32_t)p->fps_den;
+    static const uint8_t cfa_pat[4]  = { 0u, 1u, 1u, 2u }; /* RGGB */
+    static const uint8_t tiffep[4]   = { 1u, 0u, 0u, 0u };
+    static const uint8_t dng_ver[4]  = { 1u, 4u, 0u, 0u };
+    static const uint8_t cfa_pln[3]  = { 0u, 1u, 2u };     /* R, G, B */
 
     /* IFD0: STRICT ASCENDING TAG ORDER (mandatory per TIFF 6.0 / DNG 1.4) */
     ifd_put_long(&b, 0x00FEu, 0u);                         /* NewSubfileType = full-res RAW */
@@ -554,8 +537,8 @@ int cdng_build_dng_header(uint8_t *hdr_out, size_t hdr_cap, const cdng_frame_par
     ifd_put_short(&b, 0x0115u, 1u);                        /* SamplesPerPixel = 1 */
     ifd_put_long(&b, 0x0116u, p->height);                  /* RowsPerStrip = ImageLength */
     ifd_put_long(&b, 0x0117u, strip_bytes);                /* StripByteCounts */
-    ifd_put_rationals(&b, 0x011Au, TIFF_RATIONAL, &res_n, &res_d, 1u); /* XResolution */
-    ifd_put_rationals(&b, 0x011Bu, TIFF_RATIONAL, &res_n, &res_d, 1u); /* YResolution */
+    ifd_put_urat1(&b, 0x011Au, 72, 1);                     /* XResolution */
+    ifd_put_urat1(&b, 0x011Bu, 72, 1);                     /* YResolution */
     ifd_put_short(&b, 0x011Cu, 1u);                        /* PlanarConfiguration = Chunky */
     ifd_put_short(&b, 0x0128u, 2u);                        /* ResolutionUnit = Inches */
     ifd_put_ascii(&b, 0x0131u, "ILCE-7M4 CDNG");           /* Software */
@@ -574,15 +557,15 @@ int cdng_build_dng_header(uint8_t *hdr_out, size_t hdr_cap, const cdng_frame_par
     ifd_put_short2(&b, 0xC619u, 2u, 2u);                   /* BlackLevelRepeatDim = 2x2 */
     ifd_put_longs(&b, 0xC61Au, p->black_level, 4u);        /* BlackLevel (12-bit: 128) */
     ifd_put_long(&b, 0xC61Du, p->white_level);             /* WhiteLevel (12-bit: 4095) */
-    ifd_put_rationals(&b, 0xC61Eu, TIFF_RATIONAL, scale_n, scale_d, 2u);       /* DefaultScale */
-    ifd_put_rationals(&b, 0xC61Fu, TIFF_RATIONAL, crop_org_n, crop_org_d, 2u); /* DefaultCropOrigin */
-    ifd_put_rationals(&b, 0xC620u, TIFF_RATIONAL, crop_sz_n, crop_sz_d, 2u);   /* DefaultCropSize */
+    ifd_put_rationals(&b, 0xC61Eu, TIFF_RATIONAL, ones2, ones2, 2u);           /* DefaultScale */
+    ifd_put_rationals(&b, 0xC61Fu, TIFF_RATIONAL, zeros2, ones2, 2u);          /* DefaultCropOrigin */
+    ifd_put_rationals(&b, 0xC620u, TIFF_RATIONAL, crop_sz_n, ones2, 2u);       /* DefaultCropSize */
     ifd_put_rationals(&b, 0xC621u, TIFF_SRATIONAL, k_cm1_num, d10000, 9u);     /* ColorMatrix1 (StdA) */
     ifd_put_rationals(&b, 0xC622u, TIFF_SRATIONAL, k_cm2_num, d10000, 9u);     /* ColorMatrix2 (D65) */
     ifd_put_rationals(&b, 0xC628u, TIFF_RATIONAL, neut_n, neut_d, 3u);         /* AsShotNeutral */
-    ifd_put_rationals(&b, 0xC62Au, TIFF_SRATIONAL, &zero_n, &hun_d, 1u);       /* BaselineExposure */
-    ifd_put_rationals(&b, 0xC62Bu, TIFF_RATIONAL, &hun_n, &hun_d, 1u);         /* BaselineNoise */
-    ifd_put_rationals(&b, 0xC62Cu, TIFF_RATIONAL, &hun_n, &hun_d, 1u);         /* BaselineSharpness */
+    ifd_put_rat1(&b, 0xC62Au, TIFF_SRATIONAL, 0, 100);                         /* BaselineExposure */
+    ifd_put_urat1(&b, 0xC62Bu, 100, 100);                                      /* BaselineNoise */
+    ifd_put_urat1(&b, 0xC62Cu, 100, 100);                                      /* BaselineSharpness */
     if (ex && ex->body_serial[0] != '\0') {
         ifd_put_ascii(&b, 0xC62Fu, ex->body_serial);       /* CameraSerialNumber */
     }
@@ -594,7 +577,7 @@ int cdng_build_dng_header(uint8_t *hdr_out, size_t hdr_cap, const cdng_frame_par
     ifd_put_rationals(&b, 0xC714u, TIFF_SRATIONAL, k_fm1_num, d10000, 9u);     /* ForwardMatrix1 (StdA->D50) */
     ifd_put_rationals(&b, 0xC715u, TIFF_SRATIONAL, k_fm2_num, d10000, 9u);     /* ForwardMatrix2 (D65->D50) */
     ifd_put_bytes_inline(&b, 0xC763u, tc, 8u);             /* TimeCodes (51043, CinemaDNG 1.4 / ST 12-2) */
-    ifd_put_rationals(&b, 0xC764u, TIFF_SRATIONAL, &fps_n, &fps_d, 1u); /* FrameRate (51044) */
+    ifd_put_rat1(&b, 0xC764u, TIFF_SRATIONAL, (int32_t)p->fps_num, (int32_t)p->fps_den); /* FrameRate */
     ifd_put_ascii(&b, 0xC789u, p->reel_name);              /* ReelName (51081, CinemaDNG 1.4) */
 
     if (b.error != 0) return b.error;
@@ -616,14 +599,10 @@ int cdng_build_dng_header(uint8_t *hdr_out, size_t hdr_cap, const cdng_frame_par
     eb.error     = 0;
 
     if (ex && ex->exp_time_num > 0u && ex->exp_time_den > 0u && ex->exp_time_num != 65535u) {
-        int32_t et_n = (int32_t)ex->exp_time_num;
-        int32_t et_d = (int32_t)ex->exp_time_den;
-        ifd_put_rationals(&eb, 0x829Au, TIFF_RATIONAL, &et_n, &et_d, 1u); /* ExposureTime */
+        ifd_put_urat1(&eb, 0x829Au, (int32_t)ex->exp_time_num, (int32_t)ex->exp_time_den);
     }
     if (ex && ex->lens_attached && ex->fno_x100 > 0u) {
-        int32_t fn_n = (int32_t)ex->fno_x100;
-        int32_t fn_d = 100;
-        ifd_put_rationals(&eb, 0x829Du, TIFF_RATIONAL, &fn_n, &fn_d, 1u); /* FNumber */
+        ifd_put_urat1(&eb, 0x829Du, (int32_t)ex->fno_x100, 100);
     }
     if (ex && ex->exp_program > 0u) {
         ifd_put_short(&eb, 0x8822u, (uint16_t)ex->exp_program);            /* ExposureProgram */
@@ -639,34 +618,23 @@ int cdng_build_dng_header(uint8_t *hdr_out, size_t hdr_cap, const cdng_frame_par
         ifd_put_undef_inline(&eb, 0x9000u, k_exif_ver, 4u);                /* ExifVersion = "0232" */
     }
     if (has_rtc) {
-        ifd_put_ascii(&eb, 0x9003u, dt_str);                               /* DateTimeOriginal */
-        ifd_put_ascii(&eb, 0x9004u, dt_str);                               /* CreateDate / DateTimeDigitized */
-        ifd_put_ascii(&eb, 0x9010u, tz_str);                               /* OffsetTime */
-        ifd_put_ascii(&eb, 0x9011u, tz_str);                               /* OffsetTimeOriginal */
-        ifd_put_ascii(&eb, 0x9012u, tz_str);                               /* OffsetTimeDigitized */
+        for (uint16_t t = 0x9003u; t <= 0x9004u; t++) ifd_put_ascii(&eb, t, dt_str);
+        for (uint16_t t = 0x9010u; t <= 0x9012u; t++) ifd_put_ascii(&eb, t, tz_str);
     }
     if (ex && ex->ev_bias_valid) {
-        int32_t ev_n = (int32_t)ex->ev_bias_x10;
-        int32_t ev_d = 10;
-        ifd_put_rationals(&eb, 0x9204u, TIFF_SRATIONAL, &ev_n, &ev_d, 1u); /* ExposureBiasValue */
+        ifd_put_rat1(&eb, 0x9204u, TIFF_SRATIONAL, (int32_t)ex->ev_bias_x10, 10);
     }
     if (ex && ex->lens_attached && ex->fno_min_x100 >= 100u) {
-        int32_t ap_n = (int32_t)cdng_fno_x100_to_apex_q8(ex->fno_min_x100);
-        int32_t ap_d = 256;
-        ifd_put_rationals(&eb, 0x9205u, TIFF_RATIONAL, &ap_n, &ap_d, 1u);  /* MaxApertureValue */
+        ifd_put_urat1(&eb, 0x9205u, (int32_t)cdng_fno_x100_to_apex_q8(ex->fno_min_x100), 256);
     }
     if (ex && ex->metering_valid) {
         ifd_put_short(&eb, 0x9207u, (uint16_t)ex->metering_mode);          /* MeteringMode */
     }
     if (ex && ex->fl_num > 0u && ex->fl_den > 0u) {
-        int32_t fl_n = (int32_t)ex->fl_num;
-        int32_t fl_d = (int32_t)ex->fl_den;
-        ifd_put_rationals(&eb, 0x920Au, TIFF_RATIONAL, &fl_n, &fl_d, 1u);  /* FocalLength */
+        ifd_put_urat1(&eb, 0x920Au, (int32_t)ex->fl_num, (int32_t)ex->fl_den);
     }
     if (has_rtc) {
-        ifd_put_ascii(&eb, 0x9290u, sub_str);                              /* SubSecTime (inline 4B) */
-        ifd_put_ascii(&eb, 0x9291u, sub_str);                              /* SubSecTimeOriginal (inline 4B) */
-        ifd_put_ascii(&eb, 0x9292u, sub_str);                              /* SubSecTimeDigitized (inline 4B) */
+        for (uint16_t t = 0x9290u; t <= 0x9292u; t++) ifd_put_ascii(&eb, t, sub_str);
     }
     if (ex && ex->exp_mode_valid) {
         ifd_put_short(&eb, 0xA402u, (uint16_t)ex->exp_mode);               /* ExposureMode */

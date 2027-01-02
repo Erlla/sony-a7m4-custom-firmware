@@ -156,13 +156,10 @@ static void og_mr_sanitize(og_mr_table *t)
     og_mr_sanitize_n(t->slot, OG_MR_SLOTS);
 }
 
-static int read_exact_file(const char *path, void *buf, size_t len)
-{
-    return ap_util_read_exact_file(path, buf, len);
-}
+#define read_exact_file(path, buf, len) ap_util_read_exact_file((path), (buf), (len))
 
-static og_status atomic_write_setting_file(const char *tmp_path, const char *dst_path,
-                                           const void *buf, size_t len)
+static og_status atomic_write_setting_file(
+    const char *tmp_path, const char *dst_path, const void *buf, size_t len)
 {
     return ap_util_write_atomic_file(tmp_path, dst_path, directory_path, buf, len, 0600, 1)
                ? OG_OK : OG_NOT_SAVED;
@@ -256,12 +253,6 @@ void og_mr_table_load_all(og_mr_table *movie_out, og_mr_sq_table *sq_out)
     }
 }
 
-void og_mr_table_load(og_mr_table *out)
-{
-    if (!out) return;
-    og_mr_table_load_all(out, 0);
-}
-
 og_status og_mr_table_save_all(const og_mr_table *movie_tbl, const og_mr_sq_table *sq_tbl)
 {
     if (!movie_tbl) return OG_NOT_SAVED;
@@ -282,23 +273,6 @@ og_status og_mr_table_save_all(const og_mr_table *movie_tbl, const og_mr_sq_tabl
 
     while (__atomic_exchange_n(&og_mr_io_lock, 1u, __ATOMIC_ACQUIRE)) {}
     og_status res = atomic_write_setting_file(mr_slots_tmp_path, mr_slots_path, &f3, sizeof f3);
-    __atomic_store_n(&og_mr_io_lock, 0u, __ATOMIC_RELEASE);
-    return res;
-}
-
-og_status og_mr_table_save(const og_mr_table *table)
-{
-    if (!table) return OG_NOT_SAVED;
-    og_mr_file f;
-    f.magic = OG_MR_MAGIC;
-    f.schema = OG_MR_SCHEMA;
-    for (unsigned i = 0u; i < OG_MR_SLOTS; i++)
-        f.slot[i] = table->slot[i];
-    og_mr_sanitize_n(f.slot, OG_MR_SLOTS);
-    f.check = og_mr_checksum_n(f.slot, OG_MR_SLOTS);
-
-    while (__atomic_exchange_n(&og_mr_io_lock, 1u, __ATOMIC_ACQUIRE)) {}
-    og_status res = atomic_write_setting_file(mr_slots_tmp_path, mr_slots_path, &f, sizeof f);
     __atomic_store_n(&og_mr_io_lock, 0u, __ATOMIC_RELEASE);
     return res;
 }
@@ -450,9 +424,9 @@ int og_fw_cp_get_proxy(void)
     return frame >= 1 && frame <= 3 ? frame - 1 : -1;
 }
 
-/* Send one synchronous CP-level HD park CMD 0x4000 (size=5, sysfr=0 NTSC / 1 PAL)
+/* Main 6.18: Send one synchronous CP-level HD park CMD 0x4000 (size=5, sysfr=0 NTSC / 1 PAL)
  * via previous_cp_movie_format (0x035ed6e0) without touching AP Backup.bin or MR slots.
- * Matches the menu switch's ~90 ms HD park byte-for-byte so
+ * Matches the menu switch's proven 90-93 ms HD park (events seq 223/264) byte-for-byte so
  * subsequent same-carrier 4K CMD 0x4000 (e.g. PAL MR3 4K OG 25p <-> AUTO XAVC S 4K 25p)
  * executes a full ~106 ms native cross-mode HD -> 4K IMX710 + FE/ISP hardware rebuild. */
 og_status og_fw_cp_hd_park(int ntsc)

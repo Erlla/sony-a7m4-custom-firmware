@@ -107,6 +107,16 @@ typedef struct me_dbl_blend_result {
     uint32_t peak_mem_kb;
 } me_dbl_blend_result_t;
 
+struct me_dbl_exif_info;
+
+typedef struct me_dbl_encode_result {
+    uint32_t out_bytes;
+    uint16_t width;
+    uint16_t height;
+    uint8_t  resp_flags;
+    uint32_t peak_mem_kb;
+} me_dbl_encode_result_t;
+
 /* Streaming Decoder API */
 int  me_dbl_jdec_open_file(me_dbl_jdec_t *dec, const char *path,
                            uint64_t start_off, uint64_t max_len);
@@ -126,9 +136,20 @@ int  me_dbl_jenc_encode_mem_rgb(const uint8_t *rgb, uint32_t w, uint32_t h,
                                 int quality, uint8_t *dst, size_t dst_cap,
                                 size_t *out_len);
 
+/* Atomic Baseline NEON JPEG File Encoder with EXIF APP1 + 160x120 IFD1 Thumbnail */
+int  me_dbl_jenc_write_rgb_file(const uint8_t *rgb, uint32_t width, uint32_t height,
+                                uint32_t stride, const char *out_path,
+                                uint8_t quality, uint32_t flags,
+                                const struct me_dbl_exif_info *exif,
+                                me_dbl_encode_result_t *res);
+
 /* NEON / Scalar exact 8-bit sRGB row blender */
 void me_dbl_blend_rgb_row(uint8_t *dst, const uint8_t *a, const uint8_t *b,
                           size_t nbytes, uint8_t mode);
+
+/* Optional peer-liveness commit hook (installed by me_dbl_daemon for socket RPCs) */
+void me_dbl_jpeg_set_commit_hook(int (*fn)(void *ctx), void *ctx);
+int  me_dbl_jpeg_commit_allowed(void);
 
 /* Full Parallel Streaming 2-Shot Blend + EXIF/ICC + 160x120 Thumbnail Rebuild */
 int  me_dbl_blend_2shot_files(const char *path1, const char *path2,

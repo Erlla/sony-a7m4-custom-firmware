@@ -54,8 +54,8 @@ flowchart TD
    - 未点击同步时零音频流挂载、零 mmap、零 CPU 唤醒。
 2. **音频前端自动辅助与全路径安全还原**：
    - 即使机身关闭了 `音频录制`、处于 **S&Q** 模式、开启了 `减少风声噪点`，或将麦口录音电平调得很低（`< 4`），点击同步时均自动临时切换 3.5mm 外麦并解除静音/关闭风噪/抬升增益；无论同步成功、检测超时、电平异常还是热休眠中断，都会无条件恢复原始音频参数。
-3. **S&Q 退出 Free-Run 时间码自动追赶（AP + CP 只读 `0xE9 "LTCT"`）**：
-   - 原厂相机进入 S&Q 时会暂停 CP Free-Run 时间码递增；通过 CP 侧只读查询通道 [`ltc_tc_cp.c`](../../native/ltc-timecode-jam-sync/ltc_tc_cp.c)（复用既有接收钩子，对 CP 时间码全局内存严格只读），AP 在切入 S&Q 前锚定真实时间码与单调/日历时钟（包含关机/暖休眠期间流逝时长），切回普通视频模式并完成稳态收敛后自动以 O(1) DF/NDF 算法补齐流逝帧数，维持多机位 `Free Run` 连续性。
+3. **S&Q 退出 Free-Run 时间码自动追赶（AP + CP 只读 `0xE9 "LTCT"`，兼容 RAW 开关与载波切换）**：
+   - 原厂相机进入 S&Q 时会暂停 CP Free-Run 时间码递增；通过 CP 侧只读查询通道 [`ltc_tc_cp.c`](../../native/ltc-timecode-jam-sync/ltc_tc_cp.c)（复用既有接收钩子，对 CP 时间码全局内存严格只读），AP 在切入 S&Q 前锚定真实时间码与单调/日历时钟（包含关机/暖休眠期间流逝时长），切回普通视频模式后经 `1500 ms` 入口宽限与 `650 ms` 载波切换稳态等待（同时监听 RAW 开启/关闭、MR 切换与扩展模式忙态 `k32_carrier_busy`，支持快速往返切挡与 `FIRING` 重试），自动以 O(1) DF/NDF 算法补齐流逝帧数，维持多机位 `Free Run` 连续性。
 4. **配套零依赖 Windows PC 声卡 LTC 发生器**：
    - [`native/ltc-timecode-jam-sync/pc_ltc_generator.py`](../../native/ltc-timecode-jam-sync/pc_ltc_generator.py) 仅使用 Python 3 标准库（`ctypes` + `winmm.dll` 4 缓冲环形输出），支持直连电脑耳机口发实时时间码（含 `--wallclock` 对齐本机时钟）或导出 48 kHz WAV 测试文件，默认 **`-24 dBFS`** 对相机 3.5mm 麦口安全不削波。
 

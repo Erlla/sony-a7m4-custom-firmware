@@ -106,3 +106,20 @@ cdng_lcd_rec_stby_hook:
     mov  w0, #1
     b    stock_lcd_rec_stby_cont
     .size cdng_lcd_rec_stby_hook, .-cdng_lcd_rec_stby_hook
+
+/* 6. CinemaDNG .SRAW v3 WB metadata +4 entry trampolines (pure Stage 1C PH[28], +0 B PH[26]):
+ *    Preserve exact PH[26] entry instructions for cdng_sraw_build_file_header (sub sp, sp, #0x70)
+ *    and cdng_sraw_build_frm3 (stp x30, x27, [sp, #-0x50]!, keeping 9th stack arg lmb_seq at [sp, #0x50]). */
+    .global cdng_wb_sraw_hdr_orig_cont
+    .type cdng_wb_sraw_hdr_orig_cont, %function
+cdng_wb_sraw_hdr_orig_cont:
+    sub  sp, sp, #0x70
+    b    orig_cdng_sraw_build_file_header_plus4
+    .size cdng_wb_sraw_hdr_orig_cont, .-cdng_wb_sraw_hdr_orig_cont
+
+    .global cdng_wb_sraw_frm3_orig_cont
+    .type cdng_wb_sraw_frm3_orig_cont, %function
+cdng_wb_sraw_frm3_orig_cont:
+    stp  x30, x27, [sp, #-0x50]!
+    b    orig_cdng_sraw_build_frm3_plus4
+    .size cdng_wb_sraw_frm3_orig_cont, .-cdng_wb_sraw_frm3_orig_cont

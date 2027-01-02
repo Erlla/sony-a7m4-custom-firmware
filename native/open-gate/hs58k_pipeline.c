@@ -123,8 +123,8 @@ static u32 profile_wh(u32 token) {
 
 /* Dynamically register 3.2K 100p (3200x1792) or S35 4K 3:2 (3840x2560) in RW RAM STP
  * picture table slot [15] (0x0100C454 + r10*0x300 + 15*0x30, r10=0..6) with (1,1,0,1)
- * superset flags, preserving stock [0..12], R356 [13..14], and zero ROM CP_DATA edits,
- * while preventing OG -> 3.2K 100p slot [15] overwrites. */
+ * superset flags, preserving stock [0..12], R356 [13..14], and zero ROM CP_DATA edits.
+ * Fixes the v6.99 OG -> 3.2K 100p slot [15] clobber bug simultaneously. */
 static __attribute__((noinline)) void k60_ensure_stp_slot15(u32 wh) {
     if (wh != 0x07000c80u && wh != 0x0a000f00u)
         return;
@@ -275,20 +275,22 @@ static __attribute__((noinline)) u32 qualified_ctx(void *c, u32 f5, u32 f6, u32 
     if ((token & 15u) == 9u) {
         return (bp[0x1198u / 4u] == 5u && variant <= 1u) ? token : 0u;
     }
-    /* Exempt S35 4K 3:2 (token 7, 0xAB) from !bp[+0x254] (matching token 9, 0xAC)
-     * because 0x0822 is itself S35/APS-C and AP k32_manual_apsc_on() already gates manual
-     * APS-C=ON; eliminates the 220..260 ms 0x0821 detour on MR2 (3.5K OG) -> MR3 (S35 4K 3:2)
-     * while keeping !bp[+0x254] strictly enforced for 5.8K FF (token 5/6). */
-    return !variant && ((token & 15u) == 7u || !bp[0x254u / 4u]) &&
-           bp[0x1198u / 4u] == 0u && bp[0x2554u / 4u] != 2u
-           ? token : 0u;
+    /* Main 6.17 (#1209): Mirror token 9 (variant <= 1u) for S35 4K 3:2 (token 7, 0xAB),
+     * because 0x00a1e37c passes variant = (bp[+0x254] != 0) ? 1 : 0, which previously made
+     * !variant short-circuit and defeat the 6.13 !bp[+0x254] exemption on stale 4K 50p crop
+     * (e.g. XAVC S-I 4K 50p -> HS S35 4K 3:2). Keep !variant && !bp[+0x254] strictly
+     * enforced for 5.8K FF (K58_MODE, token 5/6). */
+    if ((token & 15u) == 7u) {
+        return (variant <= 1u && bp[0x1198u / 4u] == 0u && bp[0x2554u / 4u] != 2u) ? token : 0u;
+    }
+    return !variant && !bp[0x254u / 4u] && bp[0x1198u / 4u] == 0u && bp[0x2554u / 4u] != 2u ? token : 0u;
 }
 
 static __attribute__((noinline)) u32 build_plan(u32 code, u32 f5, u32 f6, u32 variant, void *out) {
     u32 selected_mode = (code == 9u) ? K5220_MODE : (code == 7u ? K822_MODE : K58_MODE);
     u32 exec = (selected_mode == K5220_MODE) ? 0x4331c5u : 0x4394a9u;
     u32 meta = (selected_mode == K5220_MODE) ? 4u : 3u;
-    if (selected_mode == K5220_MODE) variant = 0u;
+    if (selected_mode != K58_MODE) variant = 0u;
     return ((u32 (*)(u32, u32, u32, u32, u32, u32, u32, void *))0xa1c917u)(
         selected_mode, f5, f6, exec, variant, meta, 1, out);
 }

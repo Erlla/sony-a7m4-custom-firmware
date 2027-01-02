@@ -3,11 +3,11 @@
  * on Sony ILCE-7M4 (6.02, Stage 1C PH[28] RX / PH[29] RW).
  *
  * Strict constraints:
- * - Compiled via build_usb_ssd_ap_uxc.py COMPILE_FLAGS (-target aarch64-freestanding-none
- * -mno-outline-atomics -mstrict-align -fpie -Os -ffreestanding -fno-builtin
- * -fno-stack-protector); ARMv8.0 Cortex-A53 userspace-safe code (no LSE atomics).
- * - 0 .data, 0 relocs, 0 ARMv8.1 LSE atomics, 0 libc dependencies.
- * - 100% compatible with Hearts-Ace LensWB-Studio.html & LENSWB.BIN (LWBC v1).
+ *   - Compiled via build_stage1c.py COMPILE_FLAGS (-target aarch64-freestanding-none
+ *     -mno-outline-atomics -mstrict-align -fpie -Os -ffreestanding -fno-builtin
+ *     -fno-stack-protector); ARMv8.0 Cortex-A53 userspace-safe code (no LSE atomics).
+ *   - 0 .data, 0 relocs, 0 ARMv8.1 LSE atomics, 0 libc dependencies.
+ *   - 100% compatible with Hearts-Ace LensWB-Studio.html & LENSWB.BIN (LWBC v1).
  */
 #include "lenswb_ap.h"
 #include "stage1c_util.h"
@@ -15,7 +15,7 @@
 #include <stdint.h>
 
 /* =========================================================================
- * 1. External Bindings (resolved PC-relatively via build_usb_ssd_ap_uxc.py; 0 GOT)
+ * 1. External Bindings (resolved PC-relatively via build_stage1c.py; 0 GOT)
  * ========================================================================= */
 #pragma GCC visibility push(hidden)
 
@@ -47,11 +47,12 @@ extern void     prev_lenswb_inhibit_caution_clear(void *mgr, uint32_t id);
 extern void     prev_lenswb_power_off_run(void *self);                                /* -> blbt_power_off_run_hook */
 extern void     prev_lenswb_power_on_run(void *self);                                 /* -> blbt_power_on_run_hook */
 extern void     prev_lenswb_power_off_cancel_run(void *self);                         /* -> blbt_power_off_cancel_run_hook */
-extern void     blbt_tick_poll(void);                                                 /* Bulb Timer tick */
-extern void     ltc_tick_poll(void);                                                  /* LTC sync tick */
+extern void     blbt_tick_poll(void);                                                 /* v6.81 Bulb Timer tick */
+extern void     ltc_tick_poll(void);                                                  /* v6.82 LTC sync tick */
 #ifdef STAGE1C_DREC_4KFF
-extern void     drec_4kff_tick(void);                                                 /* Direct REC 4KFF tick */
-extern void     drec_4kff_cancel(void);                                               /* Direct REC 4KFF cancel */
+extern void     drec_4kff_tick(void);                                                 /* v6.88 Direct REC 4KFF tick */
+extern void     drec_4kff_cancel(void);                                               /* v6.88 Direct REC 4KFF cancel */
+extern void     s35_stage2_tick_step(void);                                           /* v6.15 S35->FF Stage 2 post-tick */
 #endif
 
 #pragma GCC visibility pop
@@ -199,7 +200,7 @@ static void lwb_persist_cfg_sync(void) {
 retry_cfg:
     if (__atomic_exchange_n(&g_lwb.cfg_io_lock, 1u, __ATOMIC_ACQ_REL) != 0u) {
         /* Active writer holds cfg_io_lock and will loop on cfg_gen mismatch, or tick_worker
- * will flush cfg_dirty. Zero spin / zero LENSWB_CFG.NEW race! */
+         * will flush cfg_dirty. Zero spin / zero LENSWB_CFG.NEW race! */
         return;
     }
     ok = 1;
@@ -254,10 +255,10 @@ static uint32_t lwb_load_cfg(void) {
 
 /*
  * Parse & validate a binary LENSWB.BIN image (LWBC v1):
- * - Strict header check: magic="LWBC", version=1, entry_size=68, count in 0..10, reserved=0.
- * - Strict exact file size: len == 16 + count * 68.
- * - Strict IEEE CRC-32 over body bytes [16..len) (0x00000000 when count==0).
- * - Each entry: valid normalized ASCII LensModel (1..64 B) and r_q8/b_q8 in 180..350.
+ *   - Strict header check: magic="LWBC", version=1, entry_size=68, count in 0..10, reserved=0.
+ *   - Strict exact file size: len == 16 + count * 68.
+ *   - Strict IEEE CRC-32 over body bytes [16..len) (0x00000000 when count==0).
+ *   - Each entry: valid normalized ASCII LensModel (1..64 B) and r_q8/b_q8 in 180..350.
  * Returns 1 on valid file (out_count set to 0..10), 0 on invalid.
  */
 static int lwb_parse_table(const uint8_t *buf, size_t len,
@@ -302,7 +303,7 @@ static int lwb_parse_table(const uint8_t *buf, size_t len,
 
 /* Re-match g_lwb.lens_name against g_lwb.entries (caller MUST hold g_lwb.lock).
  * Computes match in locals and writes g_lwb.lens_matched ONCE cleanly so lock-free UI
- * readers in lwb_disabled_reason_code never observe a transient torn NO_MATCH! */
+ * readers in lwb_disabled_reason_code() never observe a transient torn NO_MATCH! */
 static void lwb_rematch_locked(void) {
     uint32_t matched = 0u;
     uint16_t r_q8    = (uint16_t)LWB_GAIN_UNITY;
@@ -380,7 +381,7 @@ static int lwb_sync_wb_to_cp(void) {
 retry_send:
     if (__atomic_exchange_n(&g_lwb.send_lock, 1u, __ATOMIC_ACQ_REL) != 0u) {
         /* Active sender holds send_lock and will loop to flush our newer sync_gen
- * (or tick_worker will flush sync_dirty==1). Zero spin / zero reordering! */
+         * (or tick_worker will flush sync_dirty==1). Zero spin / zero reordering! */
         return 0;
     }
     sent_ok = 1;
@@ -433,9 +434,9 @@ retry_send:
 
 /* =========================================================================
  * 6. Cold-Boot eMMC Load & Drive-Letter Edge-Detected SD1/SD2 Import
- * (Note: zero 2.8 s cold-boot timeout, live late-mount /
- * USB-disconnect / hot-swap / Warm-Resume rescan, bounded Fsys_Open retries,
- * Slot 1 priority over Slot 2, and zero redundant eMMC wear!)
+ *    (Fixes #214 RC-1/RC-2/RC-3: zero 2.8 s cold-boot timeout, live late-mount /
+ *     USB-disconnect / hot-swap / Warm-Resume rescan, bounded Fsys_Open retries,
+ *     Slot 1 priority over Slot 2, and zero redundant eMMC wear!)
  * ========================================================================= */
 /* Read <drive>:/LENSWB.BIN via Sony PrFILE2 FSYS (strictly read-only; NEVER deletes SD file).
  * Returns byte count (0..LWB_FILE_MAX_SIZE+1), or -1 if absent / open error. */
@@ -481,7 +482,7 @@ static void lwb_install_table(const lwb_ram_entry_t *entries, uint32_t count,
     }
     if (!is_sd_update) {
         /* Cold boot: preserve persisted LENSWB_CFG.BIN preference in RAM (effective WB
- * stays 0 whenever table_valid==0; late SD import keeps live RAM g_lwb.menu_on!). */
+         * stays 0 whenever table_valid==0; late SD import keeps live RAM g_lwb.menu_on!). */
         g_lwb.menu_on = force_cfg_zero ? 0u : (cold_cfg_on ? 1u : 0u);
     } else if (force_cfg_zero || !valid) {
         g_lwb.menu_on = 0u;
@@ -492,7 +493,7 @@ static void lwb_install_table(const lwb_ram_entry_t *entries, uint32_t count,
         }
     }
     /* Note: when is_sd_update && valid && !force_cfg_zero, keep g_lwb.menu_on untouched
- * from live RAM under g_lwb.lock — NEVER re-read /setting/LENSWB_CFG.BIN outside lock! */
+     * from live RAM under g_lwb.lock — NEVER re-read /setting/LENSWB_CFG.BIN outside lock! */
 
     lwb_rematch_locked();
     g_lwb.cp_synced = 0u;
@@ -634,7 +635,7 @@ static void lwb_sd_poll_step(uint64_t now_ms) {
             }
         } else if (d != g_lwb.last_d[s]) {
             /* Drive-letter rising/change edge: late cold-boot mount, USB MSC remount,
- * card hot-swap, or Warm Resume rescan! */
+             * card hot-swap, or Warm Resume rescan! */
             g_lwb.last_d[s]        = d;
             g_lwb.retry_rem[s]     = (uint8_t)LWB_SD_MAX_RETRIES;
             g_lwb.retry_next_ms[s] = now_ms;
@@ -732,6 +733,7 @@ void lenswb_tick_poll(void) {
     ltc_tick_poll();
 #ifdef STAGE1C_DREC_4KFF
     drec_4kff_tick();
+    s35_stage2_tick_step();
 #endif
 }
 
@@ -749,7 +751,7 @@ __attribute__((visibility("default")))
 void lenswb_power_on_run_hook(void *self) {
     prev_lenswb_power_on_run(self);
     /* Warm Resume: signal atomic rescan_req consumed exclusively by tick_worker
- * (zero non-atomic last_d/retry_rem races!) and trigger immediate CP query + re-sync. */
+     * (zero non-atomic last_d/retry_rem races!) and trigger immediate CP query + re-sync. */
     __atomic_store_n(&g_lwb.rescan_req, 1u, __ATOMIC_RELEASE);
     __atomic_store_n(&g_lwb.cp_synced, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&g_lwb.need_query, 1u, __ATOMIC_RELEASE);
@@ -829,7 +831,7 @@ int lenswb_ap_handle_rx(const uint8_t *msg, uint32_t src) {
     lwb_lock_release();
 
     /* Immediately synchronize WB transmittance state to CP (clears on OEM/unmatched,
- * auto-restores on calibrated 3rd-party lens when g_lwb.menu_on == 1!). */
+     * auto-restores on calibrated 3rd-party lens when g_lwb.menu_on == 1!). */
     (void)lwb_sync_wb_to_cp();
     return 1;
 }
@@ -946,13 +948,13 @@ void lenswb_inhibit_caution_clear_hook(void *mgr, uint32_t id) {
 
 /* =========================================================================
  * 10. Live Menu Repaint Hooks on Lens Hot-Swap (Chained via Vtable RELAs!)
- * - 0x059a5128 (scr7001_1004, scene 0x2d7): chains 0x019d7998 (preserving
- * R359's 0x08fb9440 Custom Shutter Sound hook!), refreshes leaf cache
- * [0x059f3070] via 0x01c1ec5c(ctrl, 0x0a8), and calls scr7001_1004
- * repaint 0x0221d418(ctrl, ev_ctx) ONLY when ev_ctx != NULL and the
- * active submenu (0x02915f1c) is 镜头补偿 (0x000000b6).
- * - 0x059a50c0 (scr7001_1003, scene 0x2d6): chains 0x019d7310, then
- * refreshes leaf cache [0x059f3070] via 0x01c1ec5c(ctrl, 0x0a8).
+ *     - 0x059a5128 (scr7001_1004, scene 0x2d7): chains 0x019d7998 (preserving
+ *       R359's 0x08fb9440 Custom Shutter Sound hook!), refreshes leaf cache
+ *       [0x059f3070] via 0x01c1ec5c(ctrl, 0x0a8), and calls scr7001_1004
+ *       repaint 0x0221d418(ctrl, ev_ctx) ONLY when ev_ctx != NULL and the
+ *       active submenu (0x02915f1c) is 镜头补偿 (0x000000b6).
+ *     - 0x059a50c0 (scr7001_1003, scene 0x2d6): chains 0x019d7310, then
+ *       refreshes leaf cache [0x059f3070] via 0x01c1ec5c(ctrl, 0x0a8).
  * ========================================================================= */
 #define LWB_EV_UI_TICK        0x020f0000u
 #define LWB_SCR_1003_ID       0x02d6u
@@ -1078,11 +1080,11 @@ uint32_t lenswb_diag_get_rescan_req(void) {
  * ========================================================================= */
 __asm__(
     /* 1. AP Inbound 0x80020002 OSAL Rx hook @ 0x035ed3e8:
- * Entry: x19 = msg, w20 = src, w22 = qid, x29 = caller FP.
- * Fast path (msg[0] != 0xE7): executes original `ldrb w0, [x19]` and branches
- * to 0x035ed3ec with zero stack traffic.
- * Consumed path: branches to 0x035ed484 (which calls osal_free(w22, [x29,#0x60])
- * and loops back to 0x035ed380 — do NOT double-free here!). */
+     *    Entry: x19 = msg, w20 = src, w22 = qid, x29 = caller FP.
+     *    Fast path (msg[0] != 0xE7): executes original `ldrb w0, [x19]` and branches
+     *    to 0x035ed3ec with zero stack traffic.
+     *    Consumed path: branches to 0x035ed484 (which calls osal_free(w22, [x29,#0x60])
+     *    and loops back to 0x035ed380 — do NOT double-free here!). */
     ".section .text.lenswb_ap_osal_rx_hook,\"ax\",%progbits\n"
     ".balign 4\n"
     ".global lenswb_ap_osal_rx_hook\n"
@@ -1106,7 +1108,7 @@ __asm__(
     ".size lenswb_ap_osal_rx_hook, .-lenswb_ap_osal_rx_hook\n"
 
     /* 2. MenuDB commit bypass (chained me_dbl -> lenswb -> usb):
- * Skip stock PRM 0x5a5 commit side effects when x20 == MID 169 leaf 0x0597f270. */
+     *    Skip stock PRM 0x5a5 commit side effects when x20 == MID 169 leaf 0x0597f270. */
     ".section .text.lenswb_menu_commit_bypass,\"ax\",%progbits\n"
     ".balign 4\n"
     ".global lenswb_menu_commit_bypass\n"
@@ -1122,7 +1124,7 @@ __asm__(
     ".size lenswb_menu_commit_bypass, .-lenswb_menu_commit_bypass\n"
 
     /* 3. Leaf disabled caution hook (chained me_dbl -> lenswb -> usb):
- * x1 = clicked leaf pointer; if handled, jump to epilogue 0x01c0ec2c. */
+     *    x1 = clicked leaf pointer; if handled, jump to epilogue 0x01c0ec2c. */
     ".section .text.lenswb_leaf_disabled_caution_hook,\"ax\",%progbits\n"
     ".balign 4\n"
     ".global lenswb_leaf_disabled_caution_hook\n"

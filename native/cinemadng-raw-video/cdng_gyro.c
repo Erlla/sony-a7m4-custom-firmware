@@ -1,20 +1,20 @@
 /*
- * CinemaDNG 2000 Hz Hardware Gyroscope Logger -> Gyroflow .gcsv v1.3 (AP-only).
+ * CinemaDNG 2000 Hz Hardware Gyroscope Logger -> Gyroflow .gcsv v1.3 (v6.54, AP-only).
  *
  * Strictly compiled with -mcpu=generic-neon-fp_armv8 -mgeneral-regs-only -fpie:
- * - ZERO FP/SIMD instructions, ZERO LSE atomics, ZERO .data, ZERO dynamic relocations.
- * - Verified against real A7M4 live silicon Mlog dump :
- * * wr_idx @ 0x0140D5A8 (read 64 B @ 0x0140D580, offset +0x28, value 0..9)
- * * 10 slots @ 0x01A6167C + slot * 0x824 (read first 832 B = 0x340 B)
- * * slot+0x00 (u32): vfc | +0x12 (u16): orient_code (0x0420 normal, 0x0431 180-deg flip)
- * * slot+0x16 (u16): sample_rate (2000 Hz) | +0x34 (u8): gyro_invalid
- * * slot+0x4a..+0x4f (3x s16): live gyro_bias[3]
- * * slot+0x64 + b*0xB4 (b=0..3): sub-block count = (blk[2] >> 4) & 0x0F (UNSIGNED, <= 11)
- * * sample k @ blk + 3 + k*16:
- * [0]=flags ((flags & 0x0C) == 0x0C -> hardware VSYNC edge; sync_delta_us @ [14..15]!)
- * [7..12]=int16 gx, gy, gz (LE); ignore [14..15] on non-VSYNC samples (mod-40 index!)
- * * Timestamp anchor: Frame 0 VSYNC sample gets t = (int64_t)sync_delta_us - 800 us,
- * subsequent samples step by exact 500 us (2000.0 Hz).
+ *   - ZERO FP/SIMD instructions, ZERO LSE atomics, ZERO .data, ZERO dynamic relocations.
+ *   - Verified against real A7M4 live silicon Mlog dump (#277 / #281):
+ *       * wr_idx @ 0x0140D5A8 (read 64 B @ 0x0140D580, offset +0x28, value 0..9)
+ *       * 10 slots @ 0x01A6167C + slot * 0x824 (read first 832 B = 0x340 B)
+ *       * slot+0x00 (u32): vfc | +0x12 (u16): orient_code (0x0420 normal, 0x0431 180-deg flip)
+ *       * slot+0x16 (u16): sample_rate (2000 Hz) | +0x34 (u8): gyro_invalid
+ *       * slot+0x4a..+0x4f (3x s16): live gyro_bias[3]
+ *       * slot+0x64 + b*0xB4 (b=0..3): sub-block count = (blk[2] >> 4) & 0x0F (UNSIGNED, <= 11)
+ *       * sample k @ blk + 3 + k*16:
+ *           [0]=flags ((flags & 0x0C) == 0x0C -> hardware VSYNC edge; sync_delta_us @ [14..15]!)
+ *           [7..12]=int16 gx, gy, gz (LE); ignore [14..15] on non-VSYNC samples (mod-40 index!)
+ *       * Timestamp anchor: Frame 0 VSYNC sample gets t = (int64_t)sync_delta_us - 800 us,
+ *         subsequent samples step by exact 500 us (2000.0 Hz).
  */
 #include "cdng_gyro.h"
 #include "cdng_format.h"
@@ -39,6 +39,7 @@
 #ifdef AP_MAINLINE_SHARED_UTIL
 #define cdng_gyr_sys3 cdng_sys3
 #define cdng_gyr_sys6 cdng_sys6
+#define cdng_gyr_monotonic_us cdng_monotonic_us
 __attribute__((visibility("hidden")))
 extern int cdng_fsys_write_all(const cdng_prfile_ctx_t *pctx, void *h, const uint8_t *buf, uint32_t len);
 #else
@@ -61,6 +62,12 @@ static inline long cdng_gyr_sys6(long nr, long a0, long a1, long a2, long a3, lo
     register long x8 __asm__("x8") = nr;
     __asm__ volatile ("svc #0" : "+r"(x0) : "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x5), "r"(x8) : "memory");
     return x0;
+}
+
+static uint64_t cdng_gyr_monotonic_us(void) {
+    struct { long sec; long nsec; } ts = { 0L, 0L };
+    if (cdng_gyr_sys3(113L, 1L, (long)&ts, 0L) != 0L) return 0ULL;
+    return (uint64_t)ts.sec * 1000000ULL + (uint64_t)(ts.nsec / 1000L);
 }
 #endif
 
@@ -120,6 +127,14 @@ static uint16_t  cdng_gyr_orient_code;
 static uint32_t  cdng_gyr_samples_pushed;
 static uint32_t  cdng_gyr_bytes_written;
 static uint32_t  cdng_gyr_drops;
+__attribute__((visibility("hidden"))) cdng_gyro_slot_sink_fn cdng_gyr_slot_sink;
+__attribute__((visibility("hidden"))) uint32_t               cdng_gyr_in_backfill;
+__attribute__((visibility("hidden"))) uint64_t               cdng_gyr_f0_t_vid_us;
+__attribute__((visibility("hidden"))) uint8_t                cdng_gyr_wait_active;
+static uint8_t   cdng_gyr_wait_slot;
+static uint64_t  cdng_gyr_wait_t0;
+static uint32_t  cdng_gyr_skip_smp;
+static int32_t   cdng_gyr_sync_adjust;
 
 int cdng_gyro_ring_alloc(void) {
     if (cdng_gyr_ring_base) {
@@ -165,6 +180,18 @@ void cdng_gyro_reset_session(uint32_t res_id) {
     __atomic_store_n(&cdng_gyr_samples_pushed, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&cdng_gyr_bytes_written, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&cdng_gyr_drops, 0u, __ATOMIC_RELEASE);
+    cdng_gyr_slot_sink   = 0;
+    cdng_gyr_in_backfill = 0u;
+    cdng_gyr_f0_t_vid_us = 0ULL;
+    cdng_gyr_wait_active = 0u;
+    cdng_gyr_wait_slot   = 0u;
+    cdng_gyr_wait_t0     = 0ULL;
+    cdng_gyr_skip_smp    = 0u;
+    __atomic_store_n(&cdng_gyr_sync_adjust, 0, __ATOMIC_RELEASE);
+}
+
+int32_t cdng_gyro_get_sync_adjust_frames(void) {
+    return __atomic_load_n(&cdng_gyr_sync_adjust, __ATOMIC_ACQUIRE);
 }
 
 static int cdng_gyr_ring_push(const uint8_t *src, size_t len) {
@@ -190,13 +217,19 @@ static int cdng_gyr_ring_push(const uint8_t *src, size_t len) {
     return 1;
 }
 
+static int gyr_slot_hdr_valid(const uint8_t *slot) {
+    uint16_t srate = gyr_rd16(slot + 0x16u);
+    return (srate >= 1000u && srate <= 4000u && slot[0x34u] == 0u) ? 1 : 0;
+}
+
 uint32_t cdng_gyro_process_slot(const uint8_t *slot, size_t slot_len) {
+    uint32_t skip_before_smp = cdng_gyr_skip_smp;
+    cdng_gyr_skip_smp = 0u;
     if (!slot || slot_len < CDNG_GYRO_SLOT_READ_BYTES || !cdng_gyr_ring_base)
         return 0u;
 
     /* Validate sample_rate (+0x16, expect 2000 Hz) and gyro_invalid (+0x34 == 0) */
-    uint16_t srate = gyr_rd16(slot + 0x16u);
-    if (srate < 1000u || srate > 4000u || slot[0x34u] != 0u)
+    if (!gyr_slot_hdr_valid(slot))
         return 0u;
 
     /* Deduplicate unchanged slot via monotonic vfc (+0x00) */
@@ -216,6 +249,7 @@ uint32_t cdng_gyro_process_slot(const uint8_t *slot, size_t slot_len) {
     int32_t bz = (int32_t)gyr_rds16(slot + 0x4eu);
 
     uint32_t pushed = 0u;
+    uint32_t smp_idx = 0u;
     char line[64];
 
     /* 4 sub-blocks at +0x64 + b * 0xB4 (each up to 11 samples of 16 B) */
@@ -225,7 +259,9 @@ uint32_t cdng_gyro_process_slot(const uint8_t *slot, size_t slot_len) {
         uint32_t count = ((uint32_t)blk[2] >> 4) & 0x0Fu;
         if (count > 11u) count = 11u;
 
-        for (uint32_t k = 0u; k < count; k++) {
+        for (uint32_t k = 0u; k < count; k++, smp_idx++) {
+            if (smp_idx < skip_before_smp)
+                continue;
             const uint8_t *smp = blk + 3u + k * 16u;
             uint8_t fl = smp[0];
             int is_vsync = ((fl & 0x0Cu) == 0x0Cu) ? 1 : 0;
@@ -250,7 +286,7 @@ uint32_t cdng_gyro_process_slot(const uint8_t *slot, size_t slot_len) {
             }
 
             /* Emit Gyroflow v1.3 ASCII header into ring[0..hlen) exactly once right before
- * pushing sample #0 (uses live orient_code & res_id; enables zero-copy 2 MiB RU flushes!). */
+             * pushing sample #0 (uses live orient_code & res_id; enables zero-copy 2 MiB RU flushes!). */
             if (!cdng_gyr_hdr_emitted) {
                 char hdr[256];
                 uint16_t cur_oc = __atomic_load_n(&cdng_gyr_orient_code, __ATOMIC_ACQUIRE);
@@ -261,19 +297,17 @@ uint32_t cdng_gyro_process_slot(const uint8_t *slot, size_t slot_len) {
                 cdng_gyr_hdr_emitted = 1u;
             }
 
-            int32_t gx = (int32_t)gyr_rds16(smp + 7u)  - bx;
-            int32_t gy = (int32_t)gyr_rds16(smp + 9u)  - by;
-            int32_t gz = (int32_t)gyr_rds16(smp + 11u) - bz;
+            int64_t cols[4];
+            cols[0] = cdng_gyr_sample_t_us;
+            cols[1] = (int64_t)((int32_t)gyr_rds16(smp + 7u)  - bx);
+            cols[2] = (int64_t)((int32_t)gyr_rds16(smp + 9u)  - by);
+            cols[3] = (int64_t)((int32_t)gyr_rds16(smp + 11u) - bz);
 
             size_t lp = 0u;
-            lp = gyr_fmt_i64(line, lp, sizeof(line), cdng_gyr_sample_t_us);
-            if (lp < sizeof(line)) line[lp++] = ',';
-            lp = gyr_fmt_i64(line, lp, sizeof(line), (int64_t)gx);
-            if (lp < sizeof(line)) line[lp++] = ',';
-            lp = gyr_fmt_i64(line, lp, sizeof(line), (int64_t)gy);
-            if (lp < sizeof(line)) line[lp++] = ',';
-            lp = gyr_fmt_i64(line, lp, sizeof(line), (int64_t)gz);
-            if (lp < sizeof(line)) line[lp++] = '\n';
+            for (uint32_t j = 0u; j < 4u; j++) {
+                lp = gyr_fmt_i64(line, lp, sizeof(line), cols[j]);
+                if (lp < sizeof(line)) line[lp++] = (j < 3u) ? ',' : '\n';
+            }
 
             if (cdng_gyr_ring_push((const uint8_t *)line, lp)) {
                 pushed++;
@@ -287,6 +321,11 @@ uint32_t cdng_gyro_process_slot(const uint8_t *slot, size_t slot_len) {
     return pushed;
 }
 
+static int gyr_read_slot(cdng_gyro_pcidma_fn read_fn, uint32_t s) {
+    uint64_t slot_pa = (uint64_t)CDNG_CP_MLOG_SLOTS_VA + (uint64_t)s * (uint64_t)CDNG_CP_MLOG_SLOT_BYTES;
+    return read_fn(slot_pa, CDNG_GYRO_SLOT_READ_BYTES);
+}
+
 uint32_t cdng_gyro_drain_cp(cdng_gyro_pcidma_fn read_fn, const uint8_t *ctrl_va, size_t ctrl_cap) {
     if (!read_fn || !ctrl_va || ctrl_cap < CDNG_GYRO_SLOT_READ_BYTES || !cdng_gyr_ring_base)
         return 0u;
@@ -298,19 +337,129 @@ uint32_t cdng_gyro_drain_cp(cdng_gyro_pcidma_fn read_fn, const uint8_t *ctrl_va,
     if (wr_idx >= CDNG_CP_MLOG_SLOT_COUNT)
         return 0u;
 
-    /* CP Mlog semantics (cpapp-b 0x009b732e/0x009b7386 + ):
- * wr_idx increments immediately at sub_slot==0, so active_slot = (wr_idx - 1) % 10 is
- * CURRENTLY BEING WRITTEN (half-filled with stale tail sub-blocks!), and (wr_idx - 2) % 10
- * is the newest FINALIZED slot! Never read active_slot until wr_idx advances past it. */
+    /* CP Mlog semantics (cpapp-b 0x009b732e/0x009b7386 + #281 silicon):
+     *   wr_idx increments immediately at sub_slot==0, so active_slot = (wr_idx - 1) % 10 is
+     *   CURRENTLY BEING WRITTEN (half-filled with stale tail sub-blocks!), and (wr_idx - 2) % 10
+     *   is the newest FINALIZED slot! Never read active_slot until wr_idx advances past it. */
     uint32_t active_slot = (wr_idx + CDNG_CP_MLOG_SLOT_COUNT - 1u) % CDNG_CP_MLOG_SLOT_COUNT;
     if (!cdng_gyr_inited) {
-        uint32_t s = (active_slot + CDNG_CP_MLOG_SLOT_COUNT - 1u) % CDNG_CP_MLOG_SLOT_COUNT;
-        uint64_t slot_pa = (uint64_t)CDNG_CP_MLOG_SLOTS_VA + (uint64_t)s * (uint64_t)CDNG_CP_MLOG_SLOT_BYTES;
-        if (!read_fn(slot_pa, CDNG_GYRO_SLOT_READ_BYTES))
-            return 0u;
+        /* v6.24 [H7]: When Frame-0 exposure timestamp cdng_gyr_f0_t_vid_us (= t_dma0 - T_frame) is set,
+         * defer initial backfill <= 20 ms until live active_slot flips to finalized so VD K / VD K-1
+         * inside active_slot are never missed, then backfill 4 finalized slots (80 ms) and anchor to the
+         * VSYNC edge minimizing |edge_age_us - (t_fin - f0_t_vid_us)| (0/20,000 error across 24..60p).
+         * Direct callers with f0_t_vid_us == 0 keep immediate 3-slot backfill. */
+        uint64_t f0_ts = cdng_gyr_f0_t_vid_us;
+        uint64_t t_now = (f0_ts != 0ULL) ? cdng_gyr_monotonic_us() : 0ULL;
+        if (f0_ts != 0ULL) {
+            if (!cdng_gyr_wait_active) {
+                cdng_gyr_wait_slot   = (uint8_t)active_slot;
+                cdng_gyr_wait_active = 1u;
+                cdng_gyr_wait_t0     = t_now;
+                return 0u;
+            }
+            if (active_slot == (uint32_t)cdng_gyr_wait_slot &&
+                t_now != 0ULL && t_now >= cdng_gyr_wait_t0 &&
+                (t_now - cdng_gyr_wait_t0) < 25000ULL) {
+                return 0u;
+            }
+        }
+
+        uint32_t n_bf = (f0_ts != 0ULL) ? 4u : 3u;
+        uint8_t bf[4][CDNG_GYRO_SLOT_READ_BYTES];
+        cdng_gyr_in_backfill = 1u;
+        for (uint32_t i = 0u; i < n_bf; i++) {
+            if (!gyr_read_slot(read_fn, (active_slot + CDNG_CP_MLOG_SLOT_COUNT - n_bf + i) % CDNG_CP_MLOG_SLOT_COUNT)) {
+                cdng_gyr_in_backfill = 0u;
+                return 0u;
+            }
+            gyr_bcopy(bf[i], ctrl_va, CDNG_GYRO_SLOT_READ_BYTES);
+        }
+        cdng_gyr_in_backfill = 0u;
+        cdng_gyr_wait_active = 0u;
         cdng_gyr_inited      = 1u;
         cdng_gyr_last_wr_idx = active_slot;
-        return cdng_gyro_process_slot(ctrl_va, CDNG_GYRO_SLOT_READ_BYTES);
+
+        uint32_t last_i = n_bf - 1u;
+        if (!gyr_slot_hdr_valid(bf[last_i]))
+            return 0u;
+
+        /* Walk backward from newest finalized slot bf[last_i] keeping strictly contiguous monotonic slots */
+        uint32_t first_valid = last_i;
+        for (uint32_t i = last_i; i > 0u; i--) {
+            if (!gyr_slot_hdr_valid(bf[i - 1u]))
+                break;
+            uint32_t d = gyr_rd32(bf[i] + 0x00u) - gyr_rd32(bf[i - 1u] + 0x00u);
+            if (d < 1u || d > 0x400u)
+                break;
+            first_valid = i - 1u;
+        }
+
+        /* Single backward scan across bf[n_bf-1..first_valid]: computes exact VSYNC age from end of bf[last_i] */
+        uint32_t vsync_cnt = 0u, s_after = 0u;
+        uint32_t prev_sl = 0u, prev_smp = 0u, last_sl = 0u, last_smp = 0u, best_sl = 0u, best_smp = 0u;
+        int64_t  best_err = 0x7FFFFFFFFFFFFFFFLL;
+        int64_t  target_age = (f0_ts != 0ULL && t_now > f0_ts) ? (int64_t)(t_now - f0_ts) : 0LL;
+        for (uint32_t i = n_bf; i > first_valid; ) {
+            i--;
+            uint32_t cnts[4], sidx = 0u;
+            for (uint32_t b = 0u; b < 4u; b++) {
+                uint32_t c = ((uint32_t)bf[i][0x64u + b * 0xB4u + 2u] >> 4) & 0x0Fu;
+                if (c > 11u) c = 11u;
+                cnts[b] = c;
+                sidx += c;
+            }
+            for (uint32_t b = 4u; b > 0u; ) {
+                b--;
+                const uint8_t *blk = bf[i] + 0x64u + b * 0xB4u;
+                for (uint32_t k = cnts[b]; k > 0u; ) {
+                    k--;
+                    sidx--;
+                    s_after++;
+                    const uint8_t *smp = blk + 3u + k * 16u;
+                    if ((smp[0] & 0x0Cu) == 0x0Cu) {
+                        if (vsync_cnt == 0u)      { last_sl = i; last_smp = sidx; }
+                        else if (vsync_cnt == 1u) { prev_sl = i; prev_smp = sidx; }
+                        vsync_cnt++;
+                        if (f0_ts != 0ULL) {
+                            uint16_t sus = gyr_rd16(smp + 14u);
+                            if (sus == 0xFFFFu) sus = 0u;
+                            else if (sus > 500u) sus = 500u;
+                            int64_t err = (int64_t)s_after * CDNG_GYRO_STEP_US + (int64_t)sus - target_age;
+                            if (err < 0LL) err = -err;
+                            if (err < best_err) { best_err = err; best_sl = i; best_smp = sidx; }
+                        }
+                    }
+                }
+            }
+        }
+
+        uint32_t start_sl  = first_valid;
+        uint32_t start_smp = 0u;
+        int32_t  sync_adj  = 0;
+        if (f0_ts != 0ULL && vsync_cnt > 0u) {
+            start_sl  = best_sl;
+            start_smp = best_smp;
+        } else if (vsync_cnt >= 2u) {
+            start_sl  = prev_sl;
+            start_smp = prev_smp;
+        } else if (vsync_cnt == 1u) {
+            start_sl  = last_sl;
+            start_smp = last_smp;
+            if (first_valid == 0u && last_sl == last_i) sync_adj = -1;
+        } else {
+            sync_adj  = -1;
+        }
+        __atomic_store_n(&cdng_gyr_sync_adjust, sync_adj, __ATOMIC_RELEASE);
+
+        uint32_t pushed = 0u;
+        cdng_gyro_slot_sink_fn sink = cdng_gyr_slot_sink;
+        for (uint32_t i = start_sl; i < n_bf; i++) {
+            uint32_t skip = (i == start_sl) ? start_smp : 0u;
+            cdng_gyr_skip_smp = skip;
+            pushed += cdng_gyro_process_slot(bf[i], CDNG_GYRO_SLOT_READ_BYTES);
+            if (sink) sink(bf[i], skip);
+        }
+        return pushed;
     }
 
     if (active_slot == cdng_gyr_last_wr_idx)
@@ -332,8 +481,7 @@ uint32_t cdng_gyro_drain_cp(cdng_gyro_pcidma_fn read_fn, const uint8_t *ctrl_va,
     uint32_t total_pushed = 0u;
     for (uint32_t i = 0u; i < n_drain; i++) {
         uint32_t s = (start_slot + i) % CDNG_CP_MLOG_SLOT_COUNT;
-        uint64_t slot_pa = (uint64_t)CDNG_CP_MLOG_SLOTS_VA + (uint64_t)s * (uint64_t)CDNG_CP_MLOG_SLOT_BYTES;
-        if (!read_fn(slot_pa, CDNG_GYRO_SLOT_READ_BYTES))
+        if (!gyr_read_slot(read_fn, s))
             break;
         /* Advance cursor strictly per successfully read slot so failed DMA retries cleanly! */
         cdng_gyr_last_wr_idx = (s + 1u) % CDNG_CP_MLOG_SLOT_COUNT;
@@ -361,17 +509,13 @@ size_t cdng_gyro_build_gcsv_header(char *out, size_t cap, uint32_t res_id, uint1
     const char *readout_s = k_readout_tbl[(res_id <= CDNG_RES_7K_OG) ? res_id : 0u];
 
     size_t p = 0u;
-    p = gyr_append_str(out, p, cap, "GYROFLOW IMU LOG\n");
-    p = gyr_append_str(out, p, cap, "version,1.3\n");
-    p = gyr_append_str(out, p, cap, "id,Sony ILCE-7M4\n");
-    p = gyr_append_str(out, p, cap, "orientation,");
+    p = gyr_append_str(out, p, cap,
+        "GYROFLOW IMU LOG\nversion,1.3\nid,Sony ILCE-7M4\norientation,");
     p = gyr_append_str(out, p, cap, orient_s);
     p = gyr_append_str(out, p, cap, "\nframe_readout_time,");
     p = gyr_append_str(out, p, cap, readout_s);
-    p = gyr_append_str(out, p, cap, "\nframe_readout_direction,0\n");
-    p = gyr_append_str(out, p, cap, "tscale,0.000001\n");
-    p = gyr_append_str(out, p, cap, "gscale,0.00026646248\n");
-    p = gyr_append_str(out, p, cap, "t,gx,gy,gz\n");
+    p = gyr_append_str(out, p, cap,
+        "\nframe_readout_direction,0\ntscale,0.000001\ngscale,0.00026646248\nt,gx,gy,gz\n");
     return p;
 }
 
@@ -432,11 +576,11 @@ void cdng_gyro_writer_drain(cdng_gyro_writer_t *w, const cdng_prfile_ctx_t *pctx
         uint32_t avail = head - tail;
 
         if (w->ru_align_2m) {
-            /* USB-SSD exact 2 MiB (2,097,152 B) 4 KiB-aligned double-half-ring mode:
- * - Header is already at ring[0..hlen); tail starts at 0 and advances strictly in
- * 2 MiB steps mid-clip so pos is always 0 or 0x200000 (0 wrap split, 0 header split!).
- * - Clips <= ~66 s never open/write .gcsv mid-clip; longer clips emit ONE single
- * 2,097,152 B 4 KiB-aligned Fsys_Write per ~66 s (LCN % 4 == 0 forever!). */
+            /* v6.67 USB-SSD exact 2 MiB (2,097,152 B) 4 KiB-aligned double-half-ring mode:
+             *   - Header is already at ring[0..hlen); tail starts at 0 and advances strictly in
+             *     2 MiB steps mid-clip so pos is always 0 or 0x200000 (0 wrap split, 0 header split!).
+             *   - Clips <= ~66 s never open/write .gcsv mid-clip; longer clips emit ONE single
+             *     2,097,152 B 4 KiB-aligned Fsys_Write per ~66 s (LCN % 4 == 0 forever!). */
             while (avail >= CDNG_GYRO_RU_CHUNK && !w->disabled) {
                 uint32_t pos = tail & CDNG_GYRO_RING_MASK;
                 if (cdng_gyr_writer_lazy_open(w, pctx)) {

@@ -1,4 +1,4 @@
-"""Offline unit tests for video/stills firmware methods (Methods 06..36), UXC builders & native manifests."""
+"""Offline unit tests for video/stills firmware methods (Methods 06..37), UXC builders & native manifests."""
 from __future__ import annotations
 
 import importlib.util
@@ -339,7 +339,7 @@ def test_open_gate_manifest_designs_and_builders():
     assert (ROOT / manifest["ap"]["lineage_reclaim_hooks"]["source"]).exists()
     assert (ROOT / manifest["cp"]["ddx_bad_pixel_correction"]["source"]).exists()
     assert manifest["cp"]["r324_slowshutter_guard"]["hook_va"] == "0x0010e66c"
-    assert manifest["cp"]["cp_ext_vfx_mlut_and_58k"]["mlut_hooks_count"] == 10
+    assert manifest["cp"]["cp_ext_vfx_mlut_and_58k"]["mlut_hooks_count"] == 15
     for rel in manifest["cp"]["cp_ext_vfx_mlut_and_58k"]["sources"]:
         assert (ROOT / rel).exists(), f"Missing CP ext source: {rel}"
     assert manifest["dmmcfg"]["pool_0xaa"]["buffers"] == 8
@@ -1053,11 +1053,11 @@ def test_standby_power_opt_method24_and_v665_v674_sync():
 
 
 def test_methods_25_to_30_and_sq_direct_rec_updates():
-    # 1. Root README feature count (37 with Methods 34..36) and bilingual links for Methods 25..30
+    # 1. Root README feature count (38 with Methods 34..37) and bilingual links for Methods 25..30
     readme_zh = (ROOT / "README.md").read_text("utf-8")
     readme_en = (ROOT / "README.en.md").read_text("utf-8")
-    assert "**37 项固件新增功能" in readme_zh
-    assert "**37 custom firmware features" in readme_en
+    assert "**38 项固件新增功能" in readme_zh
+    assert "**38 custom firmware features" in readme_en
 
     new_method_dirs = [
         "methods/25-arri-red-custom-log",
@@ -1888,3 +1888,89 @@ def test_methods_34_to_36_custom_log5_double_exp_and_yc2rgb_fix():
     assert parsed_sc[0x0204E936] == "1.1x"
     assert parsed_sc[0x0204E93B] == "V-Log / V-Gamut"
     assert parsed_sc[0x0204E93F] == "F-Log2 C / F-Gamut C"
+
+
+def test_method37_sa07_raw_thumb_trim_wb_and_dmm62a_fixes():
+    readme_zh = (ROOT / "README.md").read_text("utf-8")
+    readme_en = (ROOT / "README.en.md").read_text("utf-8")
+
+    # 1. Method 37: SA07 Hardware Dictionary AI Subject Recognition (Apache-2.0 port)
+    for rel in (
+        "methods/37-sa07-ai-subject-recognition/README.md",
+        "methods/37-sa07-ai-subject-recognition/README.en.md",
+        "native/sa07-ai-subject-recognition/LICENSE",
+        "native/sa07-ai-subject-recognition/NOTICE",
+        "native/sa07-ai-subject-recognition/README.md",
+        "native/sa07-ai-subject-recognition/reference-layout.json",
+        "native/sa07-ai-subject-recognition/build_sa07_af.py",
+        "native/sa07-ai-subject-recognition/src/af_core.c",
+        "native/sa07-ai-subject-recognition/ap/sa07_af_ap.c",
+        "native/sa07-ai-subject-recognition/include/af_abi.h",
+        "native/sa07-ai-subject-recognition/include/raw_bridge_abi.h",
+        "native/sa07-ai-subject-recognition/include/a7iv_plugin_abi.h",
+        "native/sa07-ai-subject-recognition/include/a7iv_sony_menu.h",
+    ):
+        assert (ROOT / rel).exists(), f"Missing Method 37 file: {rel}"
+    assert "methods/37-sa07-ai-subject-recognition/README.md" in readme_zh
+    assert "methods/37-sa07-ai-subject-recognition/README.en.md" in readme_en
+    sa07_layout = json.loads((ROOT / "native/sa07-ai-subject-recognition/reference-layout.json").read_text("utf-8"))
+    assert sa07_layout["upstream_attribution"]["project"] == "xcsilent/a7iv-video-extensions"
+    assert sa07_layout["upstream_attribution"]["license"] == "Apache-2.0"
+    assert sa07_layout["storage"]["card_import_dir"] == "/AFM"
+    assert sa07_layout["storage"]["case_insensitive_store_match"] is True
+    assert sa07_layout["ap_bridge"]["zero_cp_changes"] is True
+    assert len(sa07_layout["ap_bridge"]["hooks"]) == 9
+    py_compile.compile(str(ROOT / "native/sa07-ai-subject-recognition/build_sa07_af.py"), doraise=True)
+    af_core = (ROOT / "native/sa07-ai-subject-recognition/src/af_core.c").read_text("utf-8")
+    for sym in ("af_streq_ci", "af_on_power_off", "A7IV_AF_CARD_REL_DIR", "tab_type == 4u"):
+        assert sym in af_core, sym
+    af_abi = (ROOT / "native/sa07-ai-subject-recognition/include/af_abi.h").read_text("utf-8")
+    assert '"AFM"' in af_abi
+    sa07_ap = (ROOT / "native/sa07-ai-subject-recognition/ap/sa07_af_ap.c").read_text("utf-8")
+    for sym in ("sa07_af_boot_init", "sa07_af_display_hook", "sa07_af_ui_to_raw_hook",
+                "sa07_af_ctrl_select_hook", "sa07_af_quiesce_for_power_off"):
+        assert sym in sa07_ap, sym
+
+    # 2. Method 23: .SRAW v3 WB metadata, Post-REC RAW Thumbnail + Linked RAW Folder Delete & My Menu fix
+    for rel in (
+        "native/cinemadng-raw-video/cdng_wb_meta.c",
+        "native/cinemadng-raw-video/raw_thumb_ap.c",
+        "native/double-exposure/daemon/me_dbl_raw_thumb.c",
+        "native/double-exposure/daemon/me_dbl_raw_thumb.h",
+    ):
+        assert (ROOT / rel).exists(), f"Missing RAW WB/Thumb file: {rel}"
+    wb_c = (ROOT / "native/cinemadng-raw-video/cdng_wb_meta.c").read_text("utf-8")
+    assert "cdng_wb_resolve_kelvin_hook" in wb_c and "cdng_wb_stamp_meta_bcopy_hook" in wb_c
+    rt_ap = (ROOT / "native/cinemadng-raw-video/raw_thumb_ap.c").read_text("utf-8")
+    for sym in ("raw_thumb_on_clip_finished_hook", "raw_thumb_pre_delete_hook", "raw_thumb_post_delete_wait_hook"):
+        assert sym in rt_ap, sym
+    rt_daemon = (ROOT / "native/double-exposure/daemon/me_dbl_raw_thumb.c").read_text("utf-8")
+    assert "1296" in rt_daemon and "864" in rt_daemon
+
+    # 3. Method 07 Issue #144: Custom Aspect Playback Trimming Fix
+    trim_c = (ROOT / "native/aspect-playback/trim_aspect_ap.c").read_text("utf-8")
+    for sym in ("trim_compute_base_size_hook", "trim_init_trim_aspect_hook",
+                "trim_get_min_zoom_hook", "trim_init_crop_box_hook"):
+        assert sym in trim_c, sym
+
+    # 4. Method 19 DMM 0x62A serialization, Method 30 RAW-ON/OFF S&Q->Movie TC catch-up & VFX MLUT SMP drain
+    s1c_util = (ROOT / "native/usb-ssd-recording/stage1c_util.c").read_text("utf-8")
+    assert "s1c_dmm62a_open_safe" in s1c_util and "s1c_dmm62a_close_safe" in s1c_util
+    ap_builder = (ROOT / "native/usb-ssd-recording/build_usb_ssd_ap_uxc.py").read_text("utf-8")
+    for sym in ("s1c_dmm62a_open_safe", "raw_mymenu_patches", "sa07_af_ap.c",
+                "trim_aspect_ap.c", "raw_thumb_ap.c", "cdng_wb_meta.c", "k32_carrier_busy"):
+        assert sym in ap_builder, sym
+    py_compile.compile(str(ROOT / "native/usb-ssd-recording/build_usb_ssd_ap_uxc.py"), doraise=True)
+    py_compile.compile(str(ROOT / "native/usb-ssd-recording/build_usb_ssd_media.py"), doraise=True)
+    py_compile.compile(str(ROOT / "native/double-exposure/daemon/build_me_dbl_daemon.py"), doraise=True)
+
+    ltc_h = (ROOT / "native/ltc-timecode-jam-sync/ltc_proto.h").read_text("utf-8")
+    ltc_c = (ROOT / "native/ltc-timecode-jam-sync/ltc_sync_ap.c").read_text("utf-8")
+    k32_c = (ROOT / "native/open-gate/src/ap/k32_100p_ap.c").read_text("utf-8")
+    assert "1500000ULL" in ltc_h
+    assert "k32_carrier_busy" in ltc_c and "k32_carrier_busy" in k32_c
+    vfx_c = (ROOT / "native/open-gate/vfx_mlut.c").read_text("utf-8")
+    assert "k60_mlut_close_enter" in vfx_c and "k60_mlut_on_reset" in vfx_c
+    cp_builder = (ROOT / "native/open-gate/build_og_cp_avcam.py").read_text("utf-8")
+    assert "k60_isp_color_mutex_bridge" in cp_builder and "k60_mlut_vfx_close_bridge" in cp_builder
+    py_compile.compile(str(ROOT / "native/open-gate/build_og_cp_avcam.py"), doraise=True)

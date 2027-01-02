@@ -67,8 +67,6 @@ typedef struct {
 
 og_mode og_record_load(void);
 og_status og_record_save(og_mode mode);
-void og_mr_table_load(og_mr_table *out);
-og_status og_mr_table_save(const og_mr_table *table);
 void og_mr_table_load_all(og_mr_table *movie_out, og_mr_sq_table *sq_out);
 og_status og_mr_table_save_all(const og_mr_table *movie_tbl, const og_mr_sq_table *sq_tbl);
 int og_carrier_slots_load(og_carrier_slots *out);

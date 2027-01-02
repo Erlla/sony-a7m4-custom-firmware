@@ -1,4 +1,4 @@
-/* GPL-3.0. Unified Pure Firmware-Branch OpenGate + 0x5002 3.5K OG/HD direct-switching adapter:
+/* GPL-3.0. Unified Pure Firmware-Branch OpenGate + 0x5002 3.5K OG/HD direct-switching adapter (main 7.04):
  * - ZERO runtime memory injection (no og_mem.c, no /dev/mem, no /proc/self/mem, no DMA, no dmm_alloc).
  * - Synchronizes libmpr.so (0x4f01/0x4f02, ~20 ns) & CPAPP-B.BIN ('OGCP' CMD 0x4000, <1 ms);
  *   av-cam.bin is 100% stateless (width, height) dispatch.
@@ -113,6 +113,12 @@ extern void previous_vdf_set_yuv_mute(const uint8_t *req, uint32_t *rep);
 extern void previous_rec_start_entry(void *ctx);
 extern void ap_lut_sync_custcl_domain(void);
 extern void ap_lut_sync_after_mr_load(void);
+extern void ap_lut_replay_after_switch(void);
+extern void ap_lut_invalidate_dmm_cache(void);
+extern uint32_t ap_custcl_menu_disabled(void);
+extern int ap_cdng_carrier_sync_pending(void);
+extern volatile uint32_t g_lut_isp_state[4];
+extern volatile uint32_t g_custcl_transition_hold;
 extern void previous_rec_start_entry_alt(void);
 extern void previous_rec_start_43(uint64_t mgr, uint32_t id, uint64_t data, uint32_t flags);
 extern void previous_rec_start_44(uint64_t mgr, uint32_t id, uint64_t data, uint32_t flags);
@@ -172,6 +178,7 @@ enum {
     AD_PROXY_POLL_MS = 100u,
     AD_PROXY_RECHECK_MS = 1000u,
     AD_MISMATCH_DEBOUNCE_TICKS = 50u,
+    AD_PRE_MR_DEBOUNCE_TICKS = 10u,
     AD_MR_FF_WAIT_TICKS = 150u,
     AD_PREAPPLY_LCD_REFRESH_EARLY_TICKS = 15u,
     AD_PREAPPLY_LCD_REFRESH_LATE_TICKS = 45u
@@ -284,6 +291,8 @@ static uint32_t ad_legacy_slot0_ff_mode;
 static uint32_t ad_proxy_og_caution_active; /* 0=none, 1=Proxy ON on OG, 2=NTSC on 5.8K, 3..6=CDNG option disabled reasons 1..4 */
 static uint32_t ad_stale_fw_clear;
 static uint32_t ad_cp_maybe_nonzero;
+static uint32_t ad_sq_legacy_retire_ticks;
+static uint32_t ad_last_ff_applied;
 static const uint32_t og_opt_caution_strings[6][4] = {
     { OG_CAUTION_PROXY_ON_SID,         OG_CAUTION_EMPTY_SID, OG_CAUTION_EMPTY_SID, OG_CAUTION_EMPTY_SID }, /* 1: Proxy ON on OG 5641..5644 */
     { OG_CAUTION_58K_NTSC_SID,         OG_CAUTION_EMPTY_SID, OG_CAUTION_EMPTY_SID, OG_CAUTION_EMPTY_SID }, /* 2: NTSC on 5.8K 5650..5651 */
@@ -400,6 +409,7 @@ static og_mode retire_applied_og_mode(int set_batch_retired, int set_cp_verify)
 {
     __atomic_store_n(&ad_preapply_lcd_refresh_stage, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&ad_preapply_lcd_refresh_ticks, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&ad_sq_legacy_retire_ticks, 0u, __ATOMIC_RELEASE);
     og_mode prev = (og_mode)__atomic_load_n(&ad_applied_mode, __ATOMIC_ACQUIRE);
     if (prev != OG_OFF) {
         if (og_fw_apply(OG_OFF, prev, is_ntsc_system()) == OG_OK)
@@ -432,6 +442,7 @@ static void clear_stale_fw_if_needed(void)
         }
         __atomic_store_n(&ad_applied_mode, (uint32_t)OG_OFF, __ATOMIC_RELEASE);
         __atomic_store_n(&og_35k_size_advanced, 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&ad_sq_legacy_retire_ticks, 0u, __ATOMIC_RELEASE);
     }
     __atomic_store_n(&ad_need_cp_verify, 0u, __ATOMIC_RELEASE);
 }
@@ -1048,7 +1059,7 @@ static void arm_deferred_ff_recall(uint32_t alias, uint32_t persist_slot0)
     __atomic_store_n(&ad_idle_settle_ticks, AD_AUTO_SETTLE_TICKS, __ATOMIC_RELEASE);
 }
 
-/* (Fix): Suspend live 4KFF cleanly without erasing uc4k60.intent or og_mr_slots.dat[0],
+/* v6.82 (#262 Fix): Suspend live 4KFF cleanly without erasing uc4k60.intent or og_mr_slots.dat[0],
  * preserving rs->{loaded=1, wanted=1, pending=1} and arming deferred tick fallback for Movie return. */
 void og_sq_suspend_ff(void)
 {
@@ -1171,7 +1182,7 @@ static __attribute__((noinline)) void sync_mr_ff_with_legacy_slot0(int slot_idx,
                                                                    uint32_t desired_og,
                                                                    uint32_t *desired_ff_io)
 {
-    /* On fresh upgrade (og_mr_slots.dat slot[0].valid==0 & og_mode==OG_OFF), cache active
+    /* L3 fix: On fresh upgrade (og_mr_slots.dat slot[0].valid==0 & og_mode==OG_OFF), cache active
      * legacy uc4k60.intent 4KFF before leaving slot 0 (e.g. Still MR1..3) and restore it in RAM on
      * return to slot 0 so 4KFF is never dropped until reboot! */
     if (slot_idx != 0) {
@@ -1211,7 +1222,7 @@ int og_mr_transition_busy(void)
 
 /* Bidirectional Proxy <-> OpenGate mutual exclusion (Direction B: 3:2 OG active -> Proxy Recording disabled;
  * 0x5002 3.5K HD modes 5/6 allow Proxy Recording). Also enforces deferred 3:2 OG lock in Still Photo /
- * cold-boot Playback so users cannot turn Proxy ON and corrupt /setting/open_gate.dat! */
+ * cold-boot Playback (v6.90 M7) so users cannot turn Proxy ON and corrupt /setting/open_gate.dat! */
 int og_proxy_menu_forbidden(void)
 {
     if (r358_ff_active())
@@ -1308,7 +1319,7 @@ void port_35k_batch_apsc_encode(uint32_t first, uint32_t second, uint8_t *out)
 
 static void snapshot_live_custom_format(uint8_t *out_og, uint8_t *out_ff)
 {
-    /* Never snapshot CinemaDNG RAW's hidden shadow carrier into og_mr_slots.dat! */
+    /* H4 fix: Never snapshot CinemaDNG RAW's hidden shadow carrier into og_mr_slots.dat! */
     if (ap_cdng_interlock_active()) {
         *out_og = (uint8_t)OG_OFF;
         *out_ff = OG_MR_FF_NONE;
@@ -1426,7 +1437,7 @@ int port_csnd_reclaim_eligible(void)
     return 1;
 }
 
-/* Eliminate ~5.7 s STR-wake & cold-boot custom shutter sound startup delay.
+/* Main 6.21: Eliminate ~5.7 s STR-wake & cold-boot custom shutter sound startup delay.
  * Live 6.20 RAM proved STR sleep can leave a pre-sleep CP_QUERY pending with a 2500-tick (~5.18 s)
  * deadline + 250-tick (~0.52 s) retire wait before CP reset is noticed (while actual recovery takes
  * ~0.1 s), and cold boot waits for an unrelated storage job before spawning CSNDSysnd. */
@@ -1456,7 +1467,7 @@ static void csnd_try_eager_cold_boot_start(void)
     }
 }
 
-/* Cold-boot-safe CSND init: Guarantee CSND_COLD_LOAD (6) & picker_ready=1
+/* v6.55 Cold-Boot-Safe CSND RC-1/RC-2 fix: Guarantee CSND_COLD_LOAD (6) & picker_ready=1
  * strictly AFTER EV CamReady (~9.5 s, via 50 Hz og_movie_adapter_tick countdown) AND only after
  * StorageSequenceManager::init (0x03241cfc) has populated all 43 worker threads ([mgr+0x1b40]..[mgr+0x1c90]).
  * Never called synchronously during sequence_boot::run / og_cp_power_ready (0..8.5 s cold boot)! */
@@ -1536,6 +1547,36 @@ static void maybe_cp_hd_park_for_legacy_mr(void)
         __atomic_store_n(&ad_last_cp_size, CP_SIZE_HD, __ATOMIC_RELEASE);
 }
 
+static void prepare_legacy_og_retire_hd_park(int mark_mr_done)
+{
+    uint32_t prev = ad_applied_mode;
+    const volatile uint32_t *dial = native_mode();
+    if ((prev - 1u) >= 2u || !dial || *dial != OG_DIAL_MOVIE)
+        return;
+    if (!ad_vdf_blank_active || ad_vdf_blank_mr_done) {
+        vdf_blank_arm((og_mode)prev, OG_OFF, OG_MR_FF_NONE);
+        if (mark_mr_done && ad_vdf_blank_active)
+            ad_vdf_blank_mr_done = 1u;
+    }
+    maybe_cp_hd_park_for_legacy_mr();
+}
+
+void og_refresh_custcl_transition_hold(void)
+{
+    uint32_t busy = (ad_mr_loading | ad_sq_legacy_retire_ticks) != 0u;
+    if (!busy) {
+        if (((ad_applied_mode - 1u) < 2u && og_sq_mode_active()) ||
+            (ad_mr_recall_pending && og_live_movie_active() &&
+             !(ad_mr_desired_ff && og_sq_ff_parked())))
+            busy = 1u;
+        else if (((ad_phase | r358_frontend_state[0]) != 0u ||
+                  ap_cdng_carrier_sync_pending() != 0) &&
+                 (g_lut_isp_state[2] != 0u || ap_custcl_menu_disabled() != 0u))
+            busy = 1u;
+    }
+    __atomic_store_n(&g_custcl_transition_hold, busy, __ATOMIC_RELEASE);
+}
+
 /* Hook at 0x035a1a74 (bl 0x035f3cac inside 0x035a1a4c, called EXCLUSIVELY by the 3 MR load
  * callers for Card M1-M4 CMD 0x40c8 right BEFORE set_setting_load CMD 0x4057):
  * - If port_og_mr_cp_pre (0x034818d4) already pre-applied the target Card M1-M4 custom mode,
@@ -1548,13 +1589,7 @@ uint64_t port_og_mr_batch_pre(const void *in, void *out)
     __atomic_store_n(&ad_mr_loading, 1u, __ATOMIC_RELEASE);
     __atomic_store_n(&ad_mismatch_ticks, 0u, __ATOMIC_RELEASE);
     abort_active_phase(1);
-    og_mode prev = (og_mode)__atomic_load_n(&ad_applied_mode, __ATOMIC_ACQUIRE);
-    if (og_mode_is_legacy_og(prev)) {
-        if (!__atomic_load_n(&ad_vdf_blank_active, __ATOMIC_ACQUIRE) ||
-            __atomic_load_n(&ad_vdf_blank_mr_done, __ATOMIC_ACQUIRE))
-            vdf_blank_arm(prev, OG_OFF, OG_MR_FF_NONE);
-        maybe_cp_hd_park_for_legacy_mr();
-    }
+    prepare_legacy_og_retire_hd_park(0);
     (void)retire_applied_og_mode(1, 0);
     __atomic_store_n(&ad_idle_settle_ticks, AD_AUTO_SETTLE_TICKS, __ATOMIC_RELEASE);
     uint64_t rc = previous_mr_batch_send(in, out);
@@ -1588,6 +1623,7 @@ void port_og_mr_cp_pre(uint8_t *ctx)
     __atomic_store_n(&ad_mr_loading, 1u, __ATOMIC_RELEASE);
     __atomic_store_n(&ad_mr_loaded_once, 1u, __ATOMIC_RELEASE);
     __atomic_store_n(&ad_mismatch_ticks, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&ad_sq_legacy_retire_ticks, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&ad_mr_pre_applied_valid, 0u, __ATOMIC_RELEASE);
 
     int slot_idx = mr_slot_to_idx(mode1, sub1);
@@ -1599,7 +1635,7 @@ void port_og_mr_cp_pre(uint8_t *ctx)
     uint32_t desired_ff = in_timelapse ? OG_MR_FF_NONE : entry.ff_mode;
     og_mode prev = (og_mode)__atomic_load_n(&ad_applied_mode, __ATOMIC_ACQUIRE);
 
-    /* Snapshot pre-clamp PRM 0x055c BEFORE og_sq_enter_policy(0u, desired_og)
+    /* v6.82 R3 C3 (#321 1B): Snapshot pre-clamp PRM 0x055c BEFORE og_sq_enter_policy(0u, desired_og)
      * because Sony already sent synchronous CMD 0x409d(stale crank) before port_og_mr_cp_pre,
      * while sq_stock_cap_fps_commit only enqueues async CMD 0x409d after overwriting AP RAM! */
     uint32_t cf_pre = in_sq ? sq_cap_fps_read() : 0u;
@@ -1608,7 +1644,7 @@ void port_og_mr_cp_pre(uint8_t *ctx)
     if (in_sq)
         og_sq_enter_policy(0u, (uint32_t)desired_og);
 
-    /* Layer 1: Synchronously mute live-view YUV (MSG_ID_INFRABB_VDF_INPUT_SET_YUV_MUTE,
+    /* Main 7.26 Layer 1: Synchronously mute live-view YUV (MSG_ID_INFRABB_VDF_INPUT_SET_YUV_MUTE,
      * cmd 0x014d via 0x35bfba8 -> pure hardware black Y=0/U=128/V=128 across LCD/EVF/HDMI) at t=0ms
      * BEFORE og_fw_apply & CMD 0x4000 when exiting Legacy 4K/5.7K OG, completely hiding the ~350ms
      * PP/LUT color transition flash until MR_LOAD + MPR 0x1030 + settle ticks finish. */
@@ -1631,7 +1667,7 @@ void port_og_mr_cp_pre(uint8_t *ctx)
             can_pre_apply = 1;
     }
 
-    /* Mirror menu switch's HD park (CMD 0x4000 size=5, sysfr=0/1) BEFORE og_fw_apply /
+    /* Main 6.18: Mirror menu switch's HD park (CMD 0x4000 size=5, sysfr=0/1) BEFORE og_fw_apply /
      * retire_applied_og_mode whenever a live Movie MR/dial switch crosses the Legacy 4K/5.7K OG
      * boundary onto a non-HD target while CP is not already in HD. Eliminates CP's 18-32 ms
      * same-format fast path (PAL MR3 4K OG 25p <-> AUTO XAVC S 4K 25p yellow-blue bug). */
@@ -1641,8 +1677,8 @@ void port_og_mr_cp_pre(uint8_t *ctx)
     if ((exiting_legacy || entering_legacy) && !in_fmt_is_hd)
         maybe_cp_hd_park_for_legacy_mr();
 
-    /* Restored 1-step zero-bounce MR pre-apply for ALL custom OG/3.5K pairs
-     * (including Legacy 4K/5.7K OG -> 3.5K S/HS HD & 3.5K OG) now that CP
+    /* Main 7.23: Restored 1-step zero-bounce MR pre-apply for ALL custom OG/3.5K pairs
+     * (including Legacy 4K/5.7K OG -> 3.5K S/HS HD & 3.5K OG) now that CP Main 7.23
      * og_cp_clk_guard holds 4K High Clock (level 3) until 0x9ffcde commits the new sensor bank! */
     if (can_pre_apply) {
         if (og_fw_apply(desired_og, prev, pre_obs.ntsc) == OG_OK) {
@@ -1726,13 +1762,10 @@ void port_35k_set_setting_load(const og_load_req *in, uint32_t *out)
                 send_35k_ff_crop_pair(in->id);
             }
             previous_r355_set_setting_load(in, out);
-            if (__atomic_load_n(&ad_vdf_blank_active, __ATOMIC_ACQUIRE))
-                __atomic_store_n(&ad_vdf_blank_mr_done, 1u, __ATOMIC_RELEASE);
             if (hit)
                 send_35k_ff_crop_pair(in->id);
             __atomic_store_n(&ad_mr_loading, 0u, __ATOMIC_RELEASE);
-            ap_lut_sync_after_mr_load();
-            return;
+            goto sync_lut_exit;
         }
     }
 
@@ -1756,11 +1789,19 @@ void port_35k_set_setting_load(const og_load_req *in, uint32_t *out)
         /* Abort any in-flight OG switch cleanly before CP executes CMD 0x4057. */
         abort_active_phase(1);
 
+        /* v6.15 (#1148/#1150): Ensure Legacy 4K/5.7K OG ALWAYS HD-parks before retiring on
+         * sequence_restart_ee (CMD 0x4057-only recall where port_og_mr_cp_pre does not run). */
+        prepare_legacy_og_retire_hd_park(0);
+
         /* Retire any active CP/MPR OG/3.5K state synchronously BEFORE CMD 0x4057 if not already done by batch pre-hook. */
         (void)retire_applied_og_mode(0, 0);
 
+        /* v6.16 (#1187): Early-blank S&Q 4K FF -> Movie Legacy OG / RAW BEFORE 0x5002 -> 0x0b20 retirement. */
+        if (og_live_movie_active() && !__atomic_load_n(&ad_vdf_blank_active, __ATOMIC_ACQUIRE))
+            vdf_blank_arm(OG_OFF, (og_mode)desired_og, desired_ff);
+
         /* Sync R359/R334 FF restore state to the target slot. On first-boot upgrade (slot 0 with
-         * valid==0 and og==OFF), preserve legacy /setting/uc4k60.intent across MR visits. */
+         * valid==0 and og==OFF), preserve legacy /setting/uc4k60.intent across MR visits (L3 fix). */
         sync_mr_ff_with_legacy_slot0(slot_idx, &entry, desired_og, &desired_ff);
 
         __atomic_store_n(&ad_cur_mr_slot, (int32_t)slot_idx, __ATOMIC_RELEASE);
@@ -1781,13 +1822,15 @@ void port_35k_set_setting_load(const og_load_req *in, uint32_t *out)
         __atomic_store_n(&ad_idle_settle_ticks, AD_AUTO_SETTLE_TICKS, __ATOMIC_RELEASE);
 
         previous_r355_set_setting_load(in, out);
-        if (__atomic_load_n(&ad_vdf_blank_active, __ATOMIC_ACQUIRE))
-            __atomic_store_n(&ad_vdf_blank_mr_done, 1u, __ATOMIC_RELEASE);
         __atomic_store_n(&ad_mr_loading, 0u, __ATOMIC_RELEASE);
-        ap_lut_sync_after_mr_load();
-        return;
+        goto sync_lut_exit;
     }
 
+    og_mode cur_app = (og_mode)__atomic_load_n(&ad_applied_mode, __ATOMIC_ACQUIRE);
+    if (og_sq_mode_active() && cur_app != OG_OFF && !og_sq_mode_allowed((uint32_t)cur_app)) {
+        prepare_legacy_og_retire_hd_park(0);
+        (void)retire_applied_og_mode(0, 1);
+    }
     int hit = (in && og_35k_og_ff_crop_override_active()) ? 1 : 0;
     if (hit) {
         __atomic_store_n(&og_35k_size_advanced, 1u, __ATOMIC_RELEASE);
@@ -1796,6 +1839,10 @@ void port_35k_set_setting_load(const og_load_req *in, uint32_t *out)
     previous_r355_set_setting_load(in, out);
     if (hit)
         send_35k_ff_crop_pair(in->id);
+sync_lut_exit:
+    if (__atomic_load_n(&ad_vdf_blank_active, __ATOMIC_ACQUIRE))
+        __atomic_store_n(&ad_vdf_blank_mr_done, 1u, __ATOMIC_RELEASE);
+    og_refresh_custcl_transition_hold();
     ap_lut_sync_after_mr_load();
 }
 
@@ -1813,7 +1860,7 @@ int port_proxy_opt_on_disabled(void)
     return previous_proxy_opt_on_disabled();
 }
 
-/* Dedicated inhibit-caution popup when clicking any of the 4 disabled
+/* Main 6.17 Feature #1 (R2 fix): Dedicated inhibit-caution popup when clicking any of the 4 disabled
  * OpenGate formats (5641..5644) while Proxy Recording (PRM 0x5a7 == 0) is ON.
  * Disabled menu options use Sony's InhibitCautionMgr (*(void**)0x75aabb8, vtable 0x5886640), NOT the
  * general caution table 0x2412ec4:
@@ -1877,14 +1924,14 @@ void port_inhibit_caution_get_data(void *mgr, void *arg1, void *out_buf)
 
 void port_inhibit_caution_clear(void *mgr, uint32_t id)
 {
-    /* Only clear ad_proxy_og_caution_active when clearing fallback caution 0x0395,
+    /* Main 6.10: Only clear ad_proxy_og_caution_active when clearing fallback caution 0x0395,
      * preventing unrelated caution clears from wiping an active Proxy/5.8K message early. */
     if ((uint16_t)id == (uint16_t)OG_INHIBIT_CAUTION_FALLBACK)
         __atomic_store_n(&ad_proxy_og_caution_active, 0u, __ATOMIC_RELEASE);
     stock_inhibit_caution_clear(mgr, id);
 }
 
-/* Disable APS-C / Super 35mm Shooting (PRM 0x5aa) across ALL 8 custom-added
+/* Main 6.01 (2026-12-09): Disable APS-C / Super 35mm Shooting (PRM 0x5aa) across ALL 8 custom-added
  * video formats (5638/5639 R358 FF + 5641..5646 OG/3.5K) in Normal Movie mode while keeping ALL
  * stock movie formats, Still/Photo mode, and S&Q/Timelapse 100% unrestricted! */
 int og_apsc_forbidden(void)
@@ -1950,7 +1997,7 @@ void port_set_super_35mm(void *ctx, uint32_t val)
     previous_set_super_35mm(ctx, val);
 }
 
-/* Lock-free Rec Frame Rate policy queries & leaf-level menu locks.
+/* Main 7.08 Items #3 & #4: Lock-free Rec Frame Rate policy queries & leaf-level menu locks.
  * - og_35k_hd_active(): 1 in Movie mode when 3.5K S HD (mode 5) or 3.5K HS HD (mode 6) is active.
  * - og_fps_lock_hs4k_active(): 1 in Movie mode when XAVC HS 4K 60/50P FF (H.265 FF) is active.
  * - og_fps_lock_s4k_kind(): 1 for XAVC S 4K 60/50P FF (H.264 FF), 2 for 4K/5.7K OG (modes 1/2), 0 otherwise.
@@ -2046,12 +2093,12 @@ int port_sihd_fps_leaf_disabled(void)
     return previous_sihd_fps_leaf_disabled();
 }
 
-/* Lock-free 0x0882 5.8K PAL 50p wire query (returns 7=0xA9, 8=0xAA, or 0).
+/* Main 6.21: Lock-free 0x0882 5.8K PAL 50p wire query (returns 7=0xA9, 8=0xAA, or 0).
  * Safe to invoke from 0x359F2CC, 0x35F8DF8, 0x35E5474, and 0x35F2DE0 in any thread/lock context. */
 uint32_t og_58k_wire_active(void)
 {
     const volatile uint32_t *dial = native_mode();
-    /* Require live Movie dial and block RAW shadow carrier during Photo Direct REC! */
+    /* Main 6.10 + v6.90 H9: Require live Movie dial and block RAW shadow carrier during Photo Direct REC! */
     if (!dial || *dial != OG_DIAL_MOVIE || !normal_movie_dial_active() ||
         r358_ff_active() || is_ntsc_system() || cdng_direct_rec_shadow_blocked())
         return 0u;
@@ -2125,13 +2172,13 @@ void og_58k_prepare_format_input(uint32_t *req)
     req[7] = 0u;          /* 10-bit DCE50% YC from CP */
 }
 
-/* Authoritative lock-free S&Q + Timelapse detection matching Sony's 0x2e28e20 (is_sq)
+/* Main 7.28/7.29: Authoritative lock-free S&Q + Timelapse detection matching Sony's 0x2e28e20 (is_sq)
  * & 0x2e28ec0 (is_timelapse) on exposure_mode (0x2909cc8):
  *   - 0..4, 17..23  : Still
  *   - 5..9, 15      : Normal Movie (P/A/S/M/Flexible/Auto)
  *   - 10..14, 16    : S&Q (P/A/S/M/Flexible/Auto) -- note *native_mode() (system_mode) is STILL 3 in S&Q!
  *   - 24..29        : Timelapse
- * NOTE: NEVER check *native_mode() == 4/5 here! *native_mode() (0x28ecdf8) is Sony's
+ * NOTE (Main 7.29 fix): NEVER check *native_mode() == 4/5 here! *native_mode() (0x28ecdf8) is Sony's
  * system_mode where 4 = USB Mass Storage / Playback (non-shooting subsystem). Treating system_mode==4
  * as S&Q grayed out all 8 custom formats when unplugging USB and opening Menu directly before half-press! */
 int og_sq_mode_active(void)
@@ -2145,7 +2192,7 @@ int og_sq_mode_active(void)
     return 0;
 }
 
-/* Returns 1 whenever the camera is in Normal Movie shooting mode (including Post-USB /
+/* Main 7.29: Returns 1 whenever the camera is in Normal Movie shooting mode (including Post-USB /
  * Playback Menu while system_mode==4, matching Sony's own MID 34 predicates on exposure_mode 5..9, 15),
  * and 0 in Still (system_mode==1 or exposure_mode 0..4/17..23), S&Q (10..14/16), or Timelapse (24..29). */
 int og_movie_dial_active(void)
@@ -2166,7 +2213,7 @@ int og_movie_dial_active(void)
     return (dial && *dial == OG_DIAL_MOVIE) ? 1 : 0;
 }
 
-/* Returns 1 ONLY when Movie Live View pipeline is active (system_mode==3 && Normal Movie).
+/* Main 6.09 R5: Returns 1 ONLY when Movie Live View pipeline is active (system_mode==3 && Normal Movie).
  * Returns 0 in Photo (system_mode==1), S&Q/Timelapse, and Playback/Post-USB Menu (system_mode==4). */
 int og_live_movie_active(void)
 {
@@ -2174,7 +2221,7 @@ int og_live_movie_active(void)
     return (dial && *dial == OG_DIAL_MOVIE && og_movie_dial_active()) ? 1 : 0;
 }
 
-/* Still Photo mode detection (excludes S&Q 10..14/16 and Timelapse 24..29).
+/* Main 6.17 Feature #3: Still Photo mode detection (excludes S&Q 10..14/16 and Timelapse 24..29).
  * Allows selecting all 8 custom movie file formats in Still Photo mode (identical to stock),
  * persisting the deferred selection so switching Still -> Movie jumps straight to that mode. */
 int og_still_photo_mode_active(void)
@@ -2198,7 +2245,7 @@ int og_movie_or_still_menu_allowed(void)
     return (og_movie_dial_active() || og_still_photo_mode_active()) ? 1 : 0;
 }
 
-/* In non-live-movie menus (Playback/Post-USB Menu OR Still Photo mode),
+/* Main 6.09 R5 + Main 6.17: In non-live-movie menus (Playback/Post-USB Menu OR Still Photo mode),
  * report deferred 4KFF raw so Main Menu / My Menu / Fn accurately highlights 4KFF H.264 / H.265. */
 uint32_t og_deferred_ff_raw(void)
 {
@@ -2227,7 +2274,7 @@ uint32_t og_deferred_ff_raw(void)
     return 0u;
 }
 
-/* Unified non-live-movie custom format getter (Still Photo + Playback/Post-USB).
+/* Main 6.17 Feature #3: Unified non-live-movie custom format getter (Still Photo + Playback/Post-USB).
  * Returns the custom OG/3.5K raw (0x80000001..0x80000006) or 4KFF raw (0x70003504/0x60003504)
  * when the current backing carrier matches the persisted deferred selection; 0 otherwise. */
 uint32_t og_deferred_custom_raw(void)
@@ -2243,7 +2290,7 @@ uint32_t og_deferred_custom_raw(void)
     return og_deferred_ff_raw();
 }
 
-/* Deferred commit for ALL 8 custom movie formats outside Movie Live View
+/* Main 6.17 Feature #3: Deferred commit for ALL 8 custom movie formats outside Movie Live View
  * (Still Photo mode AND Playback/Post-USB Menu). Updates Sony's backing carrier + frame rate/quality
  * + persistent intent WITHOUT touching CP/MPR live state so Still Photo stays 100% isolated, and
  * turning the dial Still -> Movie enters the chosen custom format directly on the very first pass. */
@@ -2278,7 +2325,7 @@ int og_movie_adapter_commit_deferred(uint32_t alias)
 
     port_ensure_event_runtime();
     abort_active_phase(0);
-    /* Reset adapter_engine.phase alongside abort_active_phase(0) so AD_DEFERRED_COMPLETE
+    /* Main 6.10: Reset adapter_engine.phase alongside abort_active_phase(0) so AD_DEFERRED_COMPLETE
      * cannot leave adapter_engine wedged in OG_SWITCH_WAITING. */
     if (__atomic_load_n(&ad_inited, __ATOMIC_ACQUIRE) &&
         adapter_engine.phase != OG_SWITCH_IDLE) {
@@ -2354,7 +2401,7 @@ int og_movie_adapter_commit_deferred(uint32_t alias)
     return OG_SWITCH_OK;
 }
 
-/* Clear any stale OG/3.5K or deferred 4KFF state/intent when a stock video format
+/* Main 6.09 R5: Clear any stale OG/3.5K or deferred 4KFF state/intent when a stock video format
  * is explicitly chosen outside Movie Live View (Photo My Menu, S&Q/Timelapse, or Playback/USB Menu).
  * Prevents OG_SWITCH_NOT_READY rejections and prevents maybe_auto_reconcile_idle() from snapping
  * back to the previous OG/3.5K or 4KFF mode when returning to Movie Live View! */
@@ -2446,7 +2493,7 @@ uint32_t og_current_s4k_legacy_quality(void)
     return qp ? *qp : (ntsc ? og_a7m4_values.quality_422_10_100m : og_a7m4_values.quality_25p_422_10_140m);
 }
 
-/* Remove SD/CFexpress card speed-class restrictions for ALL movie formats across Slot 1 & Slot 2.
+/* Main 7.27/7.28: Remove SD/CFexpress card speed-class restrictions for ALL movie formats across Slot 1 & Slot 2.
  * 1) port_set_media_transfer_rate (0x26f992c -> 0x26f8f78): promotes mounted cards (media_type != 0) to
  *    (0xffffffff, 4) so media_transfer_rate_under_{100,200,400,600,1350}mbps = OVER_*.
  * 2) port_eval_movie_media_rate (0x264cb54 -> 0x35a734c): defense-in-depth alongside libmpr M9_MediaRateInhBypass,
@@ -2618,7 +2665,7 @@ static void build_default_lcd_vdf_pkt(uint8_t pkt[VDF_YUV_LAYOUT_LEN], uint8_t e
     pkt[32] = 0x03u;
 }
 
-/* Real hardware live-view black-screen mute via Sony's MSG_ID_INFRABB_VDF_INPUT_SET_YUV_MUTE
+/* Main 7.26: Real hardware live-view black-screen mute via Sony's MSG_ID_INFRABB_VDF_INPUT_SET_YUV_MUTE
  * (cmd 0x014d on 0x92840747, hooked at 0x035990c4 -> 0x035bfba8).
  * Passing req[2]=0 is 100% lock-free (bypasses mutex 0x8a933b0) and sends pure black (Y=0, U=0x80,
  * V=0x80) across LCD, EVF, and HDMI simultaneously. Premature Sony unmute calls (req[0]==0) during
@@ -2635,23 +2682,17 @@ void port_vdf_set_yuv_mute(const uint8_t *req, uint32_t *rep)
     previous_vdf_set_yuv_mute(req, rep);
 }
 
-static void vdf_blank_arm(og_mode prev, og_mode desired_og, uint32_t desired_ff)
+static void vdf_blank_start(uint32_t menu_mode, uint32_t need_enter)
 {
-    /* Black-mask BOTH exiting AND entering Legacy 4K/5.7K OG (symmetric with
-     * vdf_blank_arm_menu_switch) so same-drive-mode transitions (e.g. PAL MR3 4K OG 25p <->
-     * AUTO XAVC S 4K 25p) hide the entire 2-VD IMX710 reprogram + settle window with pure black. */
-    if ((!og_mode_is_legacy_og(prev) && !og_mode_is_legacy_og(desired_og)) || desired_og == prev)
-        return;
     if (__atomic_load_n(&ad_rec_active, __ATOMIC_ACQUIRE) ||
         __atomic_load_n(&ad_writer_busy, __ATOMIC_ACQUIRE))
         return;
-    uint32_t need_enter = (og_mode_is_legacy_og(prev) && desired_og != OG_OFF &&
-                           !og_mode_is_legacy_og(desired_og) && desired_ff == OG_MR_FF_NONE) ? 1u : 0u;
-    __atomic_store_n(&ad_vdf_sony_unmuted, 0u, __ATOMIC_RELEASE);
+    if (!__atomic_load_n(&ad_vdf_blank_active, __ATOMIC_ACQUIRE))
+        __atomic_store_n(&ad_vdf_sony_unmuted, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&ad_vdf_blank_mr_done, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&ad_vdf_blank_cp_done, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&ad_vdf_blank_enter_seen, 0u, __ATOMIC_RELEASE);
-    __atomic_store_n(&ad_vdf_blank_menu_mode, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&ad_vdf_blank_menu_mode, menu_mode, __ATOMIC_RELEASE);
     __atomic_store_n(&ad_vdf_blank_need_refresh, 1u, __ATOMIC_RELEASE);
     __atomic_store_n(&ad_vdf_blank_settle_ticks, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&ad_vdf_blank_need_enter, need_enter, __ATOMIC_RELEASE);
@@ -2662,27 +2703,35 @@ static void vdf_blank_arm(og_mode prev, og_mode desired_og, uint32_t desired_ff)
     previous_vdf_set_yuv_mute(mute_req, &rep);
 }
 
+static void vdf_blank_arm(og_mode prev, og_mode desired_og, uint32_t desired_ff)
+{
+    /* Main 6.14 + v6.16 (#1187): Black-mask exiting/entering Legacy 4K/5.7K OG, AND
+     * early-blank retiring 0x5002 (4K FF, e.g. S&Q MR1 -> Movie MR1) into Legacy OG or
+     * CinemaDNG RAW BEFORE 0x5002 -> 0x0b20 retirement hides the 1.1s APS-C crop bounce. */
+    uint32_t p_leg = ((uint32_t)prev - 1u) < 2u;
+    uint32_t d_leg = ((uint32_t)desired_og - 1u) < 2u;
+    if (!(p_leg | d_leg) || desired_og == prev) {
+        if (!r358_ff_active() || desired_ff != OG_MR_FF_NONE ||
+            !og_live_movie_active() || og_sq_mode_active() ||
+            (!d_leg && ap_cdng_menu_get_mode() == 0u))
+            return;
+    }
+    uint32_t need_enter = (p_leg && desired_og != OG_OFF && !d_leg && desired_ff == OG_MR_FF_NONE) ? 1u : 0u;
+    vdf_blank_start(0u, need_enter);
+}
+
 static void vdf_blank_arm_menu_switch(og_mode prev, og_mode target)
 {
-    if ((!og_mode_is_legacy_og(prev) && !og_mode_is_legacy_og(target)) || prev == target)
+    if (((((uint32_t)prev - 1u) >= 2u) && (((uint32_t)target - 1u) >= 2u)) || prev == target)
         return;
-    if (__atomic_load_n(&ad_vdf_blank_active, __ATOMIC_ACQUIRE) ||
-        __atomic_load_n(&ad_rec_active, __ATOMIC_ACQUIRE) ||
-        __atomic_load_n(&ad_writer_busy, __ATOMIC_ACQUIRE))
+    if (__atomic_load_n(&ad_vdf_blank_active, __ATOMIC_ACQUIRE)) {
+        if (!__atomic_load_n(&ad_vdf_blank_menu_mode, __ATOMIC_ACQUIRE)) {
+            __atomic_store_n(&ad_vdf_blank_menu_mode, 1u, __ATOMIC_RELEASE);
+            __atomic_store_n(&ad_vdf_blank_settle_ticks, 0u, __ATOMIC_RELEASE);
+        }
         return;
-    __atomic_store_n(&ad_vdf_sony_unmuted, 0u, __ATOMIC_RELEASE);
-    __atomic_store_n(&ad_vdf_blank_mr_done, 0u, __ATOMIC_RELEASE);
-    __atomic_store_n(&ad_vdf_blank_cp_done, 0u, __ATOMIC_RELEASE);
-    __atomic_store_n(&ad_vdf_blank_enter_seen, 0u, __ATOMIC_RELEASE);
-    __atomic_store_n(&ad_vdf_blank_menu_mode, 1u, __ATOMIC_RELEASE);
-    __atomic_store_n(&ad_vdf_blank_need_refresh, 1u, __ATOMIC_RELEASE);
-    __atomic_store_n(&ad_vdf_blank_settle_ticks, 0u, __ATOMIC_RELEASE);
-    __atomic_store_n(&ad_vdf_blank_need_enter, 1u, __ATOMIC_RELEASE);
-    __atomic_store_n(&ad_vdf_blank_timeout_ticks, AD_VDF_BLANK_TIMEOUT_TICKS, __ATOMIC_RELEASE);
-    __atomic_store_n(&ad_vdf_blank_active, 1u, __ATOMIC_RELEASE);
-    const uint8_t mute_req[6] = { 1u, 0u, 0u, 0u, 1u, 0u };
-    uint32_t rep = 0u;
-    previous_vdf_set_yuv_mute(mute_req, &rep);
+    }
+    vdf_blank_start(1u, 1u);
 }
 
 static void vdf_blank_unblank(void)
@@ -2694,7 +2743,7 @@ static void vdf_blank_unblank(void)
     __atomic_store_n(&ad_vdf_blank_timeout_ticks, 0u, __ATOMIC_RELEASE);
     uint32_t need_refresh = __atomic_exchange_n(&ad_vdf_blank_need_refresh, 0u, __ATOMIC_ACQ_REL);
     if (need_refresh) {
-        /* Refresh VDF YUV layout BEFORE lifting black mute so 4K/5.7K OG -> non-OG
+        /* Main 6.20 fix: Refresh VDF YUV layout BEFORE lifting black mute so 4K/5.7K OG -> non-OG
          * transitions snap straight from black to 16:9 (instead of staying stuck in 3:2 when
          * finish_switch_cycle's maybe_trigger_lcd_refresh was skipped during ad_vdf_blank_active).
          * Also arm a 300ms follow-up refresh to cover async R358 4KFF post-unblank CP_FMT_SEND. */
@@ -3014,7 +3063,7 @@ static int adapter_submit(void *unused, uint64_t request_id, const og_movie_conf
     ad_target_ntsc = (uint32_t)is_ntsc_system();
     clear_phase_signals();
 
-    /* Deferred non-live-view commit (e.g. Post-USB Mass Storage or Playback Menu where
+    /* Main 7.29: Deferred non-live-view commit (e.g. Post-USB Mass Storage or Playback Menu where
      * system_mode == 4 while exposure_mode is Normal Movie 5..9, 15): CP/MPR are NOT in Live View
      * standby (no CP_FMT_SEND / 0x1030 arrives until half-press shutter), so immediately commit the
      * backing Sony carrier + save target->mode, mark ad_need_cp_verify=1, and complete cleanly on the
@@ -3025,7 +3074,7 @@ static int adapter_submit(void *unused, uint64_t request_id, const og_movie_conf
         if (r358_ff_active() && retire_active_ff_for_og() != 0u)
             return -3;
         if (target->mode == OG_OFF && is_ff_alias(alias)) {
-            /* Ensure 60p (NTSC) / 50p (PAL) frame rate on the target 4K carrier so
+            /* Main 6.09 R5: Ensure 60p (NTSC) / 50p (PAL) frame rate on the target 4K carrier so
              * r326_flush & maybe_auto_reconcile_idle restore 4KFF cleanly upon returning to Live View! */
             set_ff_carrier_fps(alias, (int)ad_target_ntsc, 1);
         } else {
@@ -3036,7 +3085,7 @@ static int adapter_submit(void *unused, uint64_t request_id, const og_movie_conf
         __atomic_store_n(&ad_need_cp_verify, 1u, __ATOMIC_RELEASE);
         (void)adapter_save(0, target->mode);
         if (target->mode == OG_OFF && is_ff_alias(alias)) {
-            /* Commit stock base carrier (136/137) FIRST (R358 0x930cbb0 clears
+            /* Main 6.09 R5: Commit stock base carrier (136/137) FIRST (R358 0x930cbb0 clears
              * r334_restore_state & uc4k60.intent on stock aliases), THEN arm r334_restore_state +
              * uc4k60.intent + mr_table[0] + ad_mr_recall_pending so returning to Live View (4->3)
              * reliably activates 4KFF! */
@@ -3058,7 +3107,7 @@ static int adapter_submit(void *unused, uint64_t request_id, const og_movie_conf
         return 0;
     }
 
-    /* Universal park policy:
+    /* Universal park policy (Main 7.10):
      * - 4K-backed targets (OG 1..4, FF, ordinary non-HD, or OG 1..4 -> stock HD): park on XAVC S HD (138).
      * - HD-backed targets (3.5K HD 5..6, or exiting 3.5K HD 5..6 -> stock HD): park on XAVC S-I HD (140,
      *   RAW=10, CP_SIZE_HD=5), which is 100% Full-Frame 1.0x at ALL frame rates (60/50/30/25/24p) and
@@ -3086,29 +3135,30 @@ static int adapter_submit(void *unused, uint64_t request_id, const og_movie_conf
             park_cp_size = CP_SIZE_4K;
             can_skip_park = 1;
         }
-    } else {
-        if (cur_fmt == RAW_XAVC_S_HD && !r358_ff_active() &&
-            (applied == (uint32_t)OG_OFF || og_mode_is_35k_hd((og_mode)applied))) {
-            can_skip_park = 1;
-        }
+    } else if (cur_fmt == RAW_XAVC_S_HD && !r358_ff_active()) {
+        /* v6.16 (#1186 Bug 1): Never issue a guaranteed-no-op stock_commit(138) when cur_fmt is
+         * ALREADY RAW_XAVC_S_HD (even if applied is OG_4K_32 / 5.7K / 3.5K OG / 5.8K). */
+        can_skip_park = 1;
     }
     ad_park_fmt = park_fmt;
     ad_park_cp_size = park_cp_size;
 
     if (can_skip_park) {
         vdf_blank_arm_menu_switch((og_mode)applied, target->mode);
+        if (!use_si_hd_park && og_mode_is_legacy_og((og_mode)applied))
+            maybe_cp_hd_park_for_legacy_mr();
         ad_hd_bounced = 0u;
         ad_settle_ticks = 1u;
         ad_deadline_ticks = AD_DEADLINE_TICKS;
         __atomic_store_n(&ad_phase, AD_WAIT_HD_SETTLE, __ATOMIC_RELEASE);
         notify_file_format_ui();
     } else {
-        /* Cleanly retire active FF before park commit (only clears uc4k60.intent on slot 0). */
+        /* Main 7.00/7.18: Cleanly retire active FF before park commit (only clears uc4k60.intent on slot 0). */
         if (r358_ff_active() && retire_active_ff_for_og() != 0u)
             return -3;
         vdf_blank_arm_menu_switch((og_mode)applied, target->mode);
         if (park_alias == ALIAS_XAVC_S_I_HD && !og_sq_mode_active()) {
-            /* Align XAVC S-I HD Rec Frame Rate (PRM 0x533) with the target/current HD
+            /* Main 7.20: Align XAVC S-I HD Rec Frame Rate (PRM 0x533) with the target/current HD
              * frame rate (0..4 = 60/50/30/25/24p) before parking on 140 so manual menu switching
              * into/out of 3.5K S/HS HD never flashes XAVC S-I HD's stale 30P frame rate! */
             uint32_t want_sihd_fps;
@@ -3270,8 +3320,6 @@ void og_movie_adapter_bind(void)
 }
 
 int og_movie_adapter_busy(void) { return __atomic_load_n(&ad_phase, __ATOMIC_ACQUIRE) != AD_IDLE; }
-uint32_t og_movie_adapter_phase(void) { return __atomic_load_n(&ad_phase, __ATOMIC_ACQUIRE); }
-const og_movie_switch *og_movie_adapter_engine(void) { return &adapter_engine; }
 
 void og_movie_adapter_on_native_activity(void)
 {
@@ -3401,7 +3449,7 @@ static void sync_cp_proxy_mode(int rebuilding)
     uint32_t epoch = __atomic_load_n(&ad_proxy_epoch, __ATOMIC_ACQUIRE);
     uint32_t target = (uint32_t)want + 1u;
     uint32_t requested = __atomic_load_n(&ad_proxy_requested, __ATOMIC_ACQUIRE);
-    /* On graph rebuild (before_cp_format after Photo/Playback/MR), allow SET_PROXY(OFF)
+    /* Main 6.10: On graph rebuild (before_cp_format after Photo/Playback/MR), allow SET_PROXY(OFF)
      * whenever all proxy pins are already disconnected (proxy_routes_idle), preventing CP 0x117194
      * from staying permanently stuck ON after disabling Proxy outside Live Movie. */
     if (want == OG_PROXY_OFF && requested != target &&
@@ -3444,9 +3492,11 @@ void og_cp_power_suspend(void)
 {
     __atomic_store_n(&ad_cp_power_sleeping, 1u, __ATOMIC_RELEASE);
     __atomic_store_n(&ad_mismatch_ticks, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&ad_sq_legacy_retire_ticks, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&ad_csnd_cold_init_ticks, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&ad_csnd_cold_init_retries, 0u, __ATOMIC_RELEASE);
     ap_pblut_on_power_on();
+    ap_lut_invalidate_dmm_cache();
     ap_dcal_on_power_on();
     ap_hsb_on_power_on();
     ap_cdng_on_power_on();
@@ -3477,7 +3527,7 @@ void og_cp_sync_reply_observed(void)
 
 void og_movie_adapter_on_power_on(void)
 {
-    /* Shooting-screen creation hooks (0x1ddab68 / 0x1e56b2c) fire on EVERY Menu->LiveView
+    /* Main 6.47: Shooting-screen creation hooks (0x1ddab68 / 0x1e56b2c) fire on EVERY Menu->LiveView
      * exit and Photo/Movie switch while CP remains awake. Do NOT wipe dcal/hsb/cdng cp_ready here
      * (which starved DCAL SD import & HSB in Photo Mode/Playback where Movie CMD 0x4000 never fires);
      * true STR suspend/resume is handled by og_cp_power_suspend() / og_cp_power_ready() via
@@ -3489,6 +3539,7 @@ void og_movie_adapter_on_power_on(void)
     __atomic_store_n(&ad_proxy_og_caution_active, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&ad_proxy_requested, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&ad_last_cp_size, 0u, __ATOMIC_RELEASE);
+    ap_lut_invalidate_dmm_cache();
     int live_movie = og_live_movie_active();
     if (!live_movie) {
         if (__atomic_load_n(&ad_phase, __ATOMIC_ACQUIRE) == AD_IDLE)
@@ -3514,7 +3565,7 @@ void og_movie_adapter_on_power_on(void)
     if (applied != OG_OFF && !r358_ff_active()) {
         int ntsc = is_ntsc_system();
         if (!og_movie_dial_active()) {
-            /* During Photo Direct Rec stop, Sony reverts exposure_mode to Still
+            /* Main 6.07/6.09: During Photo Direct Rec stop, Sony reverts exposure_mode to Still
              * ~1.06 s BEFORE mpr_exit (0x1031), causing read_raw_observation() to clear ad_mpr_standby
              * before on_power_on() runs ~688 ms before mpr_exit and ~1.40 s before cp_format_send!
              * Also gate on ad_mpr_entered (cleared ONLY in on_exit_rec 0x1031) so CP OG->OFF is
@@ -3625,7 +3676,7 @@ int og_movie_adapter_before_cp_format(uint8_t size, uint8_t sysfr)
     sync_cp_proxy_mode(1);
     int in_sq = og_sq_mode_active();
     uint32_t app_pre = __atomic_load_n(&ad_applied_mode, __ATOMIC_ACQUIRE);
-    /* Snapshot pre-clamp PRM 0x055c BEFORE og_sq_enter_policy(1u, app_pre)
+    /* v6.82 R3 C3 (#321 1A/1C): Snapshot pre-clamp PRM 0x055c BEFORE og_sq_enter_policy(1u, app_pre)
      * because Sony already sent synchronous CMD 0x409d(stale crank) before before_cp_format,
      * while sq_stock_cap_fps_commit mutates AP RAM immediately and only enqueues async CMD 0x409d! */
     uint32_t cf_pre = in_sq ? sq_cap_fps_read() : 0u;
@@ -3634,23 +3685,29 @@ int og_movie_adapter_before_cp_format(uint8_t size, uint8_t sysfr)
     if (in_sq)
         og_sq_enter_policy(1u, app_pre);
     if (!og_movie_dial_active()) {
-        /* Non-custom S&Q / Timelapse:
-         * - In Timelapse (or standalone S&Q): retire live CP/MPR & suspend FF cleanly.
+        /* Main 7.28 / 6.06 / v6.82:
+         * - In Timelapse (or standalone S&Q): retire live CP/MPR & suspend FF via #262 seam.
          * - In Still Photo: gate retirement on !ad_mpr_standby && !ad_mpr_entered. */
         if (!__atomic_load_n(&ad_rec_active, __ATOMIC_ACQUIRE) &&
             !__atomic_load_n(&ad_writer_busy, __ATOMIC_ACQUIRE) &&
             (in_sq ||
              (!__atomic_load_n(&ad_mpr_standby, __ATOMIC_ACQUIRE) &&
               !__atomic_load_n(&ad_mpr_entered, __ATOMIC_ACQUIRE)))) {
-            if (__atomic_load_n(&ad_applied_mode, __ATOMIC_ACQUIRE) != (uint32_t)OG_OFF)
+            if (__atomic_load_n(&ad_applied_mode, __ATOMIC_ACQUIRE) != (uint32_t)OG_OFF) {
+                if (in_sq && size != CP_SIZE_HD)
+                    prepare_legacy_og_retire_hd_park(1);
                 (void)retire_applied_og_mode(0, 1);
-            else
+            } else {
                 clear_stale_fw_if_needed();
+            }
         }
         return 0;
     }
-    if (app_pre != (uint32_t)OG_OFF && (!og_sq_mode_allowed(app_pre) || pre_bad))
+    if (app_pre != (uint32_t)OG_OFF && (!og_sq_mode_allowed(app_pre) || pre_bad)) {
+        if (size != CP_SIZE_HD)
+            prepare_legacy_og_retire_hd_park(1);
         (void)retire_applied_og_mode(0, 1);
+    }
     if (__atomic_load_n(&ad_phase, __ATOMIC_ACQUIRE) != AD_IDLE)
         return 0;
     if (__atomic_load_n(&ad_mr_loading, __ATOMIC_ACQUIRE) != 0u)
@@ -3662,7 +3719,7 @@ int og_movie_adapter_before_cp_format(uint8_t size, uint8_t sysfr)
     if (!dial || *dial != OG_DIAL_MOVIE)
         return 0;
 
-    /* If user switched from Movie OG/3.5K -> Photo/Playback -> 4KFF (or Stock) and
+    /* Main 6.17 R2: If user switched from Movie OG/3.5K -> Photo/Playback -> 4KFF (or Stock) and
      * R334 already armed r358_ff_active() BEFORE before_cp_format(), we MUST still clear stale
      * CP/MPR OG/3.5K state back to OG_OFF BEFORE returning early for 4KFF! */
     if (r358_ff_active() || cdng_direct_rec_shadow_blocked()) {
@@ -3672,7 +3729,7 @@ int og_movie_adapter_before_cp_format(uint8_t size, uint8_t sysfr)
 
     og_mode want = ensure_saved_mode();
     if (want == OG_OFF || !og_sq_mode_allowed((uint32_t)want)) {
-        /* Clear stale CP/MPR OG/3.5K state when switching to Stock/4KFF or
+        /* Main 6.17 / v6.82: Clear stale CP/MPR OG/3.5K state when switching to Stock/4KFF or
          * entering True S&Q from Legacy OG / 5.8K (leaving open_gate.dat untouched). */
         clear_stale_fw_if_needed();
         return 0;
@@ -3725,7 +3782,7 @@ int og_movie_adapter_before_cp_format(uint8_t size, uint8_t sysfr)
     __atomic_store_n(&ad_deferred_ff_only, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&ad_mr_recall_pending, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&ad_auto_faulted, 0u, __ATOMIC_RELEASE);
-    /* Pre-applied 3:2 OG on cold boot / STR wake skips finish_switch_cycle(), so Sony's
+    /* Main 6.09: Pre-applied 3:2 OG on cold boot / STR wake skips finish_switch_cycle(), so Sony's
      * boot VDF 0x014b layout can race ahead of CP's 3:2 pipe and leave Rear LCD stretched vertically.
      * Arm a 2-stage zero-blink post-0x1030 LCD VDF refresh (+150 ms & +600 ms) to assert 3:2 geometry. */
     if (og_mode_is_og32(want)) {
@@ -3779,12 +3836,21 @@ void og_movie_adapter_on_rec_state(int recording, int writer_busy)
     if (recording || writer_busy) invalidate_proxy();
 }
 
+static void set_switch_faulted(uint32_t fault)
+{
+    __atomic_store_n(&ad_auto_faulted, fault, __ATOMIC_RELEASE);
+    if (fault) {
+        __atomic_store_n(&ad_mr_recall_pending, 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&ad_deferred_ff_only, 0u, __ATOMIC_RELEASE);
+    }
+}
+
 static void fail_current_switch(int native_err)
 {
     if (__atomic_load_n(&ad_vdf_blank_active, __ATOMIC_ACQUIRE) &&
         __atomic_load_n(&ad_vdf_blank_menu_mode, __ATOMIC_ACQUIRE))
         vdf_blank_unblank();
-    __atomic_store_n(&ad_auto_faulted, 1u, __ATOMIC_RELEASE);
+    set_switch_faulted(1u);
     __atomic_store_n(&ad_idle_settle_ticks, AD_AUTO_SETTLE_TICKS, __ATOMIC_RELEASE);
     if (ad_direct_reconcile) {
         ad_direct_reconcile = 0u;
@@ -3847,16 +3913,33 @@ static void sync_slot0_ff_state(void)
 
 static void maybe_auto_reconcile_idle(void)
 {
-    if (__atomic_load_n(&ad_mr_loading, __ATOMIC_ACQUIRE))
+    if (__atomic_load_n(&ad_mr_loading, __ATOMIC_ACQUIRE) ||
+        __atomic_load_n(&ad_phase, __ATOMIC_ACQUIRE) != AD_IDLE)
         return;
-    /* Never leave adapter_engine.phase wedged in WAITING/APPLIED/FAULT when ad_phase==AD_IDLE
+    /* H2 fix: Never leave adapter_engine.phase wedged in WAITING/APPLIED/FAULT when ad_phase==AD_IDLE
      * (e.g., outside Movie dial in Photo/Timelapse, in MR 4KFF, or after a faulted switch). */
     reset_engine_to_idle_sync();
-    if (og_sq_mode_active()) {
+    int in_sq = og_sq_mode_active();
+    uint32_t app_sq = __atomic_load_n(&ad_applied_mode, __ATOMIC_ACQUIRE);
+    int is_leg_sq = ((app_sq - 1u) < 2u);
+    if (!in_sq || !is_leg_sq)
+        __atomic_store_n(&ad_sq_legacy_retire_ticks, 0u, __ATOMIC_RELEASE);
+    if (in_sq) {
         if (!__atomic_load_n(&ad_rec_active, __ATOMIC_ACQUIRE) &&
             !__atomic_load_n(&ad_writer_busy, __ATOMIC_ACQUIRE)) {
-            uint32_t app = __atomic_load_n(&ad_applied_mode, __ATOMIC_ACQUIRE);
-            if (app != (uint32_t)OG_OFF && !og_sq_mode_allowed(app)) {
+            if (app_sq != (uint32_t)OG_OFF && !og_sq_mode_allowed(app_sq)) {
+                if (is_leg_sq) {
+                    /* v6.15 (#1148/#1150): Debounce Legacy OG S&Q retirement >= 200 ms across Sony's
+                     * 130-160 ms pre-MR window so port_og_mr_cp_pre / port_35k_set_setting_load /
+                     * before_cp_format own HD park; if none arrives, idle fallback still HD-parks! */
+                    uint32_t st = __atomic_add_fetch(&ad_sq_legacy_retire_ticks, 1u, __ATOMIC_ACQ_REL);
+                    if (st < AD_PRE_MR_DEBOUNCE_TICKS)
+                        return;
+                    __atomic_store_n(&ad_sq_legacy_retire_ticks, 0u, __ATOMIC_RELEASE);
+                    prepare_legacy_og_retire_hd_park(1);
+                    if (ad_vdf_blank_active)
+                        ad_vdf_blank_cp_done = 1u;
+                }
                 (void)retire_applied_og_mode(0, 1);
                 if (__atomic_load_n(&ad_inited, __ATOMIC_ACQUIRE) &&
                     adapter_engine.phase == OG_SWITCH_IDLE &&
@@ -3878,7 +3961,7 @@ static void maybe_auto_reconcile_idle(void)
             __atomic_store_n(&ad_deferred_ff_only, 0u, __ATOMIC_RELEASE);
             return;
         }
-        /* Direct-Rec & S&Q 1..30fps: Keep deferred 4KFF recall armed
+        /* Main 6.09 R5 + 6.05 Direct-Rec fix + v6.82 S&Q 1..30fps: Keep deferred 4KFF recall armed
          * outside Movie/S&Q(50/60fps) Live View! */
         if (!og_live_movie_active() || og_sq_ff_parked())
             return;
@@ -3979,7 +4062,7 @@ static void maybe_auto_reconcile_idle(void)
         if (carrier_ok) {
             og_movie_config target;
             if (og_movie_target_for(&og_a7m4_values, saved, obs.ntsc, &check_obs.config, &target) == OG_SWITCH_OK) {
-                /* If active.mode was stamped non-OFF while applied==OG_OFF, resync active to
+                /* C3 fix: If active.mode was stamped non-OFF while applied==OG_OFF, resync active to
                  * OG_OFF first so og_movie_request's same_config() cannot no-op forever! */
                 if (adapter_engine.active.mode != OG_OFF) {
                     (void)read_raw_observation(&obs, OG_OFF);
@@ -4004,7 +4087,7 @@ static void maybe_auto_reconcile_idle(void)
         __atomic_store_n(&ad_mr_recall_pending, 0u, __ATOMIC_RELEASE);
 
     if (applied != OG_OFF && !carrier_ok) {
-        /* Sony updates AP's Backup.bin model
+        /* Main 7.19 fix (live 7.18 diag_718_mr_ff_to_hd): Sony updates AP's Backup.bin model
          * parameters (0x52c/0x530/0x531) ~130-160 ms BEFORE calling port_og_mr_batch_pre /
          * port_35k_set_setting_load. Debounce carrier mismatch for 500 ms so MR dial switches
          * are NEVER clobbered by a spurious HD/S-I HD park commit before MR_LOAD runs! */
@@ -4020,7 +4103,7 @@ static void maybe_auto_reconcile_idle(void)
         ad_direct_reconcile = 1u;
         if (adapter_submit(0, 0u, &target) != 0) {
             ad_direct_reconcile = 0u;
-            __atomic_store_n(&ad_auto_faulted, 1u, __ATOMIC_RELEASE);
+            set_switch_faulted(1u);
         }
     }
 }
@@ -4039,10 +4122,10 @@ static void finish_switch_cycle(int native_err, const og_movie_observation *obs)
         if (__atomic_load_n(&ad_phase, __ATOMIC_ACQUIRE) == AD_IDLE)
             reset_engine_to_idle_sync();
     }
-    __atomic_store_n(&ad_auto_faulted, (native_err || was_recovering || cr != OG_SWITCH_OK) ? 1u : 0u,
-                     __ATOMIC_RELEASE);
+    set_switch_faulted((native_err || was_recovering || cr != OG_SWITCH_OK) ? 1u : 0u);
     notify_file_format_ui();
     if (!native_err) {
+        ap_lut_replay_after_switch();
         if (__atomic_load_n(&ad_vdf_blank_active, __ATOMIC_ACQUIRE))
             __atomic_store_n(&ad_vdf_blank_need_refresh, 1u, __ATOMIC_RELEASE);
         else
@@ -4089,6 +4172,7 @@ int og_tick_is_idle(void)
         __atomic_load_n(&ad_csnd_cold_init_ticks, __ATOMIC_ACQUIRE) != 0u ||
         (can_reconcile && __atomic_load_n(&ad_mr_recall_pending, __ATOMIC_ACQUIRE) != 0u) ||
         (can_reconcile && __atomic_load_n(&ad_mismatch_ticks, __ATOMIC_ACQUIRE) != 0u) ||
+        __atomic_load_n(&ad_sq_legacy_retire_ticks, __ATOMIC_ACQUIRE) != 0u ||
         __atomic_load_n(&ad_rec_active, __ATOMIC_ACQUIRE) != 0u ||
         __atomic_load_n(&ad_writer_busy, __ATOMIC_ACQUIRE) != 0u ||
         og_native_menu_has_staged() != 0 ||
@@ -4132,10 +4216,18 @@ void og_movie_adapter_tick(void)
         }
     }
     vdf_blank_tick();
-    ap_lut_sync_custcl_domain();
+    uint32_t ff_app = (uint32_t)r358_ff_applied();
+    uint32_t prev_ff_app = ad_last_ff_applied;
+    ad_last_ff_applied = ff_app;
     uint32_t phase = __atomic_load_n(&ad_phase, __ATOMIC_ACQUIRE);
+    if (ff_app && !prev_ff_app && phase == AD_IDLE)
+        ap_lut_replay_after_switch();
+    og_refresh_custcl_transition_hold();
+    ap_lut_sync_custcl_domain();
     if (phase == AD_IDLE) {
         og_native_menu_tick_cleanup();
+        if (__atomic_load_n(&ad_phase, __ATOMIC_ACQUIRE) != AD_IDLE)
+            return;
         uint32_t post_lr = __atomic_load_n(&ad_post_unblank_lcd_refresh_ticks, __ATOMIC_ACQUIRE);
         if (post_lr > 0u) {
             if (post_lr > 1u) {
@@ -4309,7 +4401,7 @@ void og_movie_adapter_tick(void)
         ad_deadline_ticks = AD_DEADLINE_TICKS;
         if (ad_target_cfg.mode == OG_OFF && is_ff_alias(ad_target_alias) && !og_sq_ff_parked()) {
             if (og_r358_commit_ff(ad_target_alias) != 0) {
-                /* Retry transient R358 busy/pending (error 2/6/-1) cleanly on next
+                /* Main 7.07: Retry transient R358 busy/pending (error 2/6/-1) cleanly on next
                  * ticks without failing (-30) and rolling back to 5.7K OG. */
                 ad_settle_ticks = 2u;
                 __atomic_store_n(&ad_phase, AD_WAIT_FF_COMMIT, __ATOMIC_RELEASE);
@@ -4349,7 +4441,7 @@ void og_movie_adapter_tick(void)
                       (__atomic_load_n(&ad_enter_seen, __ATOMIC_ACQUIRE) != 0u ||
                        ad_deadline_ticks < 200u);
         } else {
-            /* If before_cp_format retired ad_applied_mode back to OG_OFF mid-switch, NEVER
+            /* C3 fix: If before_cp_format retired ad_applied_mode back to OG_OFF mid-switch, NEVER
              * let og_movie_complete stamp active.mode=target or persist ad_saved_mode=target! */
             if (ad_target_cfg.mode != OG_OFF &&
                 __atomic_load_n(&ad_applied_mode, __ATOMIC_ACQUIRE) != (uint32_t)ad_target_cfg.mode)

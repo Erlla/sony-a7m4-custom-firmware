@@ -31,6 +31,7 @@ SOURCES = (
     "me_dbl_exif.c",
     "me_dbl_jpeg.c",
     "me_dbl_ghost_render.c",
+    "me_dbl_raw_thumb.c",
     "me_dbl_daemon.c",
 )
 
@@ -79,7 +80,7 @@ def build_daemon(
         objs: list[str] = []
         for s in SOURCES:
             obj = work / f"{Path(s).stem}_a64.o"
-            opt = "-O2" if s == "me_dbl_jpeg.c" else "-Os"
+            opt = "-O2" if s in ("me_dbl_jpeg.c", "me_dbl_raw_thumb.c") else "-Os"
             cmd = [
                 zig_exe, "cc", "-target", "aarch64-linux-musl", "-mcpu=cortex_a53",
                 "-std=c99", opt, "-mno-outline-atomics", "-fno-ident",

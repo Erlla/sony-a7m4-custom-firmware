@@ -1,20 +1,20 @@
 /*
- * CinemaDNG Synchronous 48 kHz 16-bit Stereo BWF WAV Audio Tap (AP-only).
+ * CinemaDNG Synchronous 48 kHz 16-bit Stereo BWF WAV Audio Tap (v6.52, AP-only).
  *
  * Verified against A7M4 av-cam.bin (ADT 0x827F0741 flow[5] FMTCNV), libInfraStreamingUsb.so
  * (StreamingUsbAudioEsMgr @ 0xde90..0xe800), dataflowInfraFramework.so (0x30268..0x31ef8),
  * libInfraFsys.so (Fsys_Seek @ 0x36c58), and appFw.so PLTs.
  *
  * Mandatory safety guardrails enforced:
- * 1. Boot-once dynamic OSAL QIDs (my_adt_qid, my_dmm_qid), NEVER freed (prevents ADT DMM leak).
- * 2. Always send 0x200C/0x1000 BEFORE 0x200C/0x1001; bounded timeouts on all receives (never -1).
- * 3. Unconditional DmmFreeUnit(0x0061003C, 0x0023) + osal_free_msg on EVERY 0x3000 packet.
- * 4. Overflow-safe Dataflow header + PA [0x400000000, 0x500000000) bounds validation before
- * /dev/mem O_SYNC mmap/copy; re-maps on buff_adr/buff_size change; unmaps + closes on exit.
- * 5. Drop-flag (err_flag < 0) bounded silence pad ((gap_ticks*4/20)/192*192 <= 96000 B),
- * 4-byte stereo alignment, and 32-bit RIFF cap (<= 0xFFFFE000 B).
- * 6. Lazy .wav open ONLY when post-trim PCM bytes > 0 (Audio OFF / ADT timeout -> 0 empty .wav).
- * 7. Reuses single cdng_dev_mem literal in .rodata.cdng_bridge; 0 NEON, 0 LSE, 0 .data, 0 relocs.
+ *   1. Boot-once dynamic OSAL QIDs (my_adt_qid, my_dmm_qid), NEVER freed (prevents ADT DMM leak).
+ *   2. Always send 0x200C/0x1000 BEFORE 0x200C/0x1001; bounded timeouts on all receives (never -1).
+ *   3. Unconditional DmmFreeUnit(0x0061003C, 0x0023) + osal_free_msg on EVERY 0x3000 packet.
+ *   4. Overflow-safe Dataflow header + PA [0x400000000, 0x500000000) bounds validation before
+ *      /dev/mem O_SYNC mmap/copy; re-maps on buff_adr/buff_size change; unmaps + closes on exit.
+ *   5. Drop-flag (err_flag < 0) bounded silence pad ((gap_ticks*4/20)/192*192 <= 96000 B),
+ *      4-byte stereo alignment, and 32-bit RIFF cap (<= 0xFFFFE000 B).
+ *   6. Lazy .wav open ONLY when post-trim PCM bytes > 0 (Audio OFF / ADT timeout -> 0 empty .wav).
+ *   7. Reuses single cdng_dev_mem literal in .rodata.cdng_bridge; 0 NEON, 0 LSE, 0 .data, 0 relocs.
  */
 #include "cdng_audio.h"
 #include "cdng_format.h"
@@ -251,7 +251,7 @@ static uint32_t  cdng_aud_drops;
 static uint32_t  cdng_aud_discont;
 static uint32_t  cdng_aud_status;       /* CDNG_AUDIO_STATUS_* */
 static char      cdng_aud_orig_date[12];/* "YYYY-MM-DD" from live camera RTC (empty -> fallback) */
-static char      cdng_aud_orig_time[12];/* "HH:MM:SS" from live camera RTC (empty -> fallback) */
+static char      cdng_aud_orig_time[12];/* "HH:MM:SS"   from live camera RTC (empty -> fallback) */
 static uint64_t  cdng_aud_tc_samples;   /* 48 kHz BWF TimeReference samples since 00:00:00:00 */
 static uint32_t  cdng_aud_tc_fps_num;   /* Clip TC rate numerator (e.g. 24000, 25000, 30000, 60000) */
 static uint32_t  cdng_aud_tc_fps_den;   /* Clip TC rate denominator (e.g. 1001 or 1000) */
@@ -283,8 +283,8 @@ int cdng_audio_ring_alloc(void) {
     if (va < 0 && va >= -4095L) {
         return 0;
     }
-    /* Pre-fault all 1,024 pages (4 MiB, already budgeted in CDNG_MEM_RESERVE_USB_DNG_BYTES)
- * BEFORE CP arm so mid-clip WAV staging suffers 0 minor page faults on CPU 0..1! */
+    /* v6.68: Pre-fault all 1,024 pages (4 MiB, already budgeted in CDNG_MEM_RESERVE_USB_DNG_BYTES)
+     * BEFORE CP arm so mid-clip WAV staging suffers 0 minor page faults on CPU 0..1! */
     volatile uint8_t *p = (volatile uint8_t *)va;
     for (size_t off = 0u; off < (size_t)CDNG_AUDIO_RING_BYTES; off += 4096u) {
         p[off] = 0u;
@@ -464,6 +464,9 @@ static int cdng_aud_ensure_qids(void) {
 
 /* Unconditional leak-proof DMM unit release with bounded 500 ms reply timeout (Guardrail #2) */
 static void cdng_aud_dmm_free_unit(uint32_t unit_handle) {
+#ifdef AP_MAINLINE_SHARED_UTIL
+    cdng_uipc_dmm_free_ex(cdng_aud_dmm_qid, unit_handle, 0u);
+#else
     if (cdng_aud_dmm_qid == 0u) return;
     void *msg = 0;
     if (osal_valloc_msg_wait(CDNG_DMM_QID, &msg, 40u, 1u) != 0 || !msg)
@@ -481,6 +484,7 @@ static void cdng_aud_dmm_free_unit(uint32_t unit_handle) {
     if (osal_rcv_msg_tmo(cdng_aud_dmm_qid, &rep, 500u) == 0 && rep) {
         (void)osal_free_msg(cdng_aud_dmm_qid, rep);
     }
+#endif
 }
 
 static int cdng_aud_send_adt(const uint8_t *payload, uint16_t plen) {
@@ -1017,7 +1021,7 @@ void cdng_audio_writer_drain(cdng_audio_writer_t *w, const cdng_prfile_ctx_t *pc
                 uint64_t t_vid = __atomic_load_n(&cdng_aud_vid0_us, __ATOMIC_ACQUIRE);
                 if (t_vid == 0u) {
                     /* Video frame #0 not yet committed: if stopped during pre-roll (final_flush),
- * discard pre-roll audio cleanly and NEVER open an empty/orphan .wav! */
+                     * discard pre-roll audio cleanly and NEVER open an empty/orphan .wav! */
                     if (final_flush) {
                         w->sync_done = 1u;
                         __atomic_store_n(&cdng_aud_tail, tail + avail, __ATOMIC_RELEASE);
@@ -1054,11 +1058,11 @@ void cdng_audio_writer_drain(cdng_audio_writer_t *w, const cdng_prfile_ctx_t *pc
             /* Guardrail #5: Lazy .wav open ONLY when post-trim PCM bytes > 0! */
             if (avail > 0u && w->data_bytes < CDNG_WAV_MAX_DATA_BYTES) {
                 if (w->ru_align_2m) {
-                    /* USB-SSD exact 2 MiB (2,097,152 B) 4 KiB-aligned single-write RU staging:
- * - First 4096 B placeholder header + synced PCM accumulate in page-aligned
- * stage[0..2M) with 0 mid-clip small writes (0 separate 4096 B Fsys_Write!).
- * - Emits ONE single Fsys_Write(h, stage, 2097152) whenever stage fills (~10.92 s),
- * hitting libInfraFsys.so 0x06488c zero-copy PFDRV_lwrite (LCN % 4 == 0 forever!). */
+                    /* v6.67 USB-SSD exact 2 MiB (2,097,152 B) 4 KiB-aligned single-write RU staging:
+                     *   - First 4096 B placeholder header + synced PCM accumulate in page-aligned
+                     *     stage[0..2M) with 0 mid-clip small writes (0 separate 4096 B Fsys_Write!).
+                     *   - Emits ONE single Fsys_Write(h, stage, 2097152) whenever stage fills (~10.92 s),
+                     *     hitting libInfraFsys.so 0x06488c zero-copy PFDRV_lwrite (LCN % 4 == 0 forever!). */
                     if (!w->stage_hdr_placed) {
                         (void)cdng_build_bwf_wav_header(stage, CDNG_WAV_HEADER_BYTES, 0u, w->clip_name);
                         w->stage_used       = CDNG_WAV_HEADER_BYTES;

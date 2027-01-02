@@ -35,6 +35,14 @@ typedef uint8_t  u8;
 #define CP_IPC_CHAN_FN     0x00ACC4D9u
 #define CP_IPC_REPLY_FN    0x007D4DA3u
 
+/* v6.18 1-VD deferred publish pending descriptor in boot-zeroed unused CP RW RAM
+ * (0x00117080..0x001170BF = 64 B; strictly disjoint from LensWB 0x117020..0x11703F,
+ * BulbTimer 0x117040..0x11705F, LTC 0x117060..0x11707F, OG_STATE 0x117100+, and CP BSS tail).
+ * pending->commit_lo serves as pending_valid (0 = empty, 1 = stashed Image_{K-1}). */
+#define CDNG_CP_PENDING_VA 0x00117080u
+_Static_assert(CDNG_CP_PENDING_VA + sizeof(cdng_frame_desc_t) <= 0x00117100u,
+               "cdng pending descriptor must fit strictly inside 0x00117080..0x001170FF");
+
 /* Hardware TDL[2] line-buffer SRAM ceiling (v6.57 Bug A): 17,408 B = max 4,352 px @ 4 B/px.
  * Rejecting RAW16 whenever canvas_w > 4352 or active_w > 4096 prevents TDL[2] error[0x105] +
  * 11x S-Ele Refresh! permanent camera lockup on S35 4.6K (4736), 5.8K (5888), and 7K (7040). */
@@ -67,50 +75,83 @@ static inline cdng_cp_ring_t *cdng_ring(void) {
     return (cdng_cp_ring_t *)(uintptr_t)CDNG_CP_RING_VA;
 }
 
-static inline cdng_cp_diag_t *cdng_diag(void) {
-    return (cdng_cp_diag_t *)(uintptr_t)CDNG_CP_DIAG_VA;
+static inline cdng_frame_desc_t *cdng_pending(void) {
+    return (cdng_frame_desc_t *)(uintptr_t)CDNG_CP_PENDING_VA;
 }
 
-static __attribute__((noinline)) u32 cp_cache_ready(void) {
+static __attribute__((noinline)) void cdng_clear_pending(void) {
+    volatile cdng_frame_desc_t *p = cdng_pending();
+    p->commit_hi++;
+    cp_dmb();
+    p->commit_lo = 0u;
+}
+
+static inline u32 cdng_epoch_live(const cdng_cp_ring_t *r, const cdng_frame_desc_t *p, u32 ep) {
+    return (*(const volatile u32 *)&p->commit_hi == ep &&
+            *(const volatile u32 *)&r->hdr.mode != CDNG_MODE_OFF);
+}
+
+static __attribute__((noinline)) cp_dcache_clean_fn cp_cache_clean_fn(void) {
     u32 line_sz = *(const volatile u32 *)(uintptr_t)(CP_CACHE_CTX_VA + 0x28u);
-    return (line_sz >= 16u && line_sz <= 128u && (line_sz & (line_sz - 1u)) == 0u) ? 1u : 0u;
+    return ((line_sz - 16u) <= 112u && (line_sz & (line_sz - 1u)) == 0u)
+               ? (cp_dcache_clean_fn)(uintptr_t)CP_DCACHE_CLEAN_FN
+               : (cp_dcache_clean_fn)0;
+}
+
+static __attribute__((noinline)) void cp_update_flags(cdng_cp_ring_t *r, u32 clr_mask, u32 set_mask) {
+    volatile u32 *fp = (volatile u32 *)&r->hdr.flags;
+    u32 old_v, new_v, st;
+    do {
+        __asm__ volatile("ldrex %0, [%1]" : "=&r"(old_v) : "r"(fp) : "memory");
+        new_v = (old_v & ~clr_mask) | set_mask;
+        if (new_v == old_v) {
+            __asm__ volatile("clrex" ::: "memory");
+            return;
+        }
+        __asm__ volatile("strex %0, %1, [%2]" : "=&r"(st) : "r"(new_v), "r"(fp) : "memory");
+    } while (st != 0u);
+    cp_dmb();
+}
+
+static inline void cp_set_flags(cdng_cp_ring_t *r, u32 mask) {
+    cp_update_flags(r, 0u, mask);
 }
 
 /* Flush CP L1 + PL310 L2 dirty lines to DDR (608 B = 576 B ring + 32 B diag) so AP PCIe eDMA
- * (/dev/pcidma) reads coherent ring + Hook 3 telemetry. Guarded on valid power-of-2 L1 line size
- * @ [0x0147A1F0 + 0x28] (32 B on real Cortex-A9 hardware; 0 in uninitialized Unicorn RAM). */
-static void cp_dcache_clean_ring(cdng_cp_ring_t *r) {
-    if (cp_cache_ready()) {
-        if ((r->hdr.flags & CDNG_FLAG_CACHE_CLEAN) == 0u) {
-            r->hdr.flags |= CDNG_FLAG_CACHE_CLEAN;
-            cp_dmb();
-        }
-        ((cp_dcache_clean_fn)(uintptr_t)CP_DCACHE_CLEAN_FN)(CDNG_CP_RING_VA, CDNG_CP_RING_TOTAL_BYTES);
+ * (/dev/pcidma) reads coherent ring + Hook 3 telemetry. Clean slots[0..7]+diag (544 B @ +64) +
+ * dsb sy BEFORE hdr (64 B @ +0) so AP fast_hdr never observes new head_seq before its slot! */
+static __attribute__((noinline)) void cp_dcache_clean_ring(cdng_cp_ring_t *r) {
+    cp_dmb();
+    cp_dcache_clean_fn clean = cp_cache_clean_fn();
+    if (clean != (cp_dcache_clean_fn)0) {
+        cp_set_flags(r, CDNG_FLAG_CACHE_CLEAN);
+        clean((u32)(uintptr_t)((u8 *)r + sizeof(cdng_ring_hdr_t)),
+              CDNG_CP_RING_TOTAL_BYTES - sizeof(cdng_ring_hdr_t));
+        __asm__ volatile("dsb sy" ::: "memory");
+        clean((u32)(uintptr_t)r, sizeof(cdng_ring_hdr_t));
     }
 }
 
 /* Flush CP 2000 Hz Gyroscope/IMU Mlog ring (0x01A61640, 20,928 B) + wr_idx (0x0140D580, 64 B)
  * to DDR before publishing head_seq so AP /dev/pcidma never reads stale Cortex-A9 L1/PL310 lines
  * in Movie STBY (where stock TC_COLLO_notifyLMB skips 0x56df08 cache clean because mode != 0x509). */
-static void cp_dcache_clean_mlog(void) {
-    if (cp_cache_ready()) {
-        cp_dcache_clean_fn clean = (cp_dcache_clean_fn)(uintptr_t)CP_DCACHE_CLEAN_FN;
+static __attribute__((noinline)) void cp_dcache_clean_mlog(void) {
+    cp_dcache_clean_fn clean = cp_cache_clean_fn();
+    if (clean != (cp_dcache_clean_fn)0) {
         clean(CDNG_CP_MLOG_RING_CLEAN_VA, CDNG_CP_MLOG_RING_CLEAN_LEN);
         clean(CDNG_CP_MLOG_WR_IDX_CLEAN_VA, CDNG_CP_MLOG_WR_IDX_CLEAN_LEN);
     }
 }
 
-static inline u32 cp_boot_ready(void) {
+static __attribute__((noinline)) cdng_cp_ring_t *cp_boot_ring(void) {
     return (*(const volatile u32 *)(uintptr_t)CP_READY_A_VA == 1u &&
-            *(const volatile u32 *)(uintptr_t)CP_READY_B_VA == 1u);
+            *(const volatile u32 *)(uintptr_t)CP_READY_B_VA == 1u)
+               ? cdng_ring() : (cdng_cp_ring_t *)0;
 }
 
 static __attribute__((noinline)) cdng_cp_ring_t *cp_active_ring(void) {
-    if (!cp_boot_ready()) {
-        return (cdng_cp_ring_t *)0;
-    }
-    cdng_cp_ring_t *r = cdng_ring();
-    return (r->hdr.magic == CDNG_RING_MAGIC) ? r : (cdng_cp_ring_t *)0;
+    cdng_cp_ring_t *r = cp_boot_ring();
+    return (r != (cdng_cp_ring_t *)0 && r->hdr.magic == CDNG_RING_MAGIC) ? r : (cdng_cp_ring_t *)0;
 }
 
 static __attribute__((noinline)) u32 cp_is_movie_mode(void) {
@@ -163,29 +204,26 @@ static __attribute__((noinline)) u32 cp_exceeds_tdl2_sram(const u8 *img) {
     return 0u;
 }
 
-static __attribute__((noinline)) void cp_clear_flags(cdng_cp_ring_t *r, u32 mask) {
-    if ((r->hdr.flags & mask) != 0u) {
-        r->hdr.flags &= ~mask;
-        cp_dmb();
-    }
+static inline void cp_clear_flags(cdng_cp_ring_t *r, u32 mask) {
+    cp_update_flags(r, mask, 0u);
 }
 
 static __attribute__((noinline)) void cp_maybe_clean_ring(cdng_cp_ring_t *r, u32 cnt) {
     if (cnt <= 4u || (cnt & 15u) == 0u) {
-        cp_dmb();
         cp_dcache_clean_ring(r);
     }
 }
 
 static __attribute__((noinline)) void cdng_clear_diag(cdng_cp_ring_t *r) {
-    volatile u32 *p = (volatile u32 *)(void *)cdng_diag();
-    for (u32 i = 0u; i < (sizeof(cdng_cp_diag_t) >> 2); i++) {
+    /* Zero contiguous hook3_diag (word 15) + slots[0..7] (words 16..143) + diag (words 144..151). */
+    volatile u32 *p = (volatile u32 *)(void *)r;
+    for (u32 i = 15u; i < (CDNG_CP_RING_TOTAL_BYTES >> 2); i++) {
         p[i] = 0u;
     }
-    r->hdr.hook3_diag = 0u;
+    cdng_clear_pending();
 }
 
-static void cdng_ensure_init(cdng_cp_ring_t *r) {
+static inline void cdng_ensure_init(cdng_cp_ring_t *r) {
     if (r->hdr.magic == CDNG_RING_MAGIC) {
         return;
     }
@@ -196,7 +234,6 @@ static void cdng_ensure_init(cdng_cp_ring_t *r) {
     cdng_clear_diag(r);
     cp_dmb();
     r->hdr.magic    = CDNG_RING_MAGIC;
-    cp_dmb();
     cp_dcache_clean_ring(r);
 }
 
@@ -254,10 +291,7 @@ u32 cdng_cp_select_raw_enc(u32 stock_val) {
         cp_exceeds_tdl2_sram((const u8 *)0)) {
         return stock_val;
     }
-    if ((r->hdr.flags & CDNG_FLAG_FORCED_SEL) == 0u) {
-        r->hdr.flags |= CDNG_FLAG_FORCED_SEL;
-        cp_dmb();
-    }
+    cp_set_flags(r, CDNG_FLAG_FORCED_SEL);
     cp_maybe_clean_ring(r, ++r->hdr.sel_override_cnt);
     return 2u;
 }
@@ -353,10 +387,7 @@ u32 cdng_cp_promote_memid(u32 stock_memid, u8 *img) {
     /* Per-frame dynamic arming (only when actively armed; draining Image_{K+1} already has sel==2):
      * set CDNG_FLAG_FORCED_SEL BEFORE writing Image+0x15f8 = 2. */
     if (armed && img != (u8 *)0) {
-        if ((r->hdr.flags & CDNG_FLAG_FORCED_SEL) == 0u) {
-            r->hdr.flags |= CDNG_FLAG_FORCED_SEL;
-            cp_dmb();
-        }
+        cp_set_flags(r, CDNG_FLAG_FORCED_SEL);
         if (rd32_le(img + 0x15f8u) != 2u) {
             wr32_le(img + 0x15f8u, 2u);
             r->hdr.sel_override_cnt++;
@@ -369,24 +400,23 @@ u32 cdng_cp_promote_memid(u32 stock_memid, u8 *img) {
     u32 is_hd_comp = (stock_memid == CDNG_DMM_UNIT_HD_COMP_A ||
                       stock_memid == CDNG_DMM_UNIT_HD_COMP_B ||
                       stock_memid == CDNG_DMM_UNIT_HD_COMP_C);
+    u32 bumped = 1u;
     if (armed && r->hdr.memid_override != 0u) {
         /* Guard Movie mode against Still-only pools (0x043F / 0x0608); redirect safely to 0x043E */
-        if (r->hdr.memid_override == CDNG_DMM_UNIT_RAW_28M ||
-            r->hdr.memid_override == CDNG_DMM_UNIT_RAW_26M) {
+        out = r->hdr.memid_override;
+        if (out == CDNG_DMM_UNIT_RAW_28M || out == CDNG_DMM_UNIT_RAW_26M) {
             out = CDNG_DMM_UNIT_RAW_26M_A;
-        } else {
-            out = r->hdr.memid_override;
         }
-        r->hdr.dmm_promote_cnt++;
-    } else if (sc == 3u) {
-        if (is_hd_comp ||
-            stock_memid == CDNG_DMM_UNIT_RAW_12M_A ||
-            stock_memid == CDNG_DMM_UNIT_RAW_12M_B) {
-            out = CDNG_DMM_UNIT_RAW_26M_A; /* 0x043E = 31.47 MiB Bank 2 (Movie-safe 2x Pool 0x8a) */
-            r->hdr.dmm_promote_cnt++;
-        }
-    } else if (is_hd_comp) {
+    } else if (sc == 3u && (is_hd_comp ||
+                            stock_memid == CDNG_DMM_UNIT_RAW_12M_A ||
+                            stock_memid == CDNG_DMM_UNIT_RAW_12M_B)) {
+        out = CDNG_DMM_UNIT_RAW_26M_A; /* 0x043E = 31.47 MiB Bank 2 (Movie-safe 2x Pool 0x8a) */
+    } else if (sc != 3u && is_hd_comp) {
         out = CDNG_DMM_UNIT_RAW_12M_B; /* 0x04C4 = 12.66 MiB (5x in DmmCfg.bin) */
+    } else {
+        bumped = 0u;
+    }
+    if (bumped) {
         r->hdr.dmm_promote_cnt++;
     }
     r->hdr.last_memid_out = out;
@@ -396,27 +426,45 @@ u32 cdng_cp_promote_memid(u32 stock_memid, u8 *img) {
 
 /*
  * Hook 3 helper (called from 0x43b54c trampoline AFTER stock 0x452a68 StartL2 inside 0x43b148):
- * Runs unconditionally on every SeqVD_CAM_2FrameFlow Step 2 frame on retail cameras, strictly
- * AFTER L1 IRQ completion (eid=0x19) with a full 20 ms tear-free DDR window at exact movie cadence.
- * Always records live Hook 3 diagnostics into 0x015667C0 + hdr.hook3_diag BEFORE any early return,
- * validates [Image+0x11f6]==0, geometry, and Bank 2 (phys_hi=5) / Bank 1 (phys_hi=8) address bounds,
- * publishes the 64B descriptor into 0x01566580, and cleans all 608 B (ring + diag) to DDR.
+ * Runs unconditionally on every SeqVD_CAM_2FrameFlow Step 2 frame on retail cameras at VD start
+ * (t = 0 ms, right as HW L1 begins writing Image_K into phys[K % 2]).
+ *
+ * v6.18 1-VD Deferred Publish (Option B — zero new CP hooks, zero ISR risk):
+ *   - Stashes newly validated Image_K into cdng_pending() (0x00117080, commit_lo = pending_valid).
+ *   - Publishes the previously stashed Image_{K-1} (whose L1 write completed 1 VD ago and whose
+ *     phys[(K-1)%2] buffer will not be overwritten until VD K+2 -> full 1.0*T_frame tear-free DDR
+ *     window across all 6 resolutions & all frame rates, eliminating both horizontal tearing and
+ *     Frame #1 RAW16 half-written corruption!).
+ *   - Safety guards:
+ *       * VD 0 (pending_valid == 0): stashes Image_0 without publishing.
+ *       * Format change (canvas_w / canvas_h / enc_type changed): discards stale pending without
+ *         publishing and stashes Image_K (prevents STBY RDC6 -> RAW16 or resolution-switch leaks).
+ *       * Same-phys guard (new_phys == pending.phys): refuses to publish buffer being overwritten,
+ *         increments drop_count, and replaces pending with Image_K.
+ *       * Disarm / SET_CONFIG / RESET_STATS / boot init / rejection: clears pending_valid = 0.
  */
 void cdng_cp_publish_frame(const u8 *img) {
     if (img == (const u8 *)0) {
         return;
     }
     cdng_cp_ring_t *r = cp_active_ring();
-    if (r == (cdng_cp_ring_t *)0 || r->hdr.mode == CDNG_MODE_OFF) {
+    if (r == (cdng_cp_ring_t *)0) {
+        return;
+    }
+    cdng_frame_desc_t *pend = cdng_pending();
+    u32 ep = *(const volatile u32 *)&pend->commit_hi;
+    cp_dmb();
+    if (*(const volatile u32 *)&r->hdr.mode == CDNG_MODE_OFF) {
         return;
     }
 
-    cdng_cp_diag_t *d = cdng_diag();
+    cdng_cp_diag_t *d = (cdng_cp_diag_t *)(r + 1);
     d->hook3_calls++;
 
     u32 hw_err   = (u32)img[0x11f6u];
-    u16 canvas_w = rd16_le(img + 0x13fcu);
-    u16 canvas_h = rd16_le(img + 0x13feu);
+    u32 wh       = rd32_le(img + 0x13fcu);
+    u16 canvas_w = (u16)(wh & 0xFFFFu);
+    u16 canvas_h = (u16)(wh >> 16);
     u32 enc_type = rd32_le(img + 0x1470u);
 
     /* Compute 64-bit physical address = [img+0x3e0..0x3e4] + [img+0x420..0x424]
@@ -431,7 +479,7 @@ void cdng_cp_publish_frame(const u8 *img) {
     u32 tot_sz  = rd32_le(img + 0x3e8u);
     u32 buf_sz  = (tot_sz >= off_lo) ? (tot_sz - off_lo) : 0u;
 
-    d->last_wh       = (u32)canvas_w | ((u32)canvas_h << 16);
+    d->last_wh       = wh;
     d->last_phys_lo  = phys_lo;
     d->last_phys_hi  = phys_hi;
     d->last_buf_sz   = buf_sz;
@@ -452,7 +500,7 @@ void cdng_cp_publish_frame(const u8 *img) {
     } else {
         if (enc_type == CDNG_ENC_TYPE_RDC6) {
             u32 rdc_sz = line_bytes * (u32)canvas_h;
-            if (rdc_sz == 0u || rdc_sz > buf_sz) {
+            if (rdc_sz > buf_sz) {
                 rej = CDNG_H3_REJ_BAD_SIZE;
             } else {
                 buf_sz = rdc_sz;
@@ -464,64 +512,98 @@ void cdng_cp_publish_frame(const u8 *img) {
     }
 
     if (rej != CDNG_H3_REJ_NONE) {
+        cdng_clear_pending();
         if (rej != CDNG_H3_REJ_NOT_MOVIE) {
             r->hdr.drop_count++;
         }
         cdng_pack_h3_diag(r, d, rej, hw_err, enc_type);
-        cp_dmb();
-        cp_dcache_clean_ring(r);
-        return;
+        goto done_clean;
     }
 
-    u32 seq = r->hdr.head_seq + 1u;
-    if (seq == 0u) {
-        seq = 1u;
+    cdng_pack_h3_diag(r, d, CDNG_H3_REJ_NONE, 0u, enc_type);
+
+    /* 1-VD Deferred Publish: emit previously stashed Image_{K-1} iff valid, epoch-matched,
+     * format-matched, and residing in a different physical buffer from incoming Image_K. */
+    if (*(const volatile u32 *)&pend->commit_lo != 0u &&
+        pend->seq == ep &&
+        *(const u32 *)(const void *)&pend->canvas_w == wh &&
+        pend->enc_type == (u8)enc_type) {
+        if (pend->phys_lo == phys_lo && pend->phys_hi == phys_hi) {
+            /* Degenerate single-buffer overwrite guard: never publish buffer actively written by L1. */
+            r->hdr.drop_count++;
+        } else {
+            u32 seq = r->hdr.head_seq + 1u;
+            if (seq == 0u) {
+                seq = 1u;
+            }
+            cdng_frame_desc_t *slot = &r->slots[(seq - 1u) & (CDNG_CP_RING_CAP - 1u)];
+
+            /* Clean 2000 Hz Gyro Mlog ring + wr_idx and verify epoch BEFORE writing slot/head_seq
+             * so a concurrent SET_CONFIG(0)+RESET_STATS can never leave an orphan committed slot! */
+            cp_dcache_clean_mlog();
+            if (!cdng_epoch_live(r, pend, ep)) {
+                return;
+            }
+
+            /* Torn-read protocol: clear commit_lo, barrier, copy payload words [2..14],
+             * commit_hi, barrier, commit_lo (scrub commit_lo/commit_hi on late epoch abort). */
+            slot->commit_lo = 0u;
+            cp_dmb();
+            const u32 *src_w = &pend->phys_lo;
+            u32 *dst_w       = &slot->phys_lo;
+            for (u32 i = 0u; i < 13u; i++) {
+                dst_w[i] = src_w[i];
+            }
+            slot->seq       = seq;
+            slot->commit_hi = seq;
+            cp_dmb();
+            slot->commit_lo = seq;
+            cp_dmb();
+            if (!cdng_epoch_live(r, pend, ep)) {
+                slot->commit_lo = 0u;
+                slot->commit_hi = 0u;
+                cp_dmb();
+                return;
+            }
+            d->hook3_pub_ok++;
+            r->hdr.last_enc_type = enc_type;
+            r->hdr.head_seq      = seq;
+        }
     }
-    cdng_frame_desc_t *slot = &r->slots[(seq - 1u) & (CDNG_CP_RING_CAP - 1u)];
 
-    /* Torn-read protocol: clear commit_lo, barrier, write payload, commit_hi, barrier, commit_lo */
-    slot->commit_lo = 0u;
-    cp_dmb();
-
+    /* Stash incoming Image_K into pending descriptor for publication on VD K+1. */
     u32 raw_sel    = rd32_le(img + 0x15f8u);
     u32 dmm_stride = rd32_le(img + 0x42cu);
     /* v6.58 PASSIVE_TAP (RDC6): publish live sensor_mode ([Image+0x4b8]) in upper 16 bits of
-     * slot->dmm_stride while keeping lower 16 bits intact; line_bytes carries exact CamRdc DRAM
+     * dmm_stride while keeping lower 16 bits intact; line_bytes carries exact CamRdc DRAM
      * row stride (width % 64 == 0) and buf_size == line_bytes * height (height % 2 == 0). */
     if (enc_type == CDNG_ENC_TYPE_RDC6 && raw_sel == 0u) {
-        dmm_stride = (dmm_stride & 0xFFFFu) | ((u32)rd16_le(img + 0x4b8u) << 16);
+        dmm_stride = (dmm_stride & 0xFFFFu) | ((u32)(*(const u16 *)(const void *)(img + 0x4b8u)) << 16);
     }
 
-    slot->seq        = seq;
-    slot->phys_lo    = phys_lo;
-    slot->phys_hi    = phys_hi;
-    slot->buf_size   = buf_sz;
-    slot->line_bytes = line_bytes;
-    slot->canvas_w   = canvas_w;
-    slot->canvas_h   = canvas_h;
-    u16 *dst_rect    = &slot->valid_x;
-    for (u32 i = 0u; i < 8u; i++) {
-        dst_rect[i] = rd16_le(img + 0x1400u + (i << 1));
+    pend->phys_lo    = phys_lo;
+    pend->phys_hi    = phys_hi;
+    pend->buf_size   = buf_sz;
+    pend->line_bytes = line_bytes;
+    u32 *dst_geom32  = (u32 *)(void *)&pend->canvas_w;
+    for (u32 i = 0u; i < 5u; i++) {
+        dst_geom32[i] = rd32_le(img + 0x13fcu + (i << 2));
     }
-    slot->enc_type   = (u8)enc_type;
-    slot->raw_sel    = (u8)raw_sel;
-    slot->bit_depth  = img[0x4ceu];
-    slot->engine     = (u8)rd32_le(img + 0x438u);
-    slot->frame_id   = rd32_le(img + 0x15dcu);
-    slot->frame_meta = rd32_le(img + 0x15e0u);
-    slot->dmm_stride = dmm_stride;
-    slot->commit_hi  = seq;
+    pend->enc_type   = (u8)enc_type;
+    pend->raw_sel    = (u8)raw_sel;
+    pend->bit_depth  = img[0x4ceu];
+    pend->engine     = img[0x438u];
+    pend->frame_id   = rd32_le(img + 0x15dcu);
+    pend->frame_meta = rd32_le(img + 0x15e0u);
+    pend->dmm_stride = dmm_stride;
+    pend->seq        = ep;
     cp_dmb();
-    slot->commit_lo  = seq;
-    cp_dmb();
+    if (!cdng_epoch_live(r, pend, ep)) {
+        return;
+    }
+    *(volatile u32 *)&pend->commit_lo = 1u;
 
-    d->hook3_pub_ok++;
-    cdng_pack_h3_diag(r, d, CDNG_H3_REJ_NONE, 0u, enc_type);
-    r->hdr.last_enc_type = enc_type;
-    /* Clean 2000 Hz Gyro Mlog ring + wr_idx BEFORE publishing head_seq so AP sees coherent IMU data! */
-    cp_dcache_clean_mlog();
-    r->hdr.head_seq      = seq;
-    cp_dmb();
+done_clean:
     cp_dcache_clean_ring(r);
 }
 
@@ -530,7 +612,7 @@ void cdng_cp_publish_frame(const u8 *img) {
  * Accepts 20B CMD 0x4000 'CDNG' packets ({0xFE,'C','D'} @ +0x08..+0x0a, 'CDNG' @ +0x10).
  * Returns 1 if packet is 'CDNG' (caller returns 0 = valid), 0 for passthrough to stock/OGCP/DCAL.
  */
-u32 cdng_cp_ipc_precheck(const u8 *req) {
+__attribute__((noinline)) u32 cdng_cp_ipc_precheck(const u8 *req) {
     if (req == (const u8 *)0) {
         return 0u;
     }
@@ -565,15 +647,18 @@ u32 cdng_cp_ipc_handle(const u8 *req) {
 
     u32 val = CDNG_IPC_ERR_BAD_OP;
 
-    if (!cp_boot_ready()) {
+    cdng_cp_ring_t *r = cp_boot_ring();
+    if (r == (cdng_cp_ring_t *)0) {
         val = CDNG_IPC_ERR_NOT_READY;
     } else {
-        cdng_cp_ring_t *r = cdng_ring();
         cdng_ensure_init(r);
         r->hdr.ipc_req_count++;
 
         u8  op  = req[11];
         u32 arg = rd32_le(req + 12u);
+        if (op <= CDNG_IPC_OP_RESET_STATS) {
+            val = CDNG_IPC_ERR_BAD_ARG;
+        }
 
         if (op == CDNG_IPC_OP_GET_STATE) {
             /* Word offsets into contiguous [ring (576 B) + diag (32 B)] @ CDNG_CP_RING_VA */
@@ -611,26 +696,23 @@ u32 cdng_cp_ipc_handle(const u8 *req) {
                 val = ((lm & 0xFFFFu) << 16) | (sc & 0xFFFFu);
             } else if (arg <= 16u) {
                 val = ((const volatile u32 *)(const void *)r)[k_state_w[arg]];
-            } else {
-                val = CDNG_IPC_ERR_BAD_ARG;
             }
         } else if (op == CDNG_IPC_OP_SET_CONFIG) {
-            u32 mode    = arg & 0xFFu;
-            u32 mem_ov  = (arg >> 8) & 0xFFFFu;
-            u32 high_fr = (mode != CDNG_MODE_OFF &&
-                           (arg & CDNG_CFG_ARG_HIGH_FR) != 0u &&
-                           cp_is_movie_mode()) ? CDNG_FLAG_HIGH_FR : 0u;
-            if (mode > CDNG_MODE_ARM_RAW15) {
-                val = CDNG_IPC_ERR_BAD_ARG;
-            } else {
-                r->hdr.memid_override = mem_ov;
-                r->hdr.flags = (r->hdr.flags & (CDNG_FLAG_FORCED_SEL | CDNG_FLAG_CACHE_CLEAN)) |
-                               CDNG_FLAG_CP_READY |
-                               ((mode != CDNG_MODE_OFF) ? CDNG_FLAG_ARMED : 0u) |
-                               high_fr;
+            u32 mode = arg & 0xFFu;
+            if (mode <= CDNG_MODE_ARM_RAW15) {
+                u32 high_fr = (mode != CDNG_MODE_OFF &&
+                               (arg & CDNG_CFG_ARG_HIGH_FR) != 0u &&
+                               cp_is_movie_mode()) ? CDNG_FLAG_HIGH_FR : 0u;
+                r->hdr.mode = CDNG_MODE_OFF;
                 cp_dmb();
+                cdng_clear_pending();
+                r->hdr.memid_override = (arg >> 8) & 0xFFFFu;
+                cp_update_flags(r,
+                                ~(CDNG_FLAG_FORCED_SEL | CDNG_FLAG_CACHE_CLEAN),
+                                CDNG_FLAG_CP_READY |
+                                ((mode != CDNG_MODE_OFF) ? CDNG_FLAG_ARMED : 0u) |
+                                high_fr);
                 r->hdr.mode = mode;
-                cp_dmb();
                 cp_dcache_clean_ring(r);
                 val = CDNG_IPC_OK;
             }
@@ -641,27 +723,16 @@ u32 cdng_cp_ipc_handle(const u8 *req) {
                 val = (CDNG_CP_RING_BYTES & 0xFFFFu) |
                       ((CDNG_CP_RING_CAP & 0xFFu) << 16) |
                       ((CDNG_RING_VERSION & 0xFFu) << 24);
-            } else {
-                val = CDNG_IPC_ERR_BAD_ARG;
             }
-        } else if (op == CDNG_IPC_OP_RESET_STATS) {
-            if (r->hdr.mode != CDNG_MODE_OFF) {
-                val = CDNG_IPC_ERR_BAD_ARG;
-            } else {
-                /* Zero hdr words [4..10]: head_seq..last_enc_type */
-                for (u32 i = 4u; i <= 10u; i++) {
-                    ((volatile u32 *)(void *)r)[i] = 0u;
-                }
-                r->hdr.flags           &= ~(CDNG_FLAG_FORCED_SEL | CDNG_FLAG_HIGH_FR);
-                cdng_clear_diag(r);
-                for (u32 i = 0u; i < CDNG_CP_RING_CAP; i++) {
-                    r->slots[i].commit_lo = 0u;
-                    r->slots[i].commit_hi = 0u;
-                }
-                cp_dmb();
-                cp_dcache_clean_ring(r);
-                val = CDNG_IPC_OK;
+        } else if (op == CDNG_IPC_OP_RESET_STATS && r->hdr.mode == CDNG_MODE_OFF) {
+            /* Zero hdr words [4..10]: head_seq..last_enc_type */
+            for (u32 i = 4u; i <= 10u; i++) {
+                ((volatile u32 *)(void *)r)[i] = 0u;
             }
+            cp_clear_flags(r, CDNG_FLAG_FORCED_SEL | CDNG_FLAG_HIGH_FR);
+            cdng_clear_diag(r);
+            cp_dcache_clean_ring(r);
+            val = CDNG_IPC_OK;
         }
     }
 

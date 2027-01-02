@@ -54,7 +54,9 @@
       "native/double-exposure/daemon/me_dbl_ghost_render.c",
       "native/double-exposure/daemon/me_dbl_ghost_render.h",
       "native/double-exposure/daemon/me_dbl_jpeg.c",
-      "native/double-exposure/daemon/me_dbl_jpeg.h"
+      "native/double-exposure/daemon/me_dbl_jpeg.h",
+      "native/double-exposure/daemon/me_dbl_raw_thumb.c",
+      "native/double-exposure/daemon/me_dbl_raw_thumb.h"
     ],
     "builder": "native/double-exposure/daemon/build_me_dbl_daemon.py",
     "runtime_path": "/usr/ssh/me_dbl_daemon",
@@ -67,7 +69,8 @@
     "zero_lse_atomics": true,
     "zero_rcpc_insns": true,
     "zero_printf_core": true,
-    "release_no_log_flag": "--no-log"
+    "release_no_log_flag": "--no-log",
+    "shared_raw_thumb_op": "ME_DBL_OP_RAW_THUMB (4): renders 1296x864 MCU-aligned Playback preview JPEGs with unobstructed left HUD card for Method 23 RAW Video"
   },
   "verification": {
     "offline_emulation": "2x-ASLR AP Unicorn verification (menu, guards, dual-slot DCF/sidb, ghost overlay, Warm Suspend) + offline host JPEG/EXIF/NEON blend verification.",

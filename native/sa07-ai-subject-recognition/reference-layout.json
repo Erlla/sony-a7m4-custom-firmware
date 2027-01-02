@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "feature": "sa07-hardware-dictionary-ai-subject-recognition",
+  "target": "Sony ILCE-7M4 (A7 IV) 6.02-derived unified layout",
+  "upstream_attribution": {
+    "project": "xcsilent/a7iv-video-extensions",
+    "url": "https://github.com/xcsilent/a7iv-video-extensions",
+    "commit": "9afeaf8b0435b80edbe1807e1e435638ff3218be1e0c3228dfcba6bc18604b5f",
+    "license": "Apache-2.0",
+    "license_file": "native/sa07-ai-subject-recognition/LICENSE",
+    "notice_file": "native/sa07-ai-subject-recognition/NOTICE"
+  },
+  "plugin": {
+    "runtime_path": "/usr/lib/libaf.so",
+    "dev_override_path": "/log/libaf.so",
+    "kill_switches": ["/log/disable_af", "/log/disable_plugins"],
+    "builder": "native/sa07-ai-subject-recognition/build_sa07_af.py",
+    "sources": [
+      "native/sa07-ai-subject-recognition/src/af_core.c",
+      "native/sa07-ai-subject-recognition/include/af_abi.h",
+      "native/sa07-ai-subject-recognition/include/raw_bridge_abi.h",
+      "native/sa07-ai-subject-recognition/include/a7iv_plugin_abi.h",
+      "native/sa07-ai-subject-recognition/include/a7iv_sony_menu.h"
+    ],
+    "target_triple": "aarch64-linux-gnu.2.17",
+    "cpu": "cortex_a35",
+    "max_glibc": "2.25",
+    "zero_ctor_dtor": true,
+    "zero_lse_atomics": true,
+    "zero_rcpc_insns": true,
+    "allowed_exports": ["a7iv_plugin_init"],
+    "ext2_single_indirect_limit_bytes": 274432
+  },
+  "storage": {
+    "card_import_dir": "/AFM",
+    "card_media_support": "Unified root /AFM across CFexpress Type A (Slot 1) and SD (Slot 1 / Slot 2) on FAT32 and exFAT",
+    "internal_store_dir": "/cert/af",
+    "case_insensitive_store_match": true,
+    "dictionary_mount_root": "/usr/sabin"
+  },
+  "ap_bridge": {
+    "source": "native/sa07-ai-subject-recognition/ap/sa07_af_ap.c",
+    "builder": "native/usb-ssd-recording/build_usb_ssd_ap_uxc.py",
+    "bridge_magic": "0x5241574252494447",
+    "bridge_bytes": 160,
+    "zero_cp_changes": true,
+    "option_cache_slots": 6032,
+    "hooks": {
+      "0x017379b0": {"entry": "sa07_af_boot_init", "purpose": "Cold-boot MenuDB_ctor wrapper loading libaf.so before CP reads /usr/sabin/"},
+      "0x01c15c18": {"entry": "sa07_af_display_hook", "purpose": "7-buffer menu layout injection (Manage AF Models 1581 under Focus tab Subject Detection group)"},
+      "0x01c17668": {"entry": "sa07_af_ui_to_raw_hook", "purpose": "Unblock SA07 ui_ids 1581..1586 into MAP_UI_RAW while preserving legacy 0x050BBE50 blocking"},
+      "0x0222122c": {"entry": "sa07_af_ctrl_select_hook", "purpose": "Screen 749 cursor-sync fallback to lowest visible widget_id"},
+      "0x01f02684": {"entry": "sa07_af_ui_notify_hook", "purpose": "Capture ui_updater* for live menu refresh after import/delete/switch"},
+      "0x0242f2d4": {"entry": "sa07_af_fn_icon_hook", "purpose": "Fn 12-tile Subject Detection dynamic icon"},
+      "0x0242f454": {"entry": "sa07_af_osd_icon_hook", "purpose": "LiveView LCD/EVF OSD Subject Detection dynamic icon"},
+      "0x02e2f0f8": {"entry": "sa07_af_sw_get_hook", "purpose": "Switch Subject Detection 526 checkbox read"},
+      "0x02e35ee8": {"entry": "sa07_af_sw_set_hook", "purpose": "Switch Subject Detection 526 checkbox save"}
+    },
+    "warm_suspend_quiesce": "sa07_af_quiesce_for_power_off -> bridge->on_power_off (2 s bounded drain)"
+  },
+  "verification": {
+    "offline_emulation": "2x-ASLR Stage 1C AP Unicorn verification (9 hooks, 1581..1586 ui_to_raw, My Menu 525 isolation, Screen 749 cursor fallback, Warm Suspend quiesce, stock fallback) + libaf.so ELF/GLIBC/0-LSE/0-RCPC audit PASS.",
+    "on_camera_verified": true
+  }
+}

@@ -85,6 +85,8 @@
       "native/cinemadng-raw-video/cdng_prfile_io.h",
       "native/cinemadng-raw-video/cdng_menu_hooks.c",
       "native/cinemadng-raw-video/cdng_menu_hooks.S",
+      "native/cinemadng-raw-video/cdng_wb_meta.c",
+      "native/cinemadng-raw-video/raw_thumb_ap.c",
       "native/cinemadng-raw-video/cdng_daemon.c"
     ],
     "menu_builder": "native/usb-ssd-recording/build_usb_ssd_ap_uxc.py",
@@ -106,7 +108,23 @@
     },
     "pre_raw_restore_and_mid34_lock": {
       "pre_raw_snapshot_restore": "Snapshots active Movie/S&Q custom or stock format before RAW=ON and restores cleanly on RAW=OFF via cdng_prev_{on_toggle,poll_step,is_pending}_hook",
-      "mid34_ui_lock_while_raw_on": "Locks greyed-out MID 34 File Format display text to pre-RAW title SID via cdng_get_menu_value_text_hook and tracks user-initiated commits via cdng_og_native_menu_commit_entry_hook"
+      "mid34_ui_lock_while_raw_on": "Locks greyed-out MID 34 File Format display text to pre-RAW title SID via cdng_get_menu_value_text_hook and tracks user-initiated commits via cdng_og_native_menu_commit_entry_hook",
+      "my_menu_table2_16b_fix": "Preserves MID 30 (0x1e) and MID 32 (0x20) identity in Table 2 (0x03eab91c/0x03eab92c) and auto-heals stale 0x592/0x593 NVRAM entries via 0x01c0cb98/0x01c0cbd8 so RAW Resolution/FPS register correctly in My Menu"
+    },
+    "wb_metadata_resolver": {
+      "source": "native/cinemadng-raw-video/cdng_wb_meta.c",
+      "purpose": "Resolves live Kelvin + AB/GM WB shifts across all 16 Sony setting_white_balance modes (C.Temp./Filter, Preset 1..9, CWB 1..3, AWB) and stamps .SRAW v3 file header (+360/+361) and FRM3 (+52/+53) alongside .DNG metadata"
+    },
+    "playback_preview_thumbnail_and_linked_delete": {
+      "ap_source": "native/cinemadng-raw-video/raw_thumb_ap.c",
+      "daemon_sources": [
+        "native/double-exposure/daemon/me_dbl_raw_thumb.h",
+        "native/double-exposure/daemon/me_dbl_raw_thumb.c"
+      ],
+      "resolution": "1296x864 (16px MCU-aligned 3:2, zero bottom purple line)",
+      "hud_card": "Unobstructed left-side metadata card (resolution, FPS, duration, WB Kelvin, codec, drop badge) registered into native DCF/sidb Playback",
+      "linked_delete_hooks": ["0x03626020 (raw_thumb_pre_delete_hook)", "0x03626030 (raw_thumb_post_delete_wait_hook)"],
+      "linked_delete_behavior": "Deleting a RAW preview thumbnail in Playback automatically deletes the linked X:/SONY_RAW/CDNGxxxx clip folder"
     },
     "storage_pipelines": {
       "route_b_exfat_aio": "Zero-copy direct /dev/sda O_DIRECT Linux AIO (QD=28, 4-chunk FIFO sub-waves, 44 MiB O_DIRECT RAM reserve -> 3-slot 7K OG / 5-slot 5.8K 50p, clean ENOSPC cdng_wring_eos drain) for exFAT .SRAW v3 (auto-fallback to PrFILE2 on FAT32/non-standard geometry)",
@@ -126,7 +144,7 @@
     "performance_pipeline": [
       "Non-temporal stnp q,q 12-bit NEON packer (0 strh scalarization, 0 LSE, 65,536-value bit-exact)",
       "Dynamic 16-super-row (~220 KiB L2-resident) work-stealing tiles + 256 KiB memcpy tiles + per-tile 4x DC CIVAC + CPU 0..2 pinning",
-      "Zero-skip DNG padding, O(1) tail-cursor DNG creation (Fsys_Open 0x206), 64 B fast idle poll, 15 ms gyro rate-limit, phase-predictive sleep, and immediate pack-commit futex wake",
+      "Zero-skip DNG padding, O(1) tail-cursor DNG creation (Fsys_Open 0x206), 64 B fast idle poll, 15 ms gyro rate-limit, phase-predictive sleep, 1-VD anti-tear Pre-DMA 1500 us age guard, and immediate pack-commit futex wake",
       "UPIN smooth sub-wave refill (USB_PIN_SUBWAVE_MIN=4, QD=24..28, 4 KiB USB_PIN_AIO_MIN_BYTES) + 2 MiB RU-aligned WAV/gcsv sidecars + pre-faulted 256 KiB 64-bit GPR audio staging + audio CPU 0..1 pinning"
     ]
   },

@@ -1,6 +1,6 @@
 /*
  * ltc_proto.h — Wire/ABI definitions, UXC SIDs, state/error enums, and
- * pure fixed-point SMPTE 12M timecode helpers for:
+ * pure fixed-point SMPTE 12M timecode helpers for v6.82 Part C:
  * 3.5mm Mic-In One-Shot LTC Timecode Jam-Sync (Sony ILCE-7M4 6.02, AP-only).
  *
  * Shared between:
@@ -102,7 +102,7 @@
 #define LTC_PRM_ID_TC_MODE        0x0622u      /* 0=Preset, 1=Regenerate */
 #define LTC_PRM_ID_SCR1003_REFRESH 0x1B83u     /* scr7001_1003 in-place force-repaint counter */
 
-/* Read-Only CP 0xE9 "LTCT" Live Timecode Query (AP <-> CP QID 0x90030001) */
+/* v6.85 Read-Only CP 0xE9 "LTCT" Live Timecode Query (AP <-> CP QID 0x90030001) */
 #define LTC_CP_IPC_QUEUE          0x90030001u
 #define LTC_CP_IPC_TAG            0xE9u
 #define LTC_CP_IPC_VER            1u
@@ -114,11 +114,14 @@
 #define LTC_CP_GET_TC_TMO_MS      250u
 #define LTC_CP_GET_TC_POLL_MS     25u
 
-/* Automatic Free-Run TC Catch-Up on S&Q Exit */
-#define LTC_SQ_TC_ENTER_GRACE_US   600000ULL   /* 600 ms entry grace (covers 118-148 ms HAITA clamp + 100 ms tick) */
-#define LTC_SQ_TC_PAUSE_MAX_AGE_US 1000000ULL  /* Max 1.0 s age for latched T_pause_mono_us */
-#define LTC_SQ_TC_SETTLE_US        400000ULL   /* 400 ms settle after S&Q -> Normal Movie (CP 03/12 +133-196 ms) */
-#define LTC_SQ_TC_CANCEL_GRACE_US  400000ULL   /* Cancel if tc_run!=1 or tc_make!=0 persists 400 ms */
+/* v6.84/v6.85/v6.26 Item 3: Automatic Free-Run TC Catch-Up on S&Q Exit */
+#define LTC_SQ_TC_ENTER_GRACE_US        1500000ULL  /* 1.5 s entry grace (covers ~130 ms stock + ~520 ms RAW-ON HAITA clamp + 100 ms tick) */
+#define LTC_SQ_TC_PAUSE_MAX_AGE_US      2000000ULL  /* Max 2.0 s age for latched T_pause_mono_us (matches 1.5 s entry grace) */
+#define LTC_SQ_TC_SETTLE_US              400000ULL  /* 400 ms settle after stock S&Q -> Normal Movie (CP 03/12 +133-196 ms) */
+#define LTC_SQ_TC_POST_CARRIER_SETTLE_US 650000ULL  /* 650 ms settle after RAW/OG/MR/k32 carrier 1->0 (CP 03/01+03/12+03/18 take 364-474 ms) */
+#define LTC_SQ_TC_CANCEL_GRACE_US     400000ULL   /* Cancel if tc_run!=1 or tc_make!=0 persists 400 ms */
+#define LTC_SQ_TC_CARRIER_MAX_WAIT_US 4000000ULL  /* Max 4.0 s hold in SETTLING while RAW/OG/MR carrier restores */
+#define LTC_SQ_TC_RATE_GRACE_US       2500000ULL  /* Max 2.5 s grace for transient fps/df mismatch on S&Q -> Movie */
 #define LTC_SQ_TC_MAX_SUSPEND_US   (30ULL * 86400ULL * 1000000ULL) /* 30-day udate sanity clamp */
 #define LTC_SQ_TC_UDATE_RETRY_MAX  10u         /* Max lazy wake udate retries in ltc_tick_poll */
 
@@ -262,7 +265,7 @@ typedef struct {
     uint32_t type;          /* +0x0c */
 } ltc_ds_date_time_t;
 
-/* CP 0xE9 "LTCT" GET_TC wire request (16 B) & reply (32 B) */
+/* v6.85 CP 0xE9 "LTCT" GET_TC wire request (16 B) & reply (32 B) */
 typedef struct __attribute__((packed)) {
     uint8_t  tag;           /* +0x00: 0xE9 */
     uint8_t  ver;           /* +0x01: 1 */

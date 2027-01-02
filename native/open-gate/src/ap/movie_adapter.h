@@ -35,7 +35,5 @@ void port_vdf_set_yuv_layout_ipc(uint32_t ch, const uint8_t *req, uint32_t req_l
                                  uint8_t *rep, uint32_t rep_len);
 
 /* Diagnostics / test inspection helpers. */
-uint32_t og_movie_adapter_phase(void);
-const og_movie_switch *og_movie_adapter_engine(void);
 uint32_t og_rec_start_blocked_reason(void);
 #endif

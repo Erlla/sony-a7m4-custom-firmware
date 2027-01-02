@@ -24,8 +24,10 @@ typedef s32  (*fn_uipc_free_t)(u32 qid, void *msg);
 typedef s32  (*fn_mtx_t)(s32 mtxid);
 typedef u32  (*fn_get_lookname_t)(u32 a1, u32 a2, u32 a3, u32 a4, u32 a5);
 typedef s32  (*fn_mlut_exec_cmd_t)(const u32 *msg);
+typedef s32  (*fn_os_sleep_t)(u32 ms);
 
 #define CP_ACT_TSK         ((fn_act_tsk_t)0x005567D8u)
+#define CP_OS_SLEEP        ((fn_os_sleep_t)0x0055BAF4u) /* ARM-mode OS_Sleep (bit0 MUST be 0!) */
 #define CP_CLR_INT         ((fn_clr_int_t)0x00576EFCu)
 #define CP_ENA_INT         ((fn_ena_int_t)0x0054C984u)
 #define CP_DMAC_OPEN       ((fn_dmac_open_t)0x00AD71FDu)
@@ -63,10 +65,10 @@ typedef s32  (*fn_mlut_exec_cmd_t)(const u32 *msg);
 #define MLUT_DISPLAY_OFF   ((volatile u32 *)0x0156601Cu)
 #define MLUT_DIAG          ((volatile u32 *)0x01566020u) /* [0..6] = 0x20..0x3B */
 #define MLUT_DMA_ORIG_CB   ((volatile u32 *)0x0156603Cu)
-/* VEF Album Movie Playback 3D-LUT state in free CP BSS tail (0x01566800..0x0156682F,
+/* Main 6.42: VEF Album Movie Playback 3D-LUT state in free CP BSS tail (0x01566800..0x0156682F,
  * within header bss_sz end 0x01568000 before early L1, explicitly zeroed in k60_mlut_boot_init
  * before any VFX/VEF task runs). Strictly disjoint from Camera Shooting state (0x01566010..0x0156603F),
- * DCAL (0x01566040..0x0156657F), reserved slots (0x01566580..0x015667DF), and K60_COPY1_SAVE_VA (0x015667E0). */
+ * DCAL (0x01566040..0x0156657F), reserved v6.43 slots (0x01566580..0x015667DF), and K60_COPY1_SAVE_VA (0x015667E0). */
 #define VEF_MLUT_DMA_CB    0x0064A3F7u /* Sole VEF PathProcessPbResize DMA completion callback */
 #define VEF_MLUT_CH_MASK   ((volatile u32 *)0x01566800u) /* bit[ch] = 1 while VEF owns ch 0..3 */
 #define VEF_MLUT_HANDLE    ((volatile u32 *)0x01566804u) /* active VEF VFX handle */
@@ -89,6 +91,22 @@ typedef struct {
 } cp_ei_state_t;
 #define MLUT_EI_STATE      ((volatile cp_ei_state_t *)0x01567FC0u)
 #define MLUT_SAVED_LOOK    ((volatile u32 *)0x01567FD0u)
+/* v6.15: Task 160 generation tag, bounded per-core drain_hold counter, self-heal telemetry,
+ * & Camera VFX owner handle in boot-zeroed CP BSS tail (0x01567FD4..0x01567FE3; 28 B still free before L1 @ 0x01568000). */
+#define MLUT_TASK160_GEN   ((volatile u32 *)0x01567FD4u)
+#define MLUT_DRAIN_CNT     ((volatile u32 *)0x01567FD8u) /* packed uint8_t[4], one counter per core 0..3 */
+#define MLUT_HEAL_CNT      ((volatile u32 *)0x01567FDCu)
+#define MLUT_CAM_HANDLE    ((volatile u32 *)0x01567FE0u) /* active Camera VFX handle owning MLUT */
+#define MLUT_EXEC_CB_RC    ((volatile s32 *)0x01567FE4u) /* Task 160 capture-cb rc */
+/* v6.16: 16B per-core diagnostic latch (Core 0: [0..1] @ 0x01567FE8..EF, Core 1: [2..3] @ 0x01567FF0..F7). */
+#define MLUT_CORE_DIAG     ((volatile u32 *)0x01567FE8u)
+/* v6.18: SyncTask MLUT_RESET <-> Task 160 drain handshake in final 8 B of boot-zeroed CP BSS tail
+ * (0x01567FF8..0x01567FFF, zeroed by k60_mlut_boot_init() & native BSS clear 0x574CE0 < L1 @ 0x01568000). */
+#define MLUT_T160_BUSY     ((volatile u32 *)0x01567FF8u)
+#define MLUT_CLOSING       ((volatile u32 *)0x01567FFCu)
+#define MLUT_OP3_IDEMPOTENT 4u /* bit2 in LUT1 op=3 msg[5]: skip g[0x94]++ if (phys, size) unchanged */
+#define MLUT_MSG_HAS_GEN   0x80000000u
+#define MLUT_GEN_MASK      0x3FFFFFFFu
 #define R356_FF_FLAG_PTR   ((const volatile u32 *)0x00116AE0u)
 #define OG_PROXY_DIRTY_PTR ((volatile u32 *)0x00117198u)
 #define R356_TCALC_BASE_FN ((void (*)(u32 *))0x00113215u)
@@ -114,48 +132,7 @@ static inline void dsb_sy(void) {
     __asm__ volatile ("dsb sy" ::: "memory");
 }
 
-static inline volatile u32 *mlut_reg(u32 ch, u32 off) {
-    return (volatile u32 *)(0xF4009000u + (ch << 20) + off);
-}
-
-static void mlut_wr(u32 ch, u32 off, u32 val) {
-    volatile u32 *p = mlut_reg(ch, off);
-    *p = val;
-    *MLUT_DUMMY_RB = *p;
-    dsb_sy();
-}
-
-static void mlut_or(u32 ch, u32 off, u32 mask) {
-    volatile u32 *p = mlut_reg(ch, off);
-    *p = *p | mask;
-    *MLUT_DUMMY_RB = *p;
-    dsb_sy();
-}
-
-static void mlut_clkrst_init(u32 ch) {
-    static const uint8_t offs[4] = { 0x04u, 0x0Cu, 0x08u, 0x00u };
-    for (u32 i = 0; i < 4u; ++i) {
-        volatile u32 *p = mlut_reg(ch, offs[i]);
-        *p = *p | 1u;
-        *p = *p | 0x10000u;
-        *MLUT_DUMMY_RB = (*p >> 16) & 1u;
-        dsb_sy();
-    }
-}
-
-static void mlut_clkrst_start(u32 ch) {
-    mlut_or(ch, 0x04u, 1u);
-    mlut_or(ch, 0x0Cu, 1u);
-    mlut_or(ch, 0x08u, 1u);
-    mlut_or(ch, 0x00u, 1u);
-}
-
-static void mlut_clkrst_stop(u32 ch) {
-    mlut_or(ch, 0x04u, 1u);
-    mlut_or(ch, 0x0Cu, 1u);
-}
-
-static s32 ch_to_range(u32 ch, u32 *lo, u32 *hi) {
+static __attribute__((noinline)) s32 ch_to_range(u32 ch, u32 *lo, u32 *hi) {
     if (ch <= 3u) { *lo = ch; *hi = ch; return 0; }
     if (ch == 4u) { *lo = 0u; *hi = 3u; return 0; }
     if (ch == 5u) { *lo = 0u; *hi = 1u; return 0; }
@@ -163,11 +140,103 @@ static s32 ch_to_range(u32 ch, u32 *lo, u32 *hi) {
     return 1;
 }
 
-static void vfx_set_sh1100_bit(u32 ch, u32 bit, u32 val) {
-    u32 lo = 0, hi = 0;
+static __attribute__((noinline)) u32 mlut_core_live(u32 core) {
+    return (core < 4u &&
+            VFX_CH_TBL[core * 2u + 1u] != 0u &&
+            (*VFX_CLK_EN_REG & (1u << (8u + core))) != 0u) ? 1u : 0u;
+}
+
+static __attribute__((noinline)) u32 mlut_core_armed(u32 core) {
+    return (mlut_core_live(core) && ((VFX_SH1100_TBL[core] >> 21) & 1u) != 0u) ? 1u : 0u;
+}
+
+static __attribute__((noinline)) u32 mlut_all_cores_live(u32 ch) {
+    u32 lo = 0u, hi = 0u;
+    if (ch_to_range(ch, &lo, &hi) != 0)
+        return 0u;
+    for (u32 i = lo; i <= hi; ++i) {
+        if (!mlut_core_live(i))
+            return 0u;
+    }
+    return 1u;
+}
+
+static __attribute__((noinline)) u32 mlut_all_cores_armed(u32 ch) {
+    u32 lo = 0u, hi = 0u;
+    if (ch_to_range(ch, &lo, &hi) != 0)
+        return 0u;
+    for (u32 i = lo; i <= hi; ++i) {
+        if (!mlut_core_armed(i))
+            return 0u;
+    }
+    return 1u;
+}
+
+static __attribute__((noinline)) void mlut_bump_gen(void) {
+    u32 cpsr;
+    __asm__ volatile("mrs %0, cpsr\ncpsid i" : "=r"(cpsr) :: "memory");
+    *MLUT_TASK160_GEN = *MLUT_TASK160_GEN + 1u;
+    dsb_sy();
+    __asm__ volatile("msr cpsr_c, %0" :: "r"(cpsr) : "memory");
+}
+
+static inline volatile u32 *mlut_reg(u32 core, u32 off) {
+    return (volatile u32 *)(0xF4009000u + (core << 20) + off);
+}
+
+/* v6.15: Strictly per-core MLUT MMIO helpers (physical cores 0..3 ONLY — ZERO reads or RMW on
+ * write-broadcast alias 0xF4509000 / 0xF4409000 / 0xF4609000!). */
+static __attribute__((noinline)) void mlut_wr_core(u32 core, u32 off, u32 val) {
+    volatile u32 *p = mlut_reg(core, off);
+    *p = val;
+    *MLUT_DUMMY_RB = *p;
+    dsb_sy();
+}
+
+static __attribute__((noinline)) void mlut_or_core(u32 core, u32 off, u32 mask) {
+    volatile u32 *p = mlut_reg(core, off);
+    *p = *p | mask;
+    *MLUT_DUMMY_RB = *p;
+    dsb_sy();
+}
+
+static __attribute__((noinline)) void mlut_clkrst_init_core(u32 core) {
+    static const uint8_t offs[4] = { 0x04u, 0x0Cu, 0x08u, 0x00u };
+    for (u32 i = 0u; i < 4u; ++i) {
+        volatile u32 *p = mlut_reg(core, offs[i]);
+        *p = *p | 1u;
+        *p = *p | 0x10000u;
+        *MLUT_DUMMY_RB = (*p >> 16) & 1u;
+        dsb_sy();
+    }
+}
+
+static __attribute__((noinline)) void mlut_clkrst_start_core(u32 core) {
+    mlut_or_core(core, 0x04u, 1u);
+    mlut_or_core(core, 0x0Cu, 1u);
+    mlut_or_core(core, 0x08u, 1u);
+    mlut_or_core(core, 0x00u, 1u);
+}
+
+static __attribute__((noinline)) void mlut_clkrst_stop(u32 ch) {
+    u32 lo = 0u, hi = 0u;
+    if (ch_to_range(ch, &lo, &hi) != 0)
+        return;
+    for (u32 i = lo; i <= hi; ++i) {
+        if (!mlut_core_live(i))
+            continue;
+        mlut_or_core(i, 0x04u, 1u);
+        mlut_or_core(i, 0x0Cu, 1u);
+    }
+}
+
+static __attribute__((noinline)) void vfx_set_sh1100_bit(u32 ch, u32 bit, u32 val) {
+    u32 lo = 0u, hi = 0u;
     u32 mask = 1u << bit;
     if (ch_to_range(ch, &lo, &hi) != 0)
         return;
+    u32 cpsr;
+    __asm__ volatile("mrs %0, cpsr\ncpsid i" : "=r"(cpsr) :: "memory");
     for (u32 i = lo; i <= hi; ++i) {
         u32 cur = VFX_SH1100_TBL[i];
         u32 next = val ? (cur | mask) : (cur & ~mask);
@@ -177,6 +246,7 @@ static void vfx_set_sh1100_bit(u32 ch, u32 bit, u32 val) {
         *VFX_SH_DUMMY = *reg;
         dsb_sy();
     }
+    __asm__ volatile("msr cpsr_c, %0" :: "r"(cpsr) : "memory");
 }
 
 static u32 vfx_all_bit21_set(u32 ch) {
@@ -190,7 +260,7 @@ static u32 vfx_all_bit21_set(u32 ch) {
     return 1u;
 }
 
-static s32 resolve_handle(const u32 *handle_ptr, u32 *ch_out) {
+static __attribute__((noinline)) s32 resolve_handle(const u32 *handle_ptr, u32 *ch_out) {
     if (!handle_ptr)
         return 1;
     u32 handle = *handle_ptr;
@@ -201,15 +271,20 @@ static s32 resolve_handle(const u32 *handle_ptr, u32 *ch_out) {
 
 static void mlut_zero_subblock(u32 ch, u32 desc_id) {
     static const u32 zeros[4] = { 0u, 0u, 0u, 0u };
-    for (u32 idx = 0; idx < 19u; ++idx) {
+    u32 lo = 0u, hi = 0u;
+    if (ch_to_range(ch, &lo, &hi) != 0)
+        return;
+    for (u32 idx = 0u; idx < 19u; ++idx) {
         const u32 *slot = (const u32 *)(MLUT_ON_DESC_TBL + idx * 0x90u);
         if (slot[0] == desc_id) {
             u32 desc[3];
             desc[0] = slot[1];
             desc[1] = (u32)(uintptr_t)zeros;
             desc[2] = slot[3];
-            if (desc[2] <= 4u)
-                CP_MLUT_APPLY_DESC(ch, desc);
+            if (desc[2] <= 4u) {
+                for (u32 i = lo; i <= hi; ++i)
+                    CP_MLUT_APPLY_DESC(i, desc);
+            }
             return;
         }
     }
@@ -282,6 +357,25 @@ static void k60_mlut_dma_done(s32 rc) {
         ((void (*)(s32))(uintptr_t)cb)(rc);
 }
 
+static __attribute__((noinline)) u32 mlut_is_stale_w13(u32 w13) {
+    if ((w13 & MLUT_MSG_HAS_GEN) == 0u)
+        return 0u;
+    return (((w13 >> 1) & MLUT_GEN_MASK) != (*MLUT_TASK160_GEN & MLUT_GEN_MASK)) ? 1u : 0u;
+}
+
+static __attribute__((noinline)) void mlut_balance_dropped_cb(u32 orig_cb) {
+    /* Balance MLUT_DMA_DONE with MLUT_DMA_SENT for dropped Camera jobs WITHOUT calling
+     * *MLUT_DMA_ORIG_CB (0x00458CFC), so a stale ch=0 job cannot clear MLUT_DMA_PENDING
+     * for a newly-enqueued ch=5 job! */
+    if (orig_cb == ((u32)(uintptr_t)k60_mlut_dma_done | 1u)) {
+        *MLUT_DMA_DONE = *MLUT_DMA_DONE + 1u;
+        dsb_sy();
+    }
+}
+
+/* k60_mlut_close_enter / k60_mlut_close_leave / k60_mlut_on_reset live in vfx_mlut_hooks.S
+ * (.text.vfx_mlut_bridges) so direct BLs from reset/vfx_close trampolines need 0 veneers. */
+
 static void k60_vef_dma_done(s32 rc) {
     /* Dedicated VEF playback DMA callback wrapper: Task 160 is the SOLE writer of
      * VEF_MLUT_DMA_DONE, keeping VEF playback 100% isolated from Camera Shooting DMA state. */
@@ -351,61 +445,34 @@ static void vef_invalidate_cam_cache(void) {
     *MLUT_FW_LOOK    = 0u;
     *MLUT_FW_TAG     = 0u;
     *MLUT_PRE_HANDLE = 0u;
+    *MLUT_CAM_HANDLE = 0u;
     dsb_sy();
+}
+
+static __attribute__((noinline)) void mlut_zero_u32(volatile u32 *p, u32 n) {
+    for (u32 i = 0u; i < n; ++i)
+        p[i] = 0u;
+}
+
+static __attribute__((noinline)) void mlut_latch_core_diag(u32 ch, u32 hi16) {
+    if (ch < 2u) {
+        volatile u32 *d = MLUT_CORE_DIAG + ch * 2u;
+        const volatile u32 *fw = MLUT_FW_STATE;
+        const volatile u32 *vfx = VFX_SH1100_TBL; /* +0x40 == VFX_CH_TBL */
+        d[0] = (hi16 << 16) | ((fw[1] & 0xFFu) << 8) | (fw[0] & 0xFFu);
+        d[1] = (vfx[ch] & 0xFFFF0000u) | (vfx[16u + ch * 2u] & 0xFFFFu);
+    }
 }
 
 extern void lenswb_cp_boot_init(void);
 extern void blbt_cp_boot_init(void);
 extern void ltc_tc_cp_boot_init(void);
 
-/* Populate RW RAM STP picture table slot [15] (0x0100C454 + r10*0x300 + 15*0x30, r10=0..6)
- * for 3.2K 100p (3200x1792, mb_x=200, mb_y=112, p2=0x1C32) at boot, preserving R356 slots
- * [13..14] (3520x2336, 3504x2336) and leaving ROM CP_DATA (0x00f32000..0x01045670) 0 B modified. */
-static void stp_init_32k_slot15(void) {
-    static const uint16_t k_stp_3200x1792[18] = {
-        3200u, 1792u, 3200u, 1792u,
-        1u, 1u, 0u, 1u,
-        5u, 0u, 200u, 112u,
-        180u, 0u, 0x1C32u, 7u, 4u, 111u,
-    };
-    for (u32 r10 = 0u; r10 < 7u; ++r10) {
-        uintptr_t tbl = 0x0100C454u + r10 * 0x300u;
-        volatile uint16_t *dst16 = (volatile uint16_t *)(tbl + 15u * 0x30u);
-        if (dst16[0] != 0xFFFFu)
-            continue;
-        const volatile uint8_t *src_tail = (const volatile uint8_t *)(tbl + 6u * 0x30u + 36u);
-        volatile uint8_t *dst_tail = (volatile uint8_t *)(tbl + 15u * 0x30u + 36u);
-        for (u32 i = 0u; i < 18u; ++i)
-            dst16[i] = k_stp_3200x1792[i];
-        for (u32 i = 0u; i < 12u; ++i)
-            dst_tail[i] = src_tail[i];
-    }
-    dsb_sy();
-}
-
 void k60_mlut_boot_init(void) {
-    *MLUT_DMA_SENT = 0u;
-    *MLUT_DMA_DONE = 0u;
-    *MLUT_PRE_HANDLE = 0u;
-    *MLUT_DISPLAY_OFF = 0u;
-    *MLUT_DMA_ORIG_CB = 0u;
+    mlut_zero_u32(MLUT_DMA_SENT, 12u);              /* 0x01566010..0x0156603F */
     *MLUT_DBG_OVERRIDE = 0u;
-    *VEF_MLUT_CH_MASK = 0u;
-    *VEF_MLUT_HANDLE = 0u;
-    *VEF_MLUT_DMA_SENT = 0u;
-    *VEF_MLUT_DMA_DONE = 0u;
-    for (u32 i = 0u; i < 4u; ++i) {
-        VEF_MLUT_LOOK[i] = 0u;
-        VEF_MLUT_DIAG[i] = 0u;
-    }
-    *CUSTOM_LOG_MODE = 0u;
-    *VEF_MLUT_BYPASS_L1D = 0u;
-    MLUT_EI_STATE->active = 0u;
-    MLUT_EI_STATE->ei = 0u;
-    MLUT_EI_STATE->base_iso = 0u;
-    MLUT_EI_STATE->seq = 0u;
-    *MLUT_SAVED_LOOK = 0u;
-    stp_init_32k_slot15();
+    mlut_zero_u32(VEF_MLUT_CH_MASK, 14u);           /* 0x01566800..0x01566837 */
+    mlut_zero_u32((volatile u32 *)0x01567FC0u, 16u);/* 0x01567FC0..0x01567FFF (< L1 @ 0x01568000) */
     lenswb_cp_boot_init();
     blbt_cp_boot_init();
     ltc_tc_cp_boot_init();
@@ -429,24 +496,41 @@ static u32 vfx_all_10fc_bypassed(u32 ch) {
 }
 
 s32 k60_mlut_pre(u32 *handle_ptr) {
-    u32 ch = 8u;
-    if (resolve_handle(handle_ptr, &ch) != 0 || ch >= 7u)
+    u32 ch = 8u, lo = 0u, hi = 0u;
+    if (resolve_handle(handle_ptr, &ch) != 0 || ch_to_range(ch, &lo, &hi) != 0)
         return 1;
+    if (!mlut_all_cores_live(ch))
+        return 8;
     if (vef_owns_ch(ch) && *handle_ptr != *VEF_MLUT_HANDLE)
         vef_clear_owner(ch, 0u);
     MLUT_DIAG[0] = MLUT_DIAG[0] + 1u;
-    if (!vfx_all_bit21_set(ch)) {
+    mlut_bump_gen();
+    /* v6.16: Factory A7CII phase-grouped multi-core init (0x00BB2D00..2DA4), strictly per-core
+     * (ZERO 0xF4509000 broadcast access):
+     *   Pass 1: assert bit21 = 1 across lo..hi (IRQ-safe), then run per-core clkrst init/start.
+     *   Pass 2: clear bit28 = 0 across lo..hi atomically (IRQ-safe).
+     *   Pass 3: zero all 7 subblocks + EI gain (+0x300 = 0) across lo..hi. */
+    u32 cold_mask = 0u;
+    for (u32 i = lo; i <= hi; ++i) {
+        if (((VFX_SH1100_TBL[i] >> 21) & 1u) == 0u)
+            cold_mask |= (1u << i);
+    }
+    if (cold_mask != 0u)
         vfx_set_sh1100_bit(ch, 21u, 1u);
-        mlut_clkrst_init(ch);
-    } else if (vfx_all_10fc_bypassed(ch)) {
-        mlut_or(ch, 0x08u, 1u);
-        mlut_clkrst_start(ch);
+    for (u32 i = lo; i <= hi; ++i) {
+        if (((cold_mask >> i) & 1u) != 0u) {
+            mlut_clkrst_init_core(i);
+        } else if (vfx_all_10fc_bypassed(i)) {
+            mlut_or_core(i, 0x08u, 1u);
+            mlut_clkrst_start_core(i);
+        }
     }
     vfx_set_sh1100_bit(ch, 28u, 0u);
     static const uint8_t ids[7] = { 3u, 4u, 5u, 10u, 11u, 12u, 13u };
-    for (u32 i = 0; i < 7u; ++i)
-        mlut_zero_subblock(ch, ids[i]);
-    mlut_wr(ch, 0x300u, 0u);
+    for (u32 k = 0u; k < 7u; ++k)
+        mlut_zero_subblock(ch, ids[k]);
+    for (u32 i = lo; i <= hi; ++i)
+        mlut_wr_core(i, 0x300u, 0u);
     *MLUT_PRE_HANDLE = *handle_ptr;
     return 0;
 }
@@ -459,7 +543,7 @@ s32 k60_mlut_lookname(u32 lookname, u32 cb, u32 *handle_ptr) {
     s32 rc;
     if (lookname == 0u || lookname >= 30u) {
         rc = 1;
-    } else if (!vfx_all_bit21_set(ch)) {
+    } else if (!vfx_all_bit21_set(ch) || !mlut_all_cores_live(ch)) {
         rc = 8;
     } else if (is_vef) {
         VEF_MLUT_DIAG[0] = VEF_MLUT_DIAG[0] + 1u;
@@ -487,12 +571,14 @@ s32 k60_mlut_lookname(u32 lookname, u32 cb, u32 *handle_ptr) {
             dsb_sy();
             wrap_cb = (u32)(uintptr_t)k60_mlut_dma_done | 1u;
         }
-        if (mlut_uipc_post(0u, lookname, ch, wrap_cb, 0u, 0u, 0u) != 0) {
+        u32 gen_w13 = MLUT_MSG_HAS_GEN | ((*MLUT_TASK160_GEN & MLUT_GEN_MASK) << 1);
+        if (mlut_uipc_post_ex(0u, lookname, ch, wrap_cb, 0u, 0u, 0u, gen_w13) != 0) {
             if (cb)
                 *MLUT_DMA_SENT = prev_sent;
             rc = 1;
         } else {
             vfx_set_sh1100_bit(ch, 28u, 1u);
+            *MLUT_CAM_HANDLE = *handle_ptr;
             *MLUT_PRE_HANDLE = 0u;
             rc = 0;
         }
@@ -532,11 +618,12 @@ static u32 mlut_is_bake_out0(void) {
 }
 
 static __attribute__((noinline)) s32 mlut_ei_gain_ch(u32 ch, u32 ei, u32 base_iso) {
-    if (ch >= 7u || ei == 0u || base_iso == 0u)
+    u32 lo = 0u, hi = 0u;
+    if (ch_to_range(ch, &lo, &hi) != 0 || ei == 0u || base_iso == 0u)
         return 1;
     if (!vfx_all_bit21_set(ch))
         return 8;
-    /* Issue #134 / Custom Log Guard: hard-gate EIGAIN to unity (+0x300 = 0, 1.0x)
+    /* Issue #134 / ARRI & RED Guard: hard-gate EIGAIN to unity (+0x300 = 0, 1.0x)
      * whenever CUSTOM_LOG_MODE != 0 so custom Log YC2RGB/L1D bypass stays 100% intact. */
     if (*CUSTOM_LOG_MODE != 0u) {
         ei = 800u;
@@ -559,46 +646,74 @@ static __attribute__((noinline)) s32 mlut_ei_gain_ch(u32 ch, u32 ei, u32 base_is
     u32 g13 = g & 0x1FFFu;
     u32 en = (ei != base_iso) ? 1u : 0u;
 
-    /* Use Sony ROM MMIO channel addressing 0xF4009000 + (ch << 20) (matching 0x00A61D06,
-     * k60_mlut_pre, and mlut_clkrst_*) so dual-channel handles (ch=5 -> 0xF4509000) hit
-     * the hardware broadcast bank identically to Sony's stock driver. */
-    u32 cpsr;
-    __asm__ volatile("mrs %0, cpsr\ncpsid i" : "=r"(cpsr) :: "memory");
-    mlut_wr(ch, 0x300u, 0u);
-    mlut_wr(ch, 0x304u, s_pack);
-    mlut_wr(ch, 0x308u, 0u);
-    mlut_wr(ch, 0x30Cu, 0u);
-    mlut_wr(ch, 0x310u, 0u);
-    mlut_wr(ch, 0x314u, g13 | (g13 << 16));
-    mlut_wr(ch, 0x318u, g13);
     /* Stock Sony ROM unity EI-gain table (0x00FC9770, desc @ 0x00FD849C) sets +0x31C = 0x7FFF
      * (15-bit upper clip limit). Keep +0x300 bypassed (0u) for unity 1.0x gain (ei == base_iso). */
-    mlut_wr(ch, 0x31Cu, 0x7FFFu);
-    mlut_wr(ch, 0x320u, 0u);
-    mlut_wr(ch, 0x324u, 0u);
-    if (en)
-        mlut_wr(ch, 0x300u, 1u);
-    __asm__ volatile("msr cpsr_c, %0" :: "r"(cpsr) : "memory");
+    u32 regs[10] = { 0u, s_pack, 0u, 0u, 0u, g13 | (g13 << 16), g13, 0x7FFFu, 0u, 0u };
+
+    /* v6.15: Program EI gain strictly per physical core i = lo..hi (zero 0xF4509000 access!). */
+    for (u32 i = lo; i <= hi; ++i) {
+        if (!mlut_core_live(i))
+            continue;
+        u32 cpsr;
+        __asm__ volatile("mrs %0, cpsr\ncpsid i" : "=r"(cpsr) :: "memory");
+        for (u32 k = 0u; k < 10u; ++k)
+            mlut_wr_core(i, 0x300u + k * 4u, regs[k]);
+        if (en)
+            mlut_wr_core(i, 0x300u, 1u);
+        __asm__ volatile("msr cpsr_c, %0" :: "r"(cpsr) : "memory");
+    }
     return 0;
 }
 
+/* v6.18: 4-core SMP Dekker handshake (Side B, paired with k60_mlut_on_reset Side A):
+ * Publish *MLUT_T160_BUSY = 1 + dsb sy BEFORE reading GEN / MLUT_CLOSING / mlut_core_armed,
+ * so SyncTask on another core can never observe BUSY==0 while Task 160 observes CLOSING==0.
+ * Returns: 0 = entered (*MLUT_T160_BUSY == 1), 1 = stale gen, -13 = closing or core not armed. */
+static __attribute__((noinline)) s32 mlut_t160_try_enter(u32 core, u32 orig_w13) {
+    s32 rc = 0;
+    u32 cpsr;
+    __asm__ volatile("mrs %0, cpsr\ncpsid i" : "=r"(cpsr) :: "memory");
+    *MLUT_T160_BUSY = 1u;
+    dsb_sy();
+    if (mlut_is_stale_w13(orig_w13)) {
+        rc = 1;
+    } else if (*MLUT_CLOSING != 0u || !mlut_core_armed(core)) {
+        rc = -13;
+    }
+    if (rc != 0) {
+        *MLUT_T160_BUSY = 0u;
+        dsb_sy();
+    }
+    __asm__ volatile("msr cpsr_c, %0" :: "r"(cpsr) : "memory");
+    return rc;
+}
+
+static __attribute__((noinline)) void mlut_t160_leave(void) {
+    u32 cpsr;
+    __asm__ volatile("mrs %0, cpsr\ncpsid i" : "=r"(cpsr) :: "memory");
+    *MLUT_T160_BUSY = 0u;
+    dsb_sy();
+    __asm__ volatile("msr cpsr_c, %0" :: "r"(cpsr) : "memory");
+}
+
 static __attribute__((noinline)) void mlut_apply_ei_to_active_chs(u32 ei, u32 base_iso) {
+    u32 cam_h = *MLUT_CAM_HANDLE;
+    if (cam_h == 0u)
+        return;
     if (*CUSTOM_LOG_MODE != 0u) {
         ei = 800u;
         base_iso = 800u;
     }
+    const volatile u32 *tbl = VFX_CH_TBL;
     u32 vef = *VEF_MLUT_CH_MASK;
-    u32 clk = *VFX_CLK_EN_REG;
     for (u32 ch = 0u; ch < 4u; ++ch) {
-        if (((vef >> ch) & 1u) != 0u)
-            continue; /* Never alter VEF playback channel */
-        if (VFX_CH_TBL[ch * 2u + 1u] == 0u)
-            continue; /* Closed or closing in ddl_VfxClose */
-        if ((clk & (1u << (8u + ch))) == 0u)
-            continue; /* Clock/reset deasserted in sub_49F588 */
-        if ((VFX_SH1100_TBL[ch] & 0x00200000u) == 0u)
-            continue; /* Unclocked MLUT channel */
-        (void)mlut_ei_gain_ch(ch, ei, base_iso);
+        if (((vef >> ch) & 1u) != 0u || tbl[ch * 2u] != cam_h)
+            continue; /* Strictly Camera-owned active VFX core; never touch VEF or CapRsrc_VFX */
+        if (mlut_t160_try_enter(ch, 0u) != 0)
+            continue;
+        if (tbl[ch * 2u] == cam_h)
+            (void)mlut_ei_gain_ch(ch, ei, base_iso);
+        mlut_t160_leave();
     }
 }
 
@@ -621,12 +736,74 @@ static __attribute__((noinline)) void mlut_reapply_ei_for_cmd(u32 ch, u32 cb) {
     (void)mlut_ei_gain_ch(ch, ei, base);
 }
 
-/* Task 160 wrapper around original sub_A64B04(msg): reapplies Cine EI gain on shooting
- * Look/Enable commands (cmd 0/2) and forces unity 1.0x on VEF playback & Custom Log BEFORE cb(0) fires. */
+/* Dedicated Task 160 capture callback: absorbs DMAC ISR / chain_run / cmd=2 rc into
+ * MLUT_EXEC_CB_RC so (1) stock sub_A64BA0 (cmd=0) logging cannot mask core-0 errors by
+ * clobbering r0, (2) DMAC ISR -6 errors are never masked by chain_run returning 0, and
+ * (3) a mid-DMA MLUT_RESET on i==hi cannot invoke orig_cb(0) -> 0x00458CFC(0) from ISR. */
+static void mlut_exec_capture_cb(s32 rc) {
+    *MLUT_EXEC_CB_RC = rc;
+    dsb_sy();
+}
+
+/* Task 160 wrapper around original sub_A64B04(msg):
+ * v6.18: wraps each physical core's DMA+MMIO body in SMP Dekker mlut_t160_try_enter/leave so
+ * SyncTask MLUT_RESET -> ddl_VfxClose drains in-flight DMA/MMIO before clock-gating VFX;
+ * orig_cb is NEVER invoked while MLUT_T160_BUSY == 1, and any stale-gen exit balances via
+ * mlut_balance_dropped_cb() without calling 0x00458CFC(-13). */
 s32 k60_mlut_exec_cmd_hook(u32 *msg) {
-    if (msg && (msg[0] == 0u || msg[0] == 2u))
-        mlut_reapply_ei_for_cmd(msg[2], msg[3]);
-    return ((fn_mlut_exec_cmd_t)0x00A64B05u)(msg);
+    if (!msg)
+        return 0;
+    u32 orig_w13 = msg[13];
+    u32 orig_ch = msg[2];
+    u32 orig_cb = msg[3];
+    if (mlut_is_stale_w13(orig_w13)) {
+        mlut_balance_dropped_cb(orig_cb);
+        return 0;
+    }
+    u32 lo = 0u, hi = 0u;
+    if (msg[0] > 2u || ch_to_range(orig_ch, &lo, &hi) != 0)
+        return ((fn_mlut_exec_cmd_t)0x00A64B05u)(msg);
+    u32 cap_cb = (u32)(uintptr_t)mlut_exec_capture_cb | 1u;
+    s32 rc = 0;
+    u32 stale = 0u;
+    if (!mlut_all_cores_armed(orig_ch)) {
+        rc = -13;
+    } else {
+        for (u32 i = lo; i <= hi; ++i) {
+            s32 ent = mlut_t160_try_enter(i, orig_w13);
+            if (ent != 0) {
+                if (ent > 0)
+                    stale = 1u;
+                else
+                    rc = ent;
+                break;
+            }
+            msg[2] = i;
+            msg[3] = cap_cb;
+            if (msg[0] == 0u || msg[0] == 2u)
+                mlut_reapply_ei_for_cmd(i, orig_cb);
+            *MLUT_EXEC_CB_RC = 0;
+            dsb_sy();
+            (void)((fn_mlut_exec_cmd_t)0x00A64B05u)(msg);
+            mlut_t160_leave();
+            if (mlut_is_stale_w13(orig_w13)) {
+                stale = 1u;
+                break;
+            }
+            rc = *MLUT_EXEC_CB_RC;
+            if (rc != 0)
+                break;
+        }
+        msg[2] = orig_ch;
+        msg[3] = orig_cb;
+    }
+    if (stale || mlut_is_stale_w13(orig_w13)) {
+        mlut_balance_dropped_cb(orig_cb);
+        return 0;
+    }
+    if (orig_cb)
+        ((void (*)(s32))(uintptr_t)orig_cb)(rc);
+    return rc;
 }
 
 s32 k60_mlut_ei_gain(u32 ei, u32 base_iso, u32 *handle_ptr) {
@@ -643,42 +820,86 @@ s32 k60_mlut_ei_gain(u32 ei, u32 base_iso, u32 *handle_ptr) {
 }
 
 void k60_mlut_config_enable(u32 *msg) {
-    u32 bypass_l1d = msg[13];
+    if (!msg)
+        return;
+    u32 orig_w13 = msg[13];
+    u32 orig_ch = msg[2];
+    u32 orig_cb = msg[3];
+    if (mlut_is_stale_w13(orig_w13)) {
+        mlut_balance_dropped_cb(orig_cb);
+        return;
+    }
+    u32 bypass_l1d = orig_w13 & 1u;
     msg[13] = 0u;
-    if (msg[3] == ((u32)(uintptr_t)k60_vef_dma_done | 1u)) {
-        u32 lo = 0u, hi = 0u;
-        u32 vef_look = (ch_to_range(msg[2], &lo, &hi) == 0 && lo < 4u) ? VEF_MLUT_LOOK[lo] : 0u;
+    u32 lo = 0u, hi = 0u;
+    if (orig_cb == ((u32)(uintptr_t)k60_vef_dma_done | 1u)) {
+        u32 vef_look = (ch_to_range(orig_ch, &lo, &hi) == 0 && lo < 4u) ? VEF_MLUT_LOOK[lo] : 0u;
         bypass_l1d = ((vef_look == 6u || vef_look == 8u || vef_look == 12u) &&
                       *VEF_MLUT_BYPASS_L1D != 0u) ? 1u : 0u;
     }
-    u32 descriptor[3] = { msg[5], 0x400u, MLUT_CONFIG_WORDS };
-    u32 job[3] = { msg[2], 1u, (u32)(uintptr_t)descriptor };
     typedef void (*chain_build_t)(u32 *, u32);
     typedef s32 (*chain_run_t)(u32, u32);
-    s32 rc = -13;
-    if (msg[2] < 7u && msg[5] && !(msg[5] & 3u) && msg[6] == MLUT_CONFIG_WORDS) {
-        ((chain_build_t)0x0049BE95u)(job, MLUT_DMA_CHAIN);
-        rc = ((chain_run_t)0x00A64CA9u)(MLUT_DMA_CHAIN, 0u);
+    s32 rc = 0;
+    u32 stale = 0u;
+    if (ch_to_range(orig_ch, &lo, &hi) != 0 ||
+        !msg[5] || (msg[5] & 3u) != 0u || msg[6] != MLUT_CONFIG_WORDS ||
+        !mlut_all_cores_armed(orig_ch)) {
+        rc = -13;
+    } else {
+        for (u32 i = lo; i <= hi; ++i) {
+            s32 ent = mlut_t160_try_enter(i, orig_w13);
+            if (ent != 0) {
+                if (ent > 0)
+                    stale = 1u;
+                else
+                    rc = ent;
+                break;
+            }
+            u32 descriptor[3] = { msg[5], 0x400u, MLUT_CONFIG_WORDS };
+            u32 job[3] = { i, 1u, (u32)(uintptr_t)descriptor };
+            ((chain_build_t)0x0049BE95u)(job, MLUT_DMA_CHAIN);
+            *MLUT_EXEC_CB_RC = 0;
+            dsb_sy();
+            rc = ((chain_run_t)0x00A64CA9u)(MLUT_DMA_CHAIN, (u32)(uintptr_t)mlut_exec_capture_cb | 1u);
+            if (mlut_is_stale_w13(orig_w13)) {
+                stale = 1u;
+                mlut_t160_leave();
+                break;
+            }
+            if (!rc)
+                rc = *MLUT_EXEC_CB_RC;
+            if (rc || *MLUT_CLOSING != 0u || !mlut_core_armed(i)) {
+                if (!rc)
+                    rc = -13;
+                mlut_t160_leave();
+                break;
+            }
+            if (bypass_l1d) {
+                /* Issue #134: clear +0x00A0=0 and zero L1D_A/B per physical core i = lo..hi. */
+                mlut_wr_core(i, 0x00A0u, 0u);
+                mlut_zero_subblock(i, 3u);
+                mlut_zero_subblock(i, 4u);
+            }
+            mlut_reapply_ei_for_cmd(i, orig_cb);
+            msg[0] = 2u;
+            msg[2] = i;
+            msg[3] = 0u; /* NEVER invoke orig_cb while MLUT_T160_BUSY == 1! */
+            ((fn_mlut_exec_cmd_t)0x00A64B05u)(msg);
+            mlut_t160_leave();
+            if (mlut_is_stale_w13(orig_w13)) {
+                stale = 1u;
+                break;
+            }
+        }
+        msg[2] = orig_ch;
+        msg[3] = orig_cb;
     }
-    if (rc) {
-        if (msg[3])
-            ((void (*)(s32))(uintptr_t)msg[3])(rc);
+    if (stale || mlut_is_stale_w13(orig_w13)) {
+        mlut_balance_dropped_cb(orig_cb);
         return;
     }
-    if (bypass_l1d) {
-        /* Issue #134: Stock MLUT_YC2RGB_REG_INV709_YC (0x00FEA7A0) sets +0x00A0=1 (Legal-Y -512),
-         * which L1D_A (+512,-512) -> L1D_B (+512,0) normally cancels to net 0. Zeroing L1D_A/B
-         * without clearing +0x00A0 left a -512 (-64 CV, ~-0.9 EV) offset into L3D. Clear 1-bit
-         * +0x00A0=0 (matching MLUT_YC2RGB_REG_FILTERON_BT709F) so YC2RGB outputs exact CV*8 while
-         * preserving the 4-tap chroma filter, +0x00A4=0x1000 midpoint, and 219/224 chroma matrix;
-         * every subsequent look load (msg[0]=0) DMAs INV709_YC and restores +0x00A0=1. */
-        mlut_wr(msg[2], 0x00A0u, 0u);
-        mlut_zero_subblock(msg[2], 3u); /* L1D_A OFF (bypass SL3_TO_LIN for custom Log / 0x41..0x45 VEF User LUT) */
-        mlut_zero_subblock(msg[2], 4u); /* L1D_B OFF (bypass LIN_TO_SL3 for custom Log / 0x41..0x45 VEF User LUT) */
-    }
-    mlut_reapply_ei_for_cmd(msg[2], msg[3]);
-    msg[0] = 2u;
-    ((fn_mlut_exec_cmd_t)0x00A64B05u)(msg);
+    if (orig_cb)
+        ((void (*)(s32))(uintptr_t)orig_cb)(rc);
 }
 
 s32 k60_mlut_user_lut(const u32 *lut_info, u32 lookname, u32 cb, u32 *handle_ptr) {
@@ -692,7 +913,7 @@ s32 k60_mlut_user_lut(const u32 *lut_info, u32 lookname, u32 cb, u32 *handle_ptr
     u32 size_bytes = lut_info[2];
     s32 rc = 1;
     if (lookname != 0u && lookname < 30u) {
-        if (!vfx_all_bit21_set(ch)) {
+        if (!vfx_all_bit21_set(ch) || !mlut_all_cores_live(ch)) {
             rc = 8;
         } else {
             if (is_vef)
@@ -704,11 +925,12 @@ s32 k60_mlut_user_lut(const u32 *lut_info, u32 lookname, u32 cb, u32 *handle_ptr
             u32 cp_addr = ap_phys_to_cp(ap_phys);
             if (is_vef && size_bytes == MLUT_USER_BYTES && cp_addr && !(cp_addr & 3u))
                 vef_invalidate_cam_cache();
+            u32 gen_w13 = is_vef ? 0u : (MLUT_MSG_HAS_GEN | ((*MLUT_TASK160_GEN & MLUT_GEN_MASK) << 1));
             if (size_bytes == MLUT_USER_BYTES && cp_addr && !(cp_addr & 3u) &&
                 cp_addr <= UINT32_MAX - MLUT_USER_BYTES - 124u &&
                 ap_phys_to_cp(ap_phys + MLUT_USER_BYTES + 123u) == cp_addr + MLUT_USER_BYTES + 123u &&
-                mlut_uipc_post(1u, 0u, ch, 0u, cp_addr, MLUT_USER_WORDS, 0u) == 0 &&
-                mlut_uipc_post(0u, lookname, ch, 0u, 0u, 0u, 0u) == 0) {
+                mlut_uipc_post_ex(1u, 0u, ch, 0u, cp_addr, MLUT_USER_WORDS, 0u, gen_w13) == 0 &&
+                mlut_uipc_post_ex(0u, lookname, ch, 0u, 0u, 0u, 0u, gen_w13) == 0) {
                 if (is_vef) {
                     u32 prev_sent = *VEF_MLUT_DMA_SENT;
                     *VEF_MLUT_DMA_SENT = prev_sent + 1u;
@@ -733,8 +955,9 @@ s32 k60_mlut_user_lut(const u32 *lut_info, u32 lookname, u32 cb, u32 *handle_ptr
                         wrap_cb = (u32)(uintptr_t)k60_mlut_dma_done | 1u;
                     }
                     if (mlut_uipc_post_ex(MLUT_CONFIG_ENABLE, 0u, ch, wrap_cb, cp_addr + MLUT_USER_BYTES,
-                                          MLUT_CONFIG_WORDS, 1u, bypass_l1d) == 0) {
+                                          MLUT_CONFIG_WORDS, 1u, gen_w13 | bypass_l1d) == 0) {
                         vfx_set_sh1100_bit(ch, 28u, 1u);
+                        *MLUT_CAM_HANDLE = *handle_ptr;
                         *MLUT_PRE_HANDLE = 0u;
                         rc = 0;
                     } else if (cb) {
@@ -801,8 +1024,11 @@ s32 k60_mlut_off(u32 *handle_ptr) {
     mlut_clkrst_stop(ch);
     vfx_set_sh1100_bit(ch, 28u, 1u);
     *MLUT_PRE_HANDLE = 0u;
+    *MLUT_CAM_HANDLE = 0u;
     *MLUT_FW_LOOK = 0u;
     *MLUT_FW_STATE = 0u;
+    *MLUT_DRAIN_CNT = 0u;
+    mlut_bump_gen();
     return 0;
 }
 
@@ -811,7 +1037,7 @@ void k60_mlut_frame_apply(u32 *v13, u32 ch, const u32 *a1) {
         return;
     volatile u32 *diag = &MLUT_DIAG[6];
     u32 all_bypassed = 0u;
-    /* VEF Album Movie Playback path (PathProcessPbResize -> sub_A95144).
+    /* Main 6.42: VEF Album Movie Playback path (PathProcessPbResize -> sub_A95144).
      * Cross-check live VFX_CH_TBL[ch] handle + active flag so stale VEF ownership after
      * VEF VFX close never hijacks Camera Shooting's frame_apply on shared ch 0. */
     if (((*VEF_MLUT_CH_MASK >> ch) & 1u) != 0u) {
@@ -843,6 +1069,9 @@ void k60_mlut_frame_apply(u32 *v13, u32 ch, const u32 *a1) {
             goto apply_hw;
         }
     }
+    u32 cam_h = *MLUT_CAM_HANDLE;
+    if (cam_h != 0u && (VFX_CH_TBL[ch * 2u] != cam_h || VFX_CH_TBL[ch * 2u + 1u] == 0u))
+        goto fail_diag;
     const volatile u32 *g = (const volatile u32 *)CP_DESIRED_STATE_G;
     u32 eff_look = 0u, g_tag = 0u;
     u32 want_lookname = mlut_desired_lookname(&eff_look, &g_tag);
@@ -852,10 +1081,23 @@ void k60_mlut_frame_apply(u32 *v13, u32 ch, const u32 *a1) {
         dsb_sy();
     }
     u32 dma_clear = (*MLUT_DMA_PENDING == 0u && *MLUT_DMA_DONE == *MLUT_DMA_SENT) ? 1u : 0u;
-    u32 hw_ready = (*MLUT_FW_STATE == 2u &&
-                    dma_clear &&
-                    ((sh >> 21) & 1u) != 0u &&
-                    ((sh >> 28) & 1u) != 0u) ? 1u : 0u;
+    u32 sh_ok = (((sh >> 21) & 1u) != 0u && ((sh >> 28) & 1u) != 0u) ? 1u : 0u;
+    u32 core_live = mlut_core_live(ch);
+    /* Only read 0xF4x09400 when User LUT is active, FW_STATE==2, DMA is idle, and core is live/clocked. */
+    u32 l3d_ok = 1u;
+    if (eff_look == 10u && *MLUT_FW_STATE == 2u && dma_clear && sh_ok && core_live)
+        l3d_ok = (*mlut_reg(ch, 0x400u) != 0u) ? 1u : 0u;
+    if (want_lookname != 0u && *MLUT_FW_STATE == 2u && *MLUT_FW_LOOK == want_lookname &&
+        dma_clear && cam_h != 0u && VFX_CH_TBL[ch * 2u] == cam_h && core_live && (!sh_ok || !l3d_ok)) {
+        /* v6.15 per-core self-heal: strictly scoped to live Camera-owned VFX cores so concurrent
+         * non-MLUT VFX clients (focusMag / CapRsrc_VFX / non-LUT VEF) can never trigger reloads. */
+        *MLUT_FW_STATE = 0u;
+        *MLUT_FW_LOOK = 0u;
+        *MLUT_HEAL_CNT = *MLUT_HEAL_CNT + 1u;
+        dsb_sy();
+        goto fail_diag;
+    }
+    u32 hw_ready = (*MLUT_FW_STATE == 2u && dma_clear && sh_ok && l3d_ok) ? 1u : 0u;
     if (!hw_ready)
         goto fail_diag;
     u32 cur_mux = *(volatile u32 *)(VFX_BASE_TBL[ch] + 0x10FCu);
@@ -864,13 +1106,25 @@ void k60_mlut_frame_apply(u32 *v13, u32 ch, const u32 *a1) {
     u32 ready_on = (want_lookname != 0u &&
                     *MLUT_FW_LOOK == want_lookname &&
                     (eff_look != 10u || *MLUT_FW_TAG == g_tag)) ? 1u : 0u;
-    u32 drain_hold = (!ready_on &&
-                      want_lookname == 0u &&
-                      *MLUT_FW_LOOK != 0u &&
-                      !all_bypassed &&
-                      *MLUT_DBG_OVERRIDE != 0xFFu &&
-                      g[0x60u / 4u] == 0u &&
-                      (g[0xB94u / 4u] == 11u || g[0x200u / 4u] == 0u)) ? 1u : 0u;
+    /* v6.15: NEVER assert drain_hold when PP OFF (g[0x200]==0) or LUT OFF (g[0xB94]==11),
+     * and cap drain_hold to <= 2 frames per core when PP ON so v13[i] reverts to bypass
+     * cleanly and k60_mlut_off() always succeeds even if VFX ch=5 stays open. */
+    volatile uint8_t *drain_cnt = (volatile uint8_t *)MLUT_DRAIN_CNT;
+    u32 drain_hold = 0u;
+    if (!ready_on &&
+        want_lookname == 0u &&
+        *MLUT_FW_LOOK != 0u &&
+        !all_bypassed &&
+        *MLUT_DBG_OVERRIDE != 0xFFu &&
+        g[0x60u / 4u] == 0u &&
+        g[0x200u / 4u] != 0u &&
+        g[0xB94u / 4u] != 11u &&
+        drain_cnt[ch] < 2u) {
+        drain_hold = 1u;
+        drain_cnt[ch] = (uint8_t)(drain_cnt[ch] + 1u);
+    } else if (ready_on || all_bypassed || g[0x200u / 4u] == 0u || g[0xB94u / 4u] == 11u) {
+        drain_cnt[ch] = 0u;
+    }
     if (!ready_on && !drain_hold) {
         if (want_lookname == 0u && all_bypassed && *MLUT_OFF_STAGE == 2u) {
             *MLUT_OFF_STAGE = 1u;
@@ -902,27 +1156,30 @@ void k60_mlut_frame_apply(u32 *v13, u32 ch, const u32 *a1) {
     }
     if (!any)
         goto fail_diag;
+    mlut_latch_core_diag(ch, (cur_mux & 0x7FFFu) | 0x8000u);
 
 apply_hw:
-    /* Preserve exact VFX clock/reset MMIO write sequence + double writes. */
+    /* Preserve exact VFX clock/reset MMIO write sequence + double writes (#713 C8). */
     if (all_bypassed) {
-        mlut_or(ch, 0x04u, 1u);
-        mlut_or(ch, 0x0Cu, 1u);
-        mlut_or(ch, 0x08u, 1u);
-        mlut_clkrst_start(ch);
+        mlut_or_core(ch, 0x04u, 1u);
+        mlut_or_core(ch, 0x0Cu, 1u);
+        mlut_or_core(ch, 0x08u, 1u);
+        mlut_clkrst_start_core(ch);
     }
     {
         u32 w = a1[0x20u / 4u] & 0x7FFFu;
         u32 h = a1[0x24u / 4u] & 0x7FFFu;
         if (w != 0u && h != 0u) {
-            mlut_wr(ch, 0x50u, w);
-            mlut_wr(ch, 0x54u, h);
+            mlut_wr_core(ch, 0x50u, w);
+            mlut_wr_core(ch, 0x54u, h);
         }
     }
     *diag = ((*diag + 1u) & 0x7FFFFFFFu) | 0x80000000u;
     return;
 
 fail_diag:
+    if (diag == &MLUT_DIAG[6])
+        mlut_latch_core_diag(ch, 0u);
     *diag = (*diag + 1u) & 0x7FFFFFFFu;
 }
 
@@ -940,6 +1197,24 @@ void k60_mlut_preserve_bits_sub(u32 *s612, u32 ch) {
         s612[0x54u / 4u] = (sh >> 21) & 1u;
         s612[0x68u / 4u] = (sh >> 28) & 1u;
     }
+}
+
+static __attribute__((noinline)) void mlut_reset_ei(void) {
+    mlut_apply_ei_to_active_chs(800u, 800u);
+    mlut_ei_state_write(0u, 800u, 800u);
+}
+
+static __attribute__((noinline)) void mlut_restore_saved_look(volatile u32 *g) {
+    u32 saved = *MLUT_SAVED_LOOK;
+    if (saved != 0u)
+        g[0xB94u / 4u] = saved;
+}
+
+static __attribute__((noinline)) void mlut_enter_ei_thru(volatile u32 *g) {
+    if (*MLUT_SAVED_LOOK == 0u)
+        *MLUT_SAVED_LOOK = g[0xB94u / 4u];
+    g[0xB94u / 4u] = 9u;
+    g[0x60u / 4u] = 0x01010100u;
 }
 
 void k60_mlut_uipc_ctl(const u32 *msg) {
@@ -983,8 +1258,7 @@ void k60_mlut_uipc_ctl(const u32 *msg) {
             /* Safety net: leaving Cine EI (log_mode < 2 or disabled) neutralizes EI gain to unity 1.0x
              * BEFORE updating DesiredState_G / out0 mlut_en (prevents any VSYNC bake window). */
             if ((!en || log_mode < 2u) && MLUT_EI_STATE->active != 0u) {
-                mlut_apply_ei_to_active_chs(800u, 800u);
-                mlut_ei_state_write(0u, 800u, 800u);
+                mlut_reset_ei();
             } else if (log_prof != 0u && MLUT_EI_STATE->active != 0u) {
                 mlut_apply_ei_to_active_chs(800u, 800u);
             }
@@ -1012,8 +1286,7 @@ void k60_mlut_uipc_ctl(const u32 *msg) {
             /* Entering PPLUT bake mode (mode==0) MUST restore hardware unity 1.0x & clear active BEFORE
              * exposing out0 (g[0xB98]=0, g[0x60]=0x01010101) so EIGAIN can never bake into Rec out0. */
             if (mode == 0u && MLUT_EI_STATE->active != 0u) {
-                mlut_apply_ei_to_active_chs(800u, 800u);
-                mlut_ei_state_write(0u, 800u, 800u);
+                mlut_reset_ei();
             }
             /* Keep g[0xB98] strictly binary (0=PPLUT, 1=Log Shooting) so stock CP_GET_LOOKNAME
              * never misclassifies Display LUT OFF (mode==2) as PPLUT. */
@@ -1021,23 +1294,17 @@ void k60_mlut_uipc_ctl(const u32 *msg) {
             g[0xB98u / 4u] = (mode == 0u) ? 0u : 1u;
             u32 ei_eff = (*CUSTOM_LOG_MODE == 0u && MLUT_EI_STATE->active != 0u) ? 1u : 0u;
             if (mode == 0u) {
-                if (*MLUT_SAVED_LOOK != 0u)
-                    g[0xB94u / 4u] = *MLUT_SAVED_LOOK;
+                mlut_restore_saved_look(g);
                 g[0x60u / 4u] = 0x01010101u;
             } else if (mode == 1u) {
-                if (*MLUT_SAVED_LOOK != 0u)
-                    g[0xB94u / 4u] = *MLUT_SAVED_LOOK;
+                mlut_restore_saved_look(g);
                 g[0x60u / 4u] = 0x01010100u;
             } else if (ei_eff) {
                 /* Cine EI active & Display LUT OFF: drive THRU (look=9) + EIGAIN on Monitor while
                  * keeping g[0x60]=0x01010100 so 4KFF SRC1 Main Rec stays pure un-gained Log. */
-                if (*MLUT_SAVED_LOOK == 0u)
-                    *MLUT_SAVED_LOOK = g[0xB94u / 4u];
-                g[0xB94u / 4u] = 9u;
-                g[0x60u / 4u] = 0x01010100u;
+                mlut_enter_ei_thru(g);
             } else {
-                if (*MLUT_SAVED_LOOK != 0u)
-                    g[0xB94u / 4u] = *MLUT_SAVED_LOOK;
+                mlut_restore_saved_look(g);
                 g[0x60u / 4u] = 0x00000000u;
             }
         } else if (op == 3u) {
@@ -1045,10 +1312,18 @@ void k60_mlut_uipc_ctl(const u32 *msg) {
                 /* VEF Album Playback L1D bypass flag (bit1=VEF-only, bit0=bypass); leaves Camera g[0x68..0x70] untouched. */
                 *VEF_MLUT_BYPASS_L1D = msg[5] & 1u;
             } else {
-                g[0x68u / 4u] = msg[2];
-                g[0x6Cu / 4u] = msg[3];
-                g[0x70u / 4u] = msg[4];
-                g[0x94u / 4u] = g[0x94u / 4u] + 1u;
+                /* v6.16: Idempotent LUT1 op=3 when bit2 (MLUT_OP3_IDEMPOTENT) is set and (phys, size)
+                 * match g[0x68..0x70] — skips duplicate g[0x94]++ warm-stream MLUT_SM reloads on
+                 * ap_lut_replay_after_switch(), while keeping msg[5]==0 (menu SetUserLut in-place DMM 0x62A
+                 * overwrite) and any phys/size change 100% reload-triggering. */
+                u32 m2 = msg[2], m3 = msg[3], m4 = msg[4];
+                if (m2 != g[0x68u / 4u] || m3 != g[0x6Cu / 4u] || m4 != g[0x70u / 4u] ||
+                    (msg[5] & MLUT_OP3_IDEMPOTENT) == 0u) {
+                    g[0x68u / 4u] = m2;
+                    g[0x6Cu / 4u] = m3;
+                    g[0x70u / 4u] = m4;
+                    g[0x94u / 4u] = g[0x94u / 4u] + 1u;
+                }
             }
         } else if (op == 4u) {
             u32 old_prof = *CUSTOM_LOG_MODE;
@@ -1060,8 +1335,7 @@ void k60_mlut_uipc_ctl(const u32 *msg) {
                 /* Hard-gate EIGAIN to unity (+0x300=0) on ARRI/RED and disable THRU split when Display LUT OFF. */
                 mlut_apply_ei_to_active_chs(800u, 800u);
                 if (*MLUT_DISPLAY_OFF != 0u) {
-                    if (*MLUT_SAVED_LOOK != 0u)
-                        g[0xB94u / 4u] = *MLUT_SAVED_LOOK;
+                    mlut_restore_saved_look(g);
                     g[0x60u / 4u] = 0x00000000u;
                 }
             } else if (old_prof != 0u && MLUT_EI_STATE->active != 0u && !mlut_is_bake_out0()) {
@@ -1070,10 +1344,7 @@ void k60_mlut_uipc_ctl(const u32 *msg) {
                 if (active) {
                     mlut_apply_ei_to_active_chs(st_ei, st_base);
                     if (*MLUT_DISPLAY_OFF != 0u && g[0xB98u / 4u] == 1u) {
-                        if (*MLUT_SAVED_LOOK == 0u)
-                            *MLUT_SAVED_LOOK = g[0xB94u / 4u];
-                        g[0xB94u / 4u] = 9u;
-                        g[0x60u / 4u] = 0x01010100u;
+                        mlut_enter_ei_thru(g);
                     }
                 }
             }
@@ -1091,23 +1362,16 @@ void k60_mlut_uipc_ctl(const u32 *msg) {
                 } else {
                     mlut_apply_ei_to_active_chs(ei, base_iso);
                     if (g[0xB98u / 4u] == 1u) {
-                        if (*MLUT_DISPLAY_OFF != 0u) {
-                            if (*MLUT_SAVED_LOOK == 0u)
-                                *MLUT_SAVED_LOOK = g[0xB94u / 4u];
-                            g[0xB94u / 4u] = 9u;
-                            g[0x60u / 4u] = 0x01010100u;
-                        } else if (g[0xB94u / 4u] == 11u) {
-                            g[0xB94u / 4u] = 9u;
-                            g[0x60u / 4u] = 0x01010100u;
+                        if (*MLUT_DISPLAY_OFF != 0u || g[0xB94u / 4u] == 11u) {
+                            mlut_enter_ei_thru(g);
                         }
                     }
                 }
             } else {
-                mlut_apply_ei_to_active_chs(800u, 800u);
-                mlut_ei_state_write(0u, 800u, 800u);
-                if (*MLUT_DISPLAY_OFF != 0u) {
-                    if (*MLUT_SAVED_LOOK != 0u)
-                        g[0xB94u / 4u] = *MLUT_SAVED_LOOK;
+                mlut_reset_ei();
+                if (*MLUT_DISPLAY_OFF != 0u ||
+                    (g[0xB94u / 4u] == 9u && *MLUT_SAVED_LOOK == 11u)) {
+                    mlut_restore_saved_look(g);
                     g[0x60u / 4u] = 0x00000000u;
                 }
             }
@@ -1115,9 +1379,9 @@ void k60_mlut_uipc_ctl(const u32 *msg) {
         dsb_sy();
         u32 new_mask = g[0x60u / 4u];
         if ((op == 1u || op == 2u || op == 4u || op == A7M4_MLUT_OP_SET_EI_GAIN) &&
-            new_mask != old_mask && *R356_FF_FLAG_PTR != 0u) {
-            /* Hot-toggle of Log Shooting / Display LUT / PPLUT / Cine EI while in 4KFF S/HS:
-             * arm SyncTask 0x44b7c0 to atomically rebuild LIVE+0xb34 & tcalc_isp on next VD! */
+            new_mask != old_mask) {
+            /* v6.15: Set OG_PROXY_DIRTY unconditionally on g[0x60] transition (og_hot_proxy_tcalc
+             * gates on R356_FF_FLAG != 0 && mode == 0x5002), closing the 0x446d7c -> 0x44ea14 race! */
             *OG_PROXY_DIRTY_PTR = 1u;
             dsb_sy();
         }
@@ -1126,7 +1390,7 @@ void k60_mlut_uipc_ctl(const u32 *msg) {
 }
 
 /*
- * 4KFF S/HS (0x5002) unified 4-slot table updater & tcalc_isp pre-patcher:
+ * 4KFF S/HS (0x5002) unified 4-slot table updater & tcalc_isp pre-patcher (v6.41):
  *   1) ALWAYS clears unused slot 2 (+0x34) & slot 3 (+0x4c), eliminating the zombie SRC3
  *      (3504x2336, 3504 % 32 == 16 != 0 -> RcResize RC_ERR:0x03 -> 5 Hz RCV overflow & REC freeze)
  *      left behind by stock 0x00446d7c whenever g[0x60] == 0x01010100 (Log Shooting + Display LUT ON).

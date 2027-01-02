@@ -125,6 +125,8 @@
       "native/high-speed-burst/hsb_menu_hooks.c",
       "native/cinemadng-raw-video/cdng_menu_hooks.c",
       "native/cinemadng-raw-video/cdng_menu_hooks.S",
+      "native/cinemadng-raw-video/cdng_wb_meta.c",
+      "native/cinemadng-raw-video/raw_thumb_ap.c",
       "native/arri-red-custom-log/log_profile_ap.c",
       "native/double-exposure/ap/me_dbl_ap.c",
       "native/double-exposure/ap/me_dbl_banner.c",
@@ -138,7 +140,9 @@
       "native/big6-home/big6_home_ap.S",
       "native/frame-guides/frame_guides_ap.c",
       "native/cine-ei/cine_ei_ap.c",
-      "native/open-gate/src/ap/k32_100p_ap.c"
+      "native/open-gate/src/ap/k32_100p_ap.c",
+      "native/aspect-playback/trim_aspect_ap.c",
+      "native/sa07-ai-subject-recognition/ap/sa07_af_ap.c"
     ],
     "builder": "native/usb-ssd-recording/build_usb_ssd_ap_uxc.py",
     "phdr_slots": "PH[28] RX @ 0x09400000 (off 0x05fc0000, 262144 B / 0x40000), PH[29] RW @ 0x09440000 (off 0x06000000)",
@@ -181,6 +185,15 @@
     "dormant_mid_0462_cnt_cleared": "0x0592c57c (4 -> 0)",
     "vtb_vis_cache_bypass_rela": "0x058f9118 (sq_cached_option_visible_hook)",
     "csnd_100ms_policy_cadence_patches": ["0x09049108", "0x08fb0cc4", "0x08fb06d8"],
+    "raw_mymenu_table2_patches": ["0x03eab91c", "0x03eab92c", "0x01c0cb98", "0x01c0cbd8"],
+    "dmm62a_serialization_hooks": {
+      "open_hook_va": "0x0321c5cc",
+      "close_hook_va": "0x0321c6c0",
+      "mainline_ensure_redirect": "s1c_dmm62a_open_safe",
+      "purpose": "Serialize all DMM 0x62A open/close callers under g_s1c_dmm62a_lock to prevent double-allocation deadlock on USB MSC / Photo / Playback collisions"
+    },
+    "custom_aspect_playback_trim_hooks": ["0x02384a64", "0x02384358", "0x0238441c", "0x02384fe0"],
+    "raw_thumb_linked_delete_hooks": ["0x03626020", "0x03626030"],
     "drec_ue_check_file7_hooks": ["0x09307608", "0x0930b34c"],
     "big6_scan_badge_hook": "0x024033f0",
     "big6_scan_badge_widget_width_px": {"old": 48, "new": 54, "vas": ["0x04295ce8", "0x04296710"]},
@@ -222,7 +235,8 @@
     "cohosted_method27_manifest": "native/third-party-lens-wb/reference-layout.json",
     "cohosted_method28_manifest": "native/bulb-timer/reference-layout.json",
     "cohosted_method30_manifest": "native/ltc-timecode-jam-sync/reference-layout.json",
-    "cohosted_method34_manifest": "native/cine-ei/reference-layout.json"
+    "cohosted_method34_manifest": "native/cine-ei/reference-layout.json",
+    "cohosted_method37_manifest": "native/sa07-ai-subject-recognition/reference-layout.json"
   },
   "verification": {
     "offline_emulation": "Stage 1A mock-root state machine (incl. sysfs queue-ready wait, noop sched, VBUS-drop abort, ARMv8.0 LL/SC cross-process seqlock + FUTEX mailbox, --no-log parity), 8-gate 54-struct uas.ko ABI audit, Stage 1B Unicorn ARM64 (14/14 Common incl. 4 KiB USB_PIN_AIO_MIN_BYTES RU-split AIO & 0x0239c0 VPG pgMode preservation hook; 11/11 Detect incl. 1000/100 ms dynamic cycle), and Stage 1C 2x-ASLR Unicorn ARM64 (Methods 19/20/22/23/25-36 menus, PH[28] 256 KiB expansion, -fno-omit-frame-pointer & Capstone x29/fp guardrail, BIG6 scan-mode badge OG/FF/1.2x/1.1x/S35 & 54 px width, main_cp_power_suspend ordering & 150 UXC strings) verified.",

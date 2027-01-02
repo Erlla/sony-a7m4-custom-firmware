@@ -19,6 +19,10 @@ and extends all 34 shared string_*.uxc banks with localized strings for:
   - Method 34: Cine EI / Cine EI Quick (Dual Base ISO 800 / 3200, stock MenuDB strings)
   - Method 35: 3.2K 100p High-Frame-Rate (0x0204E937..0x0204E938)
   - Method 36: S35 4K 3:2 PAL 50p (0x0204E939..0x0204E93A)
+  - Method 37: SA07 Hardware Dictionary AI Subject Recognition (libaf.so bridge, zero new UXC strings)
+  - Additional Stage 1C fixes: RAW .SRAW v3 WB Kelvin/AB/GM metadata, Post-REC RAW Playback Preview
+    Thumbnail + Linked RAW Folder Deletion, Custom Aspect Playback Trimming Fix (Issue #144),
+    RAW Video My Menu Table-2 16B fix, S35->FF direct custom format switch, and DMM 0x62A lock guard.
 
 All baseline firmware inputs (appFw.so, ap_build.json, module.elf, string_*.uxc)
 are supplied via CLI; no Sony firmware binaries are bundled in this repository.
@@ -51,6 +55,8 @@ LTC_DIR = NATIVE_ROOT / 'ltc-timecode-jam-sync'
 SHUTTER_ANGLE_DIR = NATIVE_ROOT / 'shutter-angle'
 BIG6_DIR = NATIVE_ROOT / 'big6-home'
 CINE_EI_DIR = NATIVE_ROOT / 'cine-ei'
+ASPECT_PB_DIR = NATIVE_ROOT / 'aspect-playback'
+SA07_AF_DIR = NATIVE_ROOT / 'sa07-ai-subject-recognition' / 'ap'
 OG_AP_DIR = NATIVE_ROOT / 'open-gate' / 'src' / 'ap'
 FF_AP_DIR = NATIVE_ROOT / 'uncropped-4k60-ff' / 'src' / 'ap'
 
@@ -72,7 +78,7 @@ FORBIDDEN_LSE_PREFIXES = (
     'ldadd', 'ldclr', 'ldeor', 'ldset', 'ldsmax', 'ldsmin', 'ldumax', 'ldumin',
     'stadd', 'stclr', 'steor', 'stset', 'swp', 'cas',
 )
-FORBIDDEN_RCPC_PREFIXES = ('ldapr',)
+FORBIDDEN_RCPC_PREFIXES = ('ldapr', 'ldapur', 'stlur')
 
 COMPILE_FLAGS = [
     '-target', 'aarch64-freestanding-none',
@@ -1242,7 +1248,19 @@ def load_main_ap_chain(input_ap: Path, main_symbols_path: Path, main_module_elf_
         'g_lut_isp_state': (16,),
         'g_saved': (66,),
         'leaf_image': (192,),
+        'stock_disabled': (8,),
+        'stock_disabled_hd': (8,),
         'stock_disabled_hs4k': (8,),
+        'stock_disabled_sihd': (8,),
+        'engine': (8,),
+        # CinemaDNG .SRAW v3 WB metadata fix (+0 B PH[26])
+        'cdng_sraw_clip_exif': (208,),
+        'cdng_sraw_clip_exif_valid': (1,),
+        'cdng_meta_ui_shadow': (208,),
+        # Post-REC RAW Thumbnail (raw_thumb_ap.c) PH[27] BSS bindings
+        'cdng_rec_active': (4,),
+        'cdng_rec_state_val': (4,),
+        'cdng_rec_thread_alive': (4,),
     }
     sq_orig_fn_map = {
         'save_current_carrier_state_if_applicable': 'orig_save_current_carrier_state_if_applicable',
@@ -1287,6 +1305,12 @@ def load_main_ap_chain(input_ap: Path, main_symbols_path: Path, main_module_elf_
         'finish_switch_cycle': 'orig_finish_switch_cycle',
         'fail_current_switch': 'orig_fail_current_switch',
         'abort_active_phase': 'orig_abort_active_phase',
+        # CinemaDNG .SRAW v3 WB metadata fix (+0 B PH[26])
+        'cdng_bcopy': 'orig_cdng_bcopy',
+        'cdng_sraw_build_file_header': 'orig_cdng_sraw_build_file_header',
+        'cdng_sraw_build_frm3': 'orig_cdng_sraw_build_frm3',
+        # DMM 0x62A double-allocation deadlock fix (+0 B PH[26])
+        'ap_util_ensure_dmm62a': 'orig_ap_util_ensure_dmm62a',
     }
     sq_owner_names = {
         'og_native_option_vis_predicate',
@@ -1300,6 +1324,8 @@ def load_main_ap_chain(input_ap: Path, main_symbols_path: Path, main_module_elf_
         'adapter_submit',
         'port_58k_apsc_wire',
         'port_58k_frame_size_wire',
+        'cdng_meta_capture_ui',
+        'read_raw_observation',
     }
     sq_owners: dict[str, tuple[int, int]] = {}
     og_movie_register_titles_va = 0
@@ -1721,9 +1747,70 @@ def load_main_ap_chain(input_ap: Path, main_symbols_path: Path, main_module_elf_
         f'Unexpected PH[26] Cine EI / Extended-HS call site counts: {ext_counts} != {expected_ext_counts}'
     )
 
+    # CinemaDNG .SRAW v3 WB metadata fix (+0 B PH[26]): dynamically locate the unique
+    # `BL 0x028f31c4` (native_act_wb_k_get) and post-leave shadow `cdng_bcopy` inside
+    # PH[26] cdng_meta_capture_ui().
+    cap_va, cap_sz = sq_owners['cdng_meta_capture_ui']
+    cap_wb_k_bls: list[int] = []
+    cap_leave_bls: list[int] = []
+    cap_all_bls: list[tuple[int, int]] = []
+    for off in range(cap_va - ph26_va, cap_va - ph26_va + cap_sz, 4):
+        w = struct.unpack_from('<I', ph26_bytes, off)[0]
+        if (w & 0xfc000000) != 0x94000000:
+            continue
+        pc = ph26_va + off
+        tgt = decode_branch_target(w, pc)
+        cap_all_bls.append((pc, tgt))
+        if tgt == 0x028f31c4:
+            cap_wb_k_bls.append(pc)
+        elif tgt == 0x02ee6ec4:
+            cap_leave_bls.append(pc)
+    assert len(cap_wb_k_bls) == 1, f'Expected 1 BL 0x028f31c4 in cdng_meta_capture_ui, got {cap_wb_k_bls}'
+    assert len(cap_leave_bls) == 1, f'Expected 1 BL 0x02ee6ec4 in cdng_meta_capture_ui, got {cap_leave_bls}'
+    cap_wb_k_pc = cap_wb_k_bls[0]
+    cap_leave_pc = cap_leave_bls[0]
+    assert cap_wb_k_pc < cap_leave_pc
+    post_leave_bls = [(pc, tgt) for pc, tgt in cap_all_bls if pc > cap_leave_pc]
+    assert len(post_leave_bls) == 2, f'Expected 2 post-leave BLs in cdng_meta_capture_ui, got {post_leave_bls}'
+    cap_shadow_pc, cap_shadow_tgt = post_leave_bls[0]
+    cap_seqlock_pc, cap_seqlock_tgt = post_leave_bls[1]
+    assert cap_seqlock_tgt == chain_targets['orig_cdng_bcopy']
+    sh_off = cap_shadow_tgt - ph26_va
+    w_sh0, w_sh1 = struct.unpack_from('<2I', ph26_bytes, sh_off)
+    assert w_sh0 == 0x52801a02 and decode_branch_target(w_sh1, cap_shadow_tgt + 4) == chain_targets['orig_cdng_bcopy']
+    cdng_wb_ph26_sites = [
+        (cap_wb_k_pc,   0x028f31c4,     'cdng_wb_resolve_kelvin_hook',   True),
+        (cap_shadow_pc, cap_shadow_tgt, 'cdng_wb_stamp_meta_bcopy_hook', True),
+    ]
+
+    # S35->FF un-gray & True S&Q false-crop fix (+0 B PH[26]): redirect BL 0x028fc254
+    # inside PH[26] read_raw_observation() to PH[28] s35_apsc_forced_meta_hook().
+    rro_va, rro_sz = sq_owners['read_raw_observation']
+    rro_apsc_bls: list[int] = []
+    for off in range(rro_va - ph26_va, rro_va - ph26_va + rro_sz, 4):
+        w = struct.unpack_from('<I', ph26_bytes, off)[0]
+        if (w & 0xfc000000) != 0x94000000:
+            continue
+        pc = ph26_va + off
+        if decode_branch_target(w, pc) == 0x028fc254:
+            rro_apsc_bls.append(pc)
+    assert len(rro_apsc_bls) == 1, f'Expected 1 BL 0x028fc254 in read_raw_observation, got {rro_apsc_bls}'
+    k32_ph26_call_sites.append((rro_apsc_bls[0], 0x028fc254, 's35_apsc_forced_meta_hook', True))
+
+    # Post-REC RAW Thumbnail hook site exported by mainline AP build
+    rt_clip_raw = ap_build.get('cdng_clip_finished_site')
+    assert isinstance(rt_clip_raw, dict), 'main symbols JSON missing cdng_clip_finished_site'
+    rt_clip_fn = int(rt_clip_raw['fn'], 16)
+    rt_clip_bl = int(rt_clip_raw['bl'], 16)
+    assert rt_clip_fn == msyms['cdng_on_clip_finished_hook']
+    w_rt_bl = struct.unpack_from('<I', raw, va_to_off(loads_main, rt_clip_bl, 4))[0]
+    assert decode_branch_target(w_rt_bl, rt_clip_bl) == rt_clip_fn
+    chain_targets['cdng_on_clip_finished_hook'] = rt_clip_fn
+
     return raw, {
         'source_ap': str(input_ap),
         'targets': chain_targets,
+        'cdng_clip_finished_site': (rt_clip_bl, rt_clip_fn),
         'mpr_cb_sites': [mpr_cb_sites[ev] for ev in (0x1007, 0x100a, 0x1031, 0x1006)],
         'dcal_pre_reg_site': dcal_pre_sites[0],
         'dcal_push_site': dcal_push_sites[0],
@@ -1740,6 +1827,7 @@ def load_main_ap_chain(input_ap: Path, main_symbols_path: Path, main_module_elf_
         'sq_nm_extra_call_sites': sq_nm_extra_call_sites,
         'cine_ei_ph26_sites': cine_ei_ph26_sites,
         'k32_ph26_call_sites': k32_ph26_call_sites,
+        'cdng_wb_ph26_sites': cdng_wb_ph26_sites,
         'has_playback_lut': (b'SL3SG3Ctos709.cube' in ph26_bytes),
     }
 
@@ -2331,6 +2419,21 @@ def compile_stage1c_module(zig_exe: str, work_dir: Path, chain: dict) -> tuple[b
         'stock_leaf_00ad_addr': 0x0597a3d0,
         'stock_leaf_00ae_addr': 0x059770a0,
         'stock_leaf_00af_addr': 0x05915f88,
+        # CinemaDNG .SRAW v3 WB metadata fix (pure Stage 1C PH[28], +0 B PH[26])
+        'wb_native_mode_get': 0x028f7590,
+        'wb_native_act_k_get': 0x028f31c4,
+        'wb_native_act_auto_k_get': 0x028f31ec,
+        'wb_native_ctemp_idx_get': 0x028fc628,
+        'wb_native_ctemp_fine_get': 0x02935d10,
+        'wb_native_cwb_temp_arr_get': 0x02916a30,
+        'wb_native_ab_base_get': 0x0290a830,
+        'wb_native_gm_base_get': 0x0290af38,
+        'wb_native_cwb_gm_total_base_get': 0x02916be8,
+        'cdng_wb_orig_bcopy': t['orig_cdng_bcopy'],
+        'cdng_sraw_clip_exif_bytes': t['cdng_sraw_clip_exif'],
+        'cdng_sraw_clip_exif_valid': t['cdng_sraw_clip_exif_valid'],
+        'orig_cdng_sraw_build_file_header_plus4': t['orig_cdng_sraw_build_file_header'] + 4,
+        'orig_cdng_sraw_build_frm3_plus4': t['orig_cdng_sraw_build_frm3'] + 4,
         **WFM2_LAYOUT_BINDINGS,
         # Pre-RAW Snapshot & Restore Engine PH[26] & stock bindings
         'og_native_menu_commit': t['og_native_menu_commit'],
@@ -2475,8 +2578,13 @@ def compile_stage1c_module(zig_exe: str, work_dir: Path, chain: dict) -> tuple[b
         'me_plt_fsys_close': 0x01717a60,
         'me_plt_fsys_remove': 0x01715810,
         'me_plt_fsys_rename': 0x017178b0,
+        'me_plt_fsys_find_first': 0x01715400,
+        'me_plt_fsys_find_next': 0x01717530,
+        'me_plt_fsys_rmdir': 0x017168b0,
         'me_plt_sidb_select': 0x01716bf0,
         'me_plt_sidb_get_media_id': 0x01717560,
+        'me_plt_mpr_delete': 0x01715210,
+        'rt_stock_delete_wait': 0x035e9bd4,
         'me_plt_mpr_read_still_image': 0x01716540,
         'me_plt_mpr_pb_stop': 0x01717270,
         'me_stock_view_icon_ctor': 0x0188607c,
@@ -2714,7 +2822,11 @@ def compile_stage1c_module(zig_exe: str, work_dir: Path, chain: dict) -> tuple[b
         'k32_plt_dlsym': 0x017166a0,
         'k32_rp_record_api_slot': 0x09310008,
         'main_leaf_image': t['leaf_image'],
+        'main_stock_disabled': t['stock_disabled'],
+        'main_stock_disabled_hd': t['stock_disabled_hd'],
         'main_stock_disabled_hs4k': t['stock_disabled_hs4k'],
+        'main_stock_disabled_sihd': t['stock_disabled_sihd'],
+        'main_og_engine': t['engine'],
         'og_manual_apsc_crop_active': t['og_manual_apsc_crop_active'],
         'orig_og_native_menu_install': t['orig_og_native_menu_install'],
         'orig_og_native_menu_get': t['orig_og_native_menu_get'],
@@ -2745,6 +2857,54 @@ def compile_stage1c_module(zig_exe: str, work_dir: Path, chain: dict) -> tuple[b
         'k32_native_item_grid_r8_cont': 0x01c10a38,
         'k32_native_item_grid_r9_cont': 0x01c10b38,
         'k32_native_mp_send': 0x0183c8e0,
+        # Custom Aspect Playback Trimming Fix (Issue #144, trim_aspect_ap.c) bindings
+        'trim_model_lock': 0x02ee71e8,
+        'trim_model_unlock': 0x02ee6ec4,
+        'trim_get_content_info': 0x02383ff4,
+        'trim_get_trim_aspect': 0x0238400c,
+        'trim_get_aspect_marker': 0x029254ac,
+        'trim_setter_holder_init': 0x0258271c,
+        'trim_set_trim_aspect': 0x026d1a64,
+        'trim_setter_holder_fini': 0x0258272c,
+        'trim_update_crop_box': 0x02384f10,
+        'trim_orig_compute_base_size_plus4': 0x02384a68,
+        'trim_orig_init_trim_aspect_plus4': 0x0238435c,
+        'trim_orig_get_min_zoom_plus4': 0x02384420,
+        'trim_orig_init_crop_box_plus4': 0x02384fe4,
+        # Post-REC RAW Thumbnail (raw_thumb_ap.c) PH[27] BSS bindings
+        'cdng_rec_active': t['cdng_rec_active'],
+        'cdng_rec_state_val': t['cdng_rec_state_val'],
+        'cdng_rec_thread_alive': t['cdng_rec_thread_alive'],
+        # Method 37: SA07 Hardware Dictionary AI Subject Recognition (sa07_af_ap.c) bindings
+        'sa07_appfw_image_base': 0x00000000,
+        'sa07_sony_layout0': 0x07e31eb0,
+        'sa07_sony_layout1': 0x07e39e38,
+        'sa07_sony_layout2': 0x07e41c80,
+        'sa07_sony_layout3': 0x07e49c08,
+        'sa07_sony_layout4': 0x07e51a50,
+        'sa07_sony_layout5': 0x07e599d8,
+        'sa07_sony_layout6': 0x07e61960,
+        'sa07_native_factory_init': 0x01731f40,
+        'sa07_native_factory_display': 0x01c07d70,
+        'sa07_plt_open': 0x01715170,
+        'sa07_plt_close': 0x017173f0,
+        'sa07_plt_dlopen': 0x01716310,
+        'sa07_plt_dlsym': 0x017166a0,
+        'sa07_plt_dlclose': 0x01717730,
+        'sa07_native_ui_notify_cont': 0x01f02688,
+        'sa07_native_af_fn_icon_cont': 0x0242f2d8,
+        'sa07_native_af_osd_icon_cont': 0x0242f458,
+        'sa07_native_af_sw_get_cont': 0x02e2f0fc,
+        'sa07_native_af_sw_set_cont': 0x02e35eec,
+        'sa07_legacy_ui_to_raw_050bbe50': 0x050bbe50,
+        'sa07_native_ui_to_raw_cont': 0x01c1766c,
+        'sa07_native_set_cursor': 0x01b32de4,
+        'sa07_native_ctrl_select': 0x01b32e30,
+        # DMM 0x62A double-allocation deadlock fix (+0 B PH[26])
+        's1c_stock_dmm62a_open': 0x0313a1b8,
+        's1c_stock_dmm62a_close': 0x0313a27c,
+        's1c_dmm62a_h0': 0x08a8b0fc,
+        's1c_dmm62a_h1': 0x08a8b114,
     }
 
     ld_lines = [
@@ -2832,11 +2992,15 @@ def compile_stage1c_module(zig_exe: str, work_dir: Path, chain: dict) -> tuple[b
         (FF_AP_DIR / 'direct_rec_4kff_ap.c',  'direct_rec_4kff_ap.c', COMPILE_FLAGS_OUT + ['-fno-optimize-sibling-calls'], FF_AP_DIR),
         (CINE_EI_DIR / 'cine_ei_ap.c',        'cine_ei_ap.c',         COMPILE_FLAGS_NOINL_OUT, CINE_EI_DIR),
         (OG_AP_DIR / 'k32_100p_ap.c',         'k32_100p_ap.c',        COMPILE_FLAGS_NOINL_OUT, OG_AP_DIR),
+        (ASPECT_PB_DIR / 'trim_aspect_ap.c',  'trim_aspect_ap.c',     COMPILE_FLAGS,           ASPECT_PB_DIR),
+        (CDNG_DIR / 'raw_thumb_ap.c',         'raw_thumb_ap.c',       COMPILE_FLAGS_NOINL_OUT, DBL_EXP_DIR),
+        (SA07_AF_DIR / 'sa07_af_ap.c',        'sa07_af_ap.c',         COMPILE_FLAGS,           SA07_AF_DIR),
         (WFM2_DIR / 'wfm2_ap.c',              'wfm2_ap.c',            WFM2_COMPILE_FLAGS,      WFM2_DIR),
         (WFM2_DIR / 'wfm2_ap_hooks.S',        'wfm2_ap_hooks.S',      WFM2_COMPILE_FLAGS,      WFM2_DIR),
         (HSB_DIR / 'hsb_menu_hooks.c',        'hsb_menu_hooks.c',     COMPILE_FLAGS,           HSB_DIR),
         (CDNG_DIR / 'cdng_menu_hooks.c',      'cdng_menu_hooks.c',    COMPILE_FLAGS_NOINL_OUT, CDNG_DIR),
         (CDNG_DIR / 'cdng_menu_hooks.S',      'cdng_menu_hooks.S',    COMPILE_FLAGS,           CDNG_DIR),
+        (CDNG_DIR / 'cdng_wb_meta.c',         'cdng_wb_meta.c',       COMPILE_FLAGS_NOINL_OUT, CDNG_DIR),
         (me_dbl_ap_dir / 'me_dbl_ghost.c',    'me_dbl_ghost.c',       WFM2_COMPILE_FLAGS,      me_dbl_ap_dir),
         (me_dbl_ap_dir / 'me_dbl_banner.c',   'me_dbl_banner.c',      COMPILE_FLAGS_OUT,       me_dbl_ap_dir),
         (me_dbl_ap_dir / 'me_dbl_ap.c',       'me_dbl_ap.c',          COMPILE_FLAGS_NOINL_OUT, me_dbl_ap_dir),
@@ -2915,6 +3079,7 @@ def compile_stage1c_module(zig_exe: str, work_dir: Path, chain: dict) -> tuple[b
 
     gc_roots = [
         # Branch hooks + raw instruction hooks
+        's1c_dmm62a_open_safe', 's1c_dmm62a_close_safe',
         'cdng_inhibit_caution_get_data_hook', 'cdng_inhibit_caution_clear_hook',
         'cdng_leaf_disabled_caution_hook', 'cdng_submenu_disabled_caution_hook',
         'cdng_menu_commit_bypass', 'usb_trace_mpr_callback_hook',
@@ -3113,11 +3278,50 @@ def compile_stage1c_module(zig_exe: str, work_dir: Path, chain: dict) -> tuple[b
         'k32_item_text_hook', 'k32_item_text_raw_hook',
         'k32_item_grid_r8_hook', 'k32_item_grid_r9_hook',
         's35_af_window_send_hook',
+        's35_apsc_forced_meta_hook',
+        's35_menu_disabled_legacy_og', 's35_menu_disabled_35k_og',
+        's35_menu_disabled_hd', 's35_menu_disabled_58k_4k', 's35_menu_disabled_58k_hd',
+        's35_menu_disabled_ff_s4k', 's35_menu_disabled_ff_hs4k',
+        's35_stage2_tick_step', 's35_diag_get_state',
+        'cdng_raw_mid34_locked', 'cdng_internal_commit_depth_get',
+        'cdng_sq_cancel_restore_for_user_commit',
+        'k32_carrier_busy',
         'k32_og_rec_start_blocked_reason_hook', 'k32_og_rec_start_blocked_reason_orig',
         'k32_og_tick_is_idle_hook', 'k32_og_tick_is_idle_orig',
         'k32_finish_switch_cycle_hook', 'k32_finish_switch_cycle_orig',
         'k32_fail_current_switch_hook', 'k32_fail_current_switch_orig',
         'k32_abort_active_phase_hook', 'k32_abort_active_phase_orig',
+        # CinemaDNG .SRAW v3 WB metadata fix (+0 B PH[26])
+        'cdng_wb_resolve_kelvin_hook', 'cdng_wb_stamp_meta_bcopy_hook',
+        'cdng_wb_sraw_hdr_entry_hook', 'cdng_wb_sraw_hdr_orig_cont',
+        'cdng_wb_sraw_frm3_entry_hook', 'cdng_wb_sraw_frm3_orig_cont',
+        # Custom Aspect Playback Trimming Fix (Issue #144, trim_aspect_ap.c)
+        'trim_compute_base_size_hook', 'trim_compute_base_size_orig',
+        'trim_init_trim_aspect_hook', 'trim_init_trim_aspect_orig',
+        'trim_get_min_zoom_hook', 'trim_get_min_zoom_orig',
+        'trim_init_crop_box_hook', 'trim_init_crop_box_orig',
+        # Post-REC RAW Thumbnail + Linked RAW Folder Delete (raw_thumb_ap.c)
+        'raw_thumb_on_clip_finished_hook',
+        'raw_thumb_pre_delete_hook',
+        'raw_thumb_post_delete_wait_hook',
+        'raw_thumb_worker_process_one',
+        'raw_thumb_is_usb_busy',
+        'raw_thumb_quiesce_for_power_off',
+        'raw_thumb_resume_from_power_off',
+        'raw_thumb_kick_after_usb_resume',
+        'raw_thumb_diag_get_last_error',
+        'raw_thumb_diag_get_counts',
+        # Method 37: SA07 Hardware Dictionary AI Subject Recognition (sa07_af_ap.c)
+        'sa07_af_boot_init',
+        'sa07_af_quiesce_for_power_off',
+        'sa07_af_display_hook',
+        'sa07_af_ui_to_raw_hook',
+        'sa07_af_ctrl_select_hook',
+        'sa07_af_ui_notify_hook',
+        'sa07_af_fn_icon_hook',
+        'sa07_af_osd_icon_hook',
+        'sa07_af_sw_get_hook',
+        'sa07_af_sw_set_hook',
     ]
     cmd = [
         zig_exe, 'cc', *LINK_FLAGS,
@@ -4203,6 +4407,11 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
         # Dynamically redirect 5 PH[26] Normal Movie hint/resolve BL sites + 3 carrier-slot BL sites to PH[28]
         *chain['sq_nm_call_sites'],
         *chain['sq_nm_extra_call_sites'],
+        # CinemaDNG .SRAW v3 WB metadata fix (+0 B PH[26])
+        *chain['cdng_wb_ph26_sites'],
+        # DMM 0x62A double-allocation deadlock fix (+0 B PH[26]): serialize stock alloc/free callers
+        (0x0321c5cc, 0x0313a1b8, 's1c_dmm62a_open_safe', False),
+        (0x0321c6c0, 0x0313a27c, 's1c_dmm62a_close_safe', True),
     ]
     # Verify exact 4-byte preimages at Direct REC ue_check_file7 BL sites before branch_hooks
     for pc, exp_hex in ((0x09307608, '49fdff97'), (0x0930b34c, 'f8edff97')):
@@ -4228,6 +4437,21 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
         old_b = bytes.fromhex(old_hex)
         assert getva(va, len(old_b)) == old_b, (
             f'CSND cadence patch @ {va:#x}: {getva(va, len(old_b)).hex()} != {old_hex}'
+        )
+        putva(va, bytes.fromhex(new_hex))
+
+    # RAW Video My Menu Table-2 fix: prevent MID 30 (0x1e, RAW FPS) and MID 32 (0x20, RAW Res)
+    # from mapping to dormant Still Quality/Size virtual IDs 0x592/0x593, and auto-heal NVRAM.
+    raw_mymenu_patches = (
+        (0x03eab91c, '92050000', '1e000000'),
+        (0x03eab92c, '93050000', '20000000'),
+        (0x01c0cb98, '00740011', 'c0038052'),
+        (0x01c0cbd8, '007c0011', '00048052'),
+    )
+    for va, old_hex, new_hex in raw_mymenu_patches:
+        old_b = bytes.fromhex(old_hex)
+        assert getva(va, len(old_b)) == old_b, (
+            f'RAW My Menu patch @ {va:#x}: {getva(va, len(old_b)).hex()} != {old_hex}'
         )
         putva(va, bytes.fromhex(new_hex))
 
@@ -4271,11 +4495,43 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
         (0x01c0df90, 'c3668552', 'k32_item_text_raw_hook', False),
         (0x01c10a34, 'fd7bbba9', 'k32_item_grid_r8_hook', False),
         (0x01c10b34, 'fd7bbba9', 'k32_item_grid_r9_hook', False),
+        # CinemaDNG .SRAW v3 WB metadata fix (+0 B PH[26]): SRAW header & FRM3 entry wrappers for wb_ab/wb_gm
+        (t['orig_cdng_sraw_build_file_header'], 'ffc301d1', 'cdng_wb_sraw_hdr_entry_hook', False),
+        (t['orig_cdng_sraw_build_frm3'], 'fe6fbba9', 'cdng_wb_sraw_frm3_entry_hook', False),
+        # Custom Aspect Playback Trimming Fix (Issue #144, trim_aspect_ap.c)
+        (0x02384a64, 'fd7bbba9', 'trim_compute_base_size_hook', False),
+        (0x02384358, 'fd7bbca9', 'trim_init_trim_aspect_hook', False),
+        (0x0238441c, 'fd7bbda9', 'trim_get_min_zoom_hook', False),
+        (0x02384fe0, '042443b9', 'trim_init_crop_box_hook', False),
+        # Post-REC RAW Thumbnail: hook 4-byte `ret` at cdng_on_clip_finished_hook
+        (t['cdng_on_clip_finished_hook'], 'c0035fd6', 'raw_thumb_on_clip_finished_hook', False),
+        # Method 37: SA07 Hardware Dictionary AI Subject Recognition (sa07_af_ap.c -> /usr/lib/libaf.so)
+        (0x017379b0, '64e9ff17', 'sa07_af_boot_init',        False),
+        (0x01c15c18, '56c8ff97', 'sa07_af_display_hook',     True),
+        (0x01c17668, 'fa91d214', 'sa07_af_ui_to_raw_hook',   False),
+        (0x0222122c, '0147e497', 'sa07_af_ctrl_select_hook', True),
+        (0x01f02684, 'fd7bbda9', 'sa07_af_ui_notify_hook',   False),
+        (0x0242f2d4, '00008012', 'sa07_af_fn_icon_hook',     False),
+        (0x0242f454, '00008012', 'sa07_af_osd_icon_hook',    False),
+        (0x02e2f0f8, 'fd7bbda9', 'sa07_af_sw_get_hook',      False),
+        (0x02e35ee8, 'fd7bb7a9', 'sa07_af_sw_set_hook',      False),
+        # Linked RAW Folder Delete: 2 BL hooks around mpr::Delete + completion wait
+        (0x03626020, '7cbc8397', 'raw_thumb_pre_delete_hook', True),
+        (0x03626030, 'e90eff97', 'raw_thumb_post_delete_wait_hook', True),
     ]
     for pc, exp_hex, sym_name, link in raw_branch_hooks:
         actual = getva(pc, 4)
         assert actual == bytes.fromhex(exp_hex), f'Raw hook @ {pc:#x}: {actual.hex()} != {exp_hex}'
         putva(pc, encode_branch(pc, syms[sym_name], link))
+
+    # DMM 0x62A double-allocation deadlock fix (+0 B PH[26]): redirect PH[26] ap_util_ensure_dmm62a
+    # entry -> s1c_dmm62a_open_safe so EVERY DMM 0x62A open/close path shares g_s1c_dmm62a_lock.
+    dmm62a_ensure_va = t['orig_ap_util_ensure_dmm62a']
+    w_dmm_head = struct.unpack('<I', getva(dmm62a_ensure_va, 4))[0]
+    w_dmm_tail = struct.unpack('<I', getva(dmm62a_ensure_va + 0x1c, 4))[0]
+    assert (w_dmm_head & 0x9f00001f) == 0x90000008, f'ap_util_ensure_dmm62a[0] not adrp x8: {w_dmm_head:#x}'
+    assert decode_branch_target(w_dmm_tail, dmm62a_ensure_va + 0x1c) == 0x0313a1b8
+    putva(dmm62a_ensure_va, encode_branch(dmm62a_ensure_va, syms['s1c_dmm62a_open_safe'], False))
 
     # Build-time assert all 17 MID 34 title SIDs in cdng_menu_hooks.c match
     # live MenuDB table 0x9382de0 (stride 0x80), PH[26] og_movie_register.titles (uint32_t[8]), 5658 & 5659.
@@ -4437,7 +4693,7 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
         0x560c110 + 8085 * 24: (0x294ff0c, 'cine_ei_avail_lt_13', True),
         0x560c110 + 8086 * 24: (0x294ff0c, 'cine_ei_avail_lt_13', True),
         0x560c110 + 8087 * 24: (0x294ff0c, 'cine_ei_avail_lt_13', True),
-        # Expand option_cache RELA 0x5a12a28 off PH[27] (0..5655) -> PH[29] k32_option_cache (0..5661)
+        # Expand option_cache RELA 0x5a12a28 off PH[27] -> PH[29] k32_option_cache (0..6031 for SA07)
         0x5a12a28: (t['port_option_cache'], 'k32_option_cache', True),
     }
     # Static-VA .rela.dyn updates (r_offset -> (expected_old_addend, new_addend, also_patch_slot))
@@ -4579,6 +4835,31 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
         'cine_ei_enabled': True,
         'k32_100p_enabled': True,
         's35_4k_32_enabled': True,
+        'trim_aspect_fix_enabled': True,
+        'raw_thumb_enabled': True,
+        'raw_thumb_linked_delete_enabled': True,
+        'sa07_af_enabled': True,
+        'sa07_af_hooks': {
+            'boot_init': '0x17379b0',
+            'display_layout': '0x1c15c18',
+            'ui_to_raw': '0x1c17668',
+            'ctrl_select': '0x222122c',
+            'ui_notify': '0x1f02684',
+            'fn_icon': '0x242f2d4',
+            'osd_icon': '0x242f454',
+            'sw_get': '0x2e2f0f8',
+            'sw_set': '0x2e35ee8',
+        },
+        'cdng_clip_finished_hook': {
+            'fn': hex(chain['cdng_clip_finished_site'][1]),
+            'bl': hex(chain['cdng_clip_finished_site'][0]),
+            'hook': 'raw_thumb_on_clip_finished_hook',
+            'op': 'B',
+        },
+        'raw_thumb_linked_delete_hooks': [
+            {'pc': '0x3626020', 'orig_va': '0x1715210', 'hook': 'raw_thumb_pre_delete_hook', 'op': 'BL'},
+            {'pc': '0x3626030', 'orig_va': '0x35e9bd4', 'hook': 'raw_thumb_post_delete_wait_hook', 'op': 'BL'},
+        ],
         'rela_dyn_count': len(oldrel) // 24,
         'main_chain_targets': {k: hex(v) for k, v in sorted(t.items())},
         'mpr_cb_hook_pcs': [hex(pc) for pc in chain['mpr_cb_sites']],
@@ -4628,13 +4909,20 @@ def patch_appfw(code: bytes, bss_sz: int, syms: dict[str, int], raw: bytes, chai
             {'va': hex(va), 'orig': old_hex, 'patched': new_hex}
             for va, old_hex, new_hex in csnd_cadence_patches
         ],
+        'raw_mymenu_patches': [
+            {'va': hex(va), 'orig': old_hex, 'patched': new_hex}
+            for va, old_hex, new_hex in raw_mymenu_patches
+        ],
         'symbols': {k: hex(v) for k, v in sorted(syms.items()) if k.startswith((
+            's1c_dmm62a_',
             'usb_', 'g_usb_', 'wfm2_', 'g_wfm2_', 'hsb_', 'cdng_', 'g_cdng_',
             'log_profile_', 'g_lp_', 'me_dbl_', 'g_me', 'g_ghost', 'g_banner',
             'lenswb_', 'g_lwb', 'blbt_', 'g_blbt',
             'sq_', 'g_sq_', 'ltc_', 'g_ltc', 'drec_', 'g_drec',
             'shutter_angle_', 'big6_', 'frame_guides_',
-            'cine_ei_', 'g_cine_ei', 'k32_', 'g_k32', 's35_',
+            'cine_ei_', 'g_cine_ei', 'k32_', 'g_k32', 's35_', 'g_s35', 'trim_',
+            'raw_thumb_', 'g_rt', 'g_rec_busy_local',
+            'sa07_', 'g_sa07_',
         ))},
     }
 

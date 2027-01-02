@@ -1,0 +1,39 @@
+Sony ILCE-7M4 (A7M4) SA07 Custom AF Subject Model Plugin (`libaf.so`)
+======================================================================
+
+This directory contains code ported from:
+  xcsilent/a7iv-video-extensions
+  https://github.com/xcsilent/a7iv-video-extensions
+  Commit: 9afeaf8b0435b80edbe1807e1e435638ff3218be1e0c3228dfcba6bc18604b5f
+  License: Apache License, Version 2.0 (see LICENSE in this directory)
+
+Ported files:
+  - include/af_abi.h          (from src/abi/af_abi.h)
+  - include/raw_bridge_abi.h  (from src/abi/raw_bridge_abi.h)
+  - include/a7iv_plugin_abi.h (from src/plugin_loader/include/a7iv_plugin_abi.h)
+  - include/a7iv_sony_menu.h  (from src/plugin_loader/include/a7iv_sony_menu.h)
+  - src/af_core.c             (from src/af_plugin/src/af_core.c)
+
+Modifications made in this port (Apache-2.0 Section 4(b)):
+  - src/af_core.c:
+      * Replaced the `appfw_base + A7IV_AP_EXT_STATE_OFFSET == 1u` readiness
+        check in `a7iv_plugin_init()` with a bridge-magic check
+        (`bridge->magic == A7IV_AP_RAW_BRIDGE_MAGIC`) so `libaf.so` integrates
+        cleanly with Stage 1C `PH[28]` (`ap/sa07_af_ap.c`) without requiring
+        upstream's `ext_state` BSS block at `0x08F60000`.
+      * Scoped `af_on_layout()` injection strictly to Focus tab (`tab_type == 4`)
+        and Subject Detection group (`A7IV_AF_STOCK_SUBJ_GRP_ID`) to avoid
+        collisions when Subject Detection (525) is registered in My Menu.
+      * Added `af_on_power_off()` (published on `bridge->on_power_off`) and
+        serialized synchronous UI-thread import against background worker jobs
+        so Warm Suspend drains in-flight `/cert/af` operations cleanly.
+      * Unified the memory-card `.afm` import directory to root `/AFM` across
+        both CFexpress Type A (Slot 1) and SD cards (Slot 1 / Slot 2) in both
+        FAT32 and exFAT, with ASCII case-insensitive `/cert/af` filename
+        matching (`af_streq_ci`) for cross-card SFN/LFN consistency.
+  - Added `ap/sa07_af_ap.c` (Stage 1C `PH[28]` bridge with zero CP changes,
+    9 AP hooks, Screen 749 cursor fallback, and graceful stock fallback) and
+    `build_sa07_af.py` to cross-compile `libaf.so` via Zig 0.14+
+    (`aarch64-linux-gnu.2.17`, `-mcpu=cortex_a35`, `-mno-outline-atomics`) with
+    strict Capstone ISA (0 LSE, 0 RCPC) and ELF (`GLIBC <= 2.25`, zero
+    `.init_array`/`.fini_array`, single export `a7iv_plugin_init`) audits.

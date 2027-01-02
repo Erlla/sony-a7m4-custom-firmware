@@ -1,7 +1,7 @@
 /*
  * me_dbl_ap.c — Freestanding AArch64 Double Exposure Controller for A7M4 Stage 1C
  *
- * Lives in Stage 1C `PH[28]` RX (`0x09400000`) / `PH[29]` RW (`0x09440000`).
+ * Lives in Stage 1C `PH[28]` RX (`0x09400000`) / `PH[29]` RW (`0x09420000`).
  * Zero `.data`, zero static pointer arrays in `.rodata`, zero dynamic relocations,
  * zero LSE atomics, zero FP/SIMD instructions (`-mgeneral-regs-only`).
  */
@@ -13,7 +13,7 @@
 #include <stdint.h>
 
 /* =========================================================================
- * 1. External Bindings (resolved via build_usb_ssd_ap_uxc.py linker script; zero GOT)
+ * 1. External Bindings (resolved via build_stage1c.py linker script; zero GOT)
  * ========================================================================= */
 #pragma GCC visibility push(hidden)
 
@@ -43,7 +43,7 @@ extern volatile uint32_t        me_stock_system_mode_val;           /* 0x07FDB4B
 
 extern uint8_t  me_dbl_menu_01f3_leaf_va;                                   /* 0x05910f28 */
 
-/* Chained Stage 1C / Stage 2 targets (bound in build_usb_ssd_ap_uxc.py) */
+/* Chained Stage 1C / Stage 2 targets (bound in build_stage1c.py) */
 extern uint32_t prev_me_is_item_disabled_direct(void *menu_db, uint32_t pub_id);
 extern void     prev_me_inhibit_caution_get_data(void *mgr, void *arg1, void *out_buf);
 extern void     prev_me_inhibit_caution_clear(void *mgr, uint32_t id);
@@ -56,6 +56,9 @@ extern void     prev_me_power_on_run(void *seq);
 extern void     prev_me_power_off_cancel_run(void *seq);
 extern int      blbt_is_enabled(void);
 extern void     blbt_force_disable_for_me_dbl(void);
+extern void     raw_thumb_quiesce_for_power_off(void);
+extern void     raw_thumb_resume_from_power_off(void);
+extern void     sa07_af_quiesce_for_power_off(void);
 
 #pragma GCC visibility pop
 
@@ -138,7 +141,7 @@ extern void     blbt_force_disable_for_me_dbl(void);
 
 #define ME_SID_EMPTY             0x0200a003u
 #define ME_RING_CAP              16u
-#define ME_IO_CHUNK_BYTES        (64u * 1024u)
+#define ME_IO_CHUNK_BYTES        (4u * 1024u)
 #define ME_IO_MMAP_BYTES         (512u * 1024u)
 
 #define ME_DBL_CAUTION_NONE       0u
@@ -293,8 +296,7 @@ typedef enum {
     ME_EVT_STILL_WRITE  = 1,
     ME_EVT_MANUAL_BLEND = 2,
     ME_EVT_RECOVER_ON   = 3,
-    ME_EVT_DISARM       = 4,
-    ME_EVT_CLEAR_SHOT1  = 5
+    ME_EVT_DISARM       = 4
 } me_evt_kind_t;
 
 typedef struct {
@@ -321,8 +323,8 @@ typedef struct {
     volatile uint32_t worker_started;
     volatile uint32_t wake_seq;
     volatile uint32_t rpc_seq;
-    volatile uint32_t suspending;       /* 1 during Warm Suspend quiesce */
-    volatile uint32_t worker_busy;      /* 1 while worker is executing a job */
+    volatile uint32_t suspending;       /* [H14] 1 during Warm Suspend quiesce */
+    volatile uint32_t worker_busy;      /* [H14] 1 while worker is executing a job */
     still_write_cb_fn orig_still_write_cb;
 
     /* Lock-free ring buffer (16 slots) */
@@ -858,7 +860,7 @@ static uint32_t me_read_mem_available_kb(void) {
     long r;
     do {
         r = me_sys3(ME_NR_READ, fd, (long)buf, (long)(sizeof(buf) - 1u));
-    } while (r == -4L); /* EINTR retry */
+    } while (r == -4L); /* [L7] EINTR retry */
     (void)me_sys1(ME_NR_CLOSE, fd);
     if (r <= 0L) return 0u;
     buf[r] = '\0';
@@ -929,7 +931,7 @@ static int me_fsys_validate_jpeg(const char *fsys_path, uint32_t *out_size) {
 
 /* Acquire a transient 4 KiB-aligned 512 KiB anonymous mmap I/O buffer (0 B permanent
  * PH[29] BSS growth; 8x fewer PrFILE2 Fsys_Read/Write & VFS syscalls). Automatically
- * falls back to static 64 KiB g_me.io_buf if mmap fails under memory pressure. */
+ * falls back to static 4 KiB g_me.io_buf if mmap fails under memory pressure. */
 static uint8_t *me_io_buf_acquire(uint32_t *out_chunk_sz) {
     long p = me_sys6(ME_NR_MMAP, 0L, (long)ME_IO_MMAP_BYTES,
                      ME_PROT_RW, ME_MAP_PRIV_ANON, -1L, 0L);
@@ -972,7 +974,7 @@ static int me_copy_fsys_to_vfs(const char *fsys_path, const char *vfs_path, uint
         uint32_t off = 0u;
         while (off < (uint32_t)n) {
             long w = me_sys3(ME_NR_WRITE, fd, (long)(io_buf + off), (long)((uint32_t)n - off));
-            if (w == -4L) continue; /* EINTR retry */
+            if (w == -4L) continue; /* [L7] EINTR retry */
             if (w <= 0L) { ok = 0; break; }
             off += (uint32_t)w;
         }
@@ -1013,7 +1015,7 @@ static int me_copy_vfs_to_fsys_atomic(const char *vfs_path, const char *dir_pref
     int ok = 1;
     for (;;) {
         long n = me_sys3(ME_NR_READ, fd, (long)io_buf, (long)chunk_sz);
-        if (n == -4L) continue; /* EINTR retry */
+        if (n == -4L) continue; /* [L7] EINTR retry */
         if (n < 0L) { ok = 0; break; }
         if (n == 0L) break;
         uint32_t off = 0u;
@@ -1159,7 +1161,7 @@ static int me_rpc_call(const me_dbl_req_t *req, me_dbl_resp_t *resp) {
     size_t wdone = 0u;
     while (wdone < sizeof(*req)) {
         long w = me_sys3(ME_NR_WRITE, fd, (long)(wptr + wdone), (long)(sizeof(*req) - wdone));
-        if (w == -4L) continue; /* EINTR retry */
+        if (w == -4L) continue; /* [L7] EINTR retry */
         if (w <= 0L) {
             (void)me_sys1(ME_NR_CLOSE, fd);
             return (int)ME_DBL_ERR_IO;
@@ -1425,7 +1427,7 @@ static int me_run_blend_pair(uint32_t media_id, const char *path1, const char *p
     }
 
     /* Allocate next unused consecutive DCF file number in Shot #2's folder;
-     * If current folder reached 9999 (or has no free slot), roll over to next DCF folder (100..999). */
+     * [L8] if current folder reached 9999 (or has no free slot), roll over to next DCF folder (100..999). */
     uint32_t out_num = 0u;
     char final_base[32];
     char final_path[ME_DBL_PATH_MAX];
@@ -1569,7 +1571,7 @@ static void me_clear_shot1_async(void) {
 
 /* Lock-free callback/UI-safe burst suppression helper: marks burst_suppressed=1 and,
  * if a Shot #1 base frame was armed, clears its state immediately and queues ONE
- * ME_EVT_CLEAR_SHOT1 to release ghost mmap buffers & unlink /setting/ghost8.on. */
+ * ME_EVT_DISARM (with disarm_pending fallback) to release ghost mmap buffers & unlink ghost8.on. */
 static void me_suppress_for_burst_async(void) {
     __atomic_store_n(&g_me.burst_suppressed, 1u, __ATOMIC_RELEASE);
     me_clear_shot1_async();
@@ -1749,7 +1751,7 @@ static void me_handle_recover_ghost_on(uint32_t cap_gen) {
         me_clear_shot1_worker();
         return;
     }
-    /* Never recover Shot #1 ghost if still format is non-JPEG (RAW-only/HEIF) or BULB Timer is active! */
+    /* [H12] Never recover Shot #1 ghost if still format is non-JPEG (RAW-only/HEIF) or BULB Timer is active! */
     if (!me_dbl_is_still_format_jpeg_capable() || blbt_is_enabled()) {
         me_clear_shot1_worker();
         return;
@@ -1818,7 +1820,7 @@ static void me_handle_disarm_evt(uint32_t disarm_gen) {
 
 __attribute__((visibility("default")))
 int me_dbl_worker_process_one(void) {
-    /* Dekker SEQ_CST handshake with me_dbl_quiesce_for_power_off():
+    /* [H14] Dekker SEQ_CST handshake with me_dbl_quiesce_for_power_off():
      * never start a new PrFILE2 / sidb::Flush / RPC job while Warm Suspend is active! */
     if (__atomic_load_n(&g_me.suspending, __ATOMIC_SEQ_CST) != 0u)
         return 0;
@@ -1852,11 +1854,6 @@ int me_dbl_worker_process_one(void) {
         break;
     case ME_EVT_DISARM:
         me_handle_disarm_evt(it.uid1);
-        break;
-    case ME_EVT_CLEAR_SHOT1:
-        /* Transition into Continuous Shooting or non-JPEG format: clear stale Shot #1 & ghost
-         * buffers while preserving g_me.mode, /setting/me_dbl.dat, and g_ghost.armed. */
-        me_clear_shot1_worker();
         break;
     default:
         break;
@@ -1926,7 +1923,7 @@ static void me_dbl_still_write_finished_impl(void *param) {
         return;
     }
     __atomic_store_n(&g_me.burst_suppressed, 0u, __ATOMIC_RELEASE);
-    /* Non-JPEG format or Bulb Timer guard: discard armed Shot #1 & skip queueing. */
+    /* [H12] Non-JPEG format or Bulb Timer guard: discard armed Shot #1 & skip queueing. */
     if (!me_dbl_is_still_format_jpeg_capable() || blbt_is_enabled()) {
         me_clear_shot1_async();
         return;
@@ -2065,7 +2062,7 @@ void me_dbl_inhibit_caution_clear_hook(void *mgr, uint32_t id) {
 /* =========================================================================
  * 13. Chained Lifecycle, Input (Long-Press Trash) & Playback Hooks
  * ========================================================================= */
-/* Scan slots[3] -> slots[0] and return the HIGHEST non-zero overlay SID
+/* [H13] Scan slots[3] -> slots[0] and return the HIGHEST non-zero overlay SID
  * (matching me_dbl_ghost.c) so Delete Confirm / Caution / Fn overlays over Playback
  * (slots[0]=0x0f5, slots[1..3]=overlay) are NEVER intercepted by long-press Trash! */
 static uint32_t me_ap_screen_mgr_top_sid(const void *screen_mgr) {
@@ -2103,7 +2100,7 @@ int32_t me_dbl_ap_draw_fb_hook(void *gfxeng) {
             if (__atomic_load_n(&g_me.burst_suppressed, __ATOMIC_ACQUIRE) != 0u) {
                 __atomic_store_n(&g_me.burst_suppressed, 0u, __ATOMIC_RELEASE);
             }
-            /* Clear armed Shot #1 & hide Ghost immediately when RAW-only / HEIF / Bulb Timer active */
+            /* [H12] Clear armed Shot #1 & hide Ghost immediately when RAW-only / HEIF / Bulb Timer active */
             if (!me_dbl_is_still_format_jpeg_capable() || blbt_is_enabled()) {
                 me_clear_shot1_async();
             }
@@ -2231,7 +2228,7 @@ int me_dbl_mpr_pb_stop_hook(const void *param) {
     return me_plt_mpr_pb_stop(param);
 }
 
-/* Bounded Warm-Suspend quiesce (up to 4000 ms) waiting for any in-flight
+/* [H14] Bounded Warm-Suspend quiesce (up to 4000 ms) waiting for any in-flight
  * me_dbl_worker_main blend / PrFILE2 write / sidb::Flush to finish cleanly before USB-SSD
  * teardown or STR. Idempotent: invoked both by usb_power_off_run_hook and me_dbl_power_off_run_hook. */
 __attribute__((visibility("default")))
@@ -2242,6 +2239,8 @@ void me_dbl_quiesce_for_power_off(void) {
             break;
         me_sleep_ms(10u);
     }
+    raw_thumb_quiesce_for_power_off();
+    sa07_af_quiesce_for_power_off();
 }
 
 static void me_dbl_resume_from_power_off(void) {
@@ -2252,6 +2251,7 @@ static void me_dbl_resume_from_power_off(void) {
         me_dbl_cfg_is_dirty()) {
         me_wake_worker();
     }
+    raw_thumb_resume_from_power_off();
 }
 
 __attribute__((visibility("default")))

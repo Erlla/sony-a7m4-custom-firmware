@@ -30,6 +30,8 @@ extern "C" {
 #define ME_DBL_STAGE_IN2       "/tmp_wbshd/me_in2.jpg"
 #define ME_DBL_STAGE_OUT       "/tmp_wbshd/me_out.jpg"
 #define ME_DBL_GHOST_BIN       "/tmp_wbshd/me_dbl_ghost.bin"
+#define ME_DBL_RAW_THUMB_IN    "/tmp_wbshd/raw_thumb_in.bin"
+#define ME_DBL_RAW_THUMB_OUT   "/tmp_wbshd/raw_thumb_out.jpg"
 
 #define ME_DBL_CFG_PATH        "/setting/me_dbl.dat"
 #define ME_DBL_GHOST_ON_PATH   "/setting/ghost8.on"
@@ -77,13 +79,15 @@ static inline uint32_t me_dbl_rot_to_plane(uint32_t rot) {
 /* Little-endian 4CC: 'M','E','D','1' in memory */
 #define ME_DBL_RPC_MAGIC        0x3144454Du
 #define ME_DBL_RPC_VERSION      1u
-#define ME_DBL_PATH_MAX         256u
-#define ME_DBL_DEFAULT_QUALITY  95u
+#define ME_DBL_PATH_MAX                256u
+#define ME_DBL_DEFAULT_QUALITY         95u
+#define ME_DBL_RAW_THUMB_DEFAULT_QUALITY 88u
 
 enum me_dbl_op {
     ME_DBL_OP_PING         = 1,
     ME_DBL_OP_RENDER_GHOST = 2,
-    ME_DBL_OP_BLEND_2SHOT  = 3
+    ME_DBL_OP_BLEND_2SHOT  = 3,
+    ME_DBL_OP_RAW_THUMB    = 4
 };
 
 /* Flags for OP_RENDER_GHOST (`req.flags`) */
@@ -101,6 +105,12 @@ enum me_dbl_op {
 #define ME_DBL_BFLAG_NO_EXIF       0x00000001u /* Omit EXIF/ICC copy (minimal JFIF output) */
 #define ME_DBL_BFLAG_SUBSAMPLE_444 0x00000002u /* Encode output as 4:4:4 instead of Sony-native 4:2:2 */
 #define ME_DBL_BFLAG_SINGLE_THREAD 0x00000004u /* Force single-threaded decode/blend (diagnostic/test) */
+
+/* Flags for OP_RAW_THUMB (`req.flags`) */
+#define ME_DBL_RTFLAG_NONE          0x00000000u /* Default: auto 1280x854/720, Q88, HUD bars, EXIF+160x120 IFD1 */
+#define ME_DBL_RTFLAG_NO_HUD        0x00000001u /* Omit top/bottom HUD info bars (diagnostic/test) */
+#define ME_DBL_RTFLAG_NO_EXIF       0x00000002u /* Omit EXIF APP1 / IFD1 thumbnail */
+#define ME_DBL_RTFLAG_SUBSAMPLE_444 0x00000004u /* Encode output as 4:4:4 instead of Sony-native 4:2:2 */
 
 /* Response detail flags (`resp.flags`) */
 #define ME_DBL_RFLAG_EXIF_COPIED   0x01u
@@ -215,11 +225,108 @@ typedef struct __attribute__((packed, aligned(4))) me_dbl_ghost_hdr {
     uint32_t reserved[5];   /* +0x2c..+0x3f: 0 */
 } me_dbl_ghost_hdr_t;       /* 0x40 = 64 bytes */
 
+/* =========================================================================
+ * 6. RAW Video Thumbnail Input Format (`/tmp_wbshd/raw_thumb_in.bin`)
+ *
+ * File layout:
+ *   [0x0000 .. 0x00FF] me_dbl_raw_thumb_hdr_t (256 bytes, LE, naturally aligned)
+ *   [0x0100 .. EOF]    `sampled_tile_rows` consecutive 2-row Bayer strips, each
+ *                      `tile_row_stride_bytes` bytes long, uniformly stride-sampled
+ *                      across the active vertical span [crop_y, crop_y + active_h):
+ *                        - raw_fmt == 6  (RDC6 .SRAW): 128 B/tile (64x2 px),
+ *                          `tile_row_stride_bytes == canvas_w * 2` (canvas_w % 64 == 0).
+ *                        - raw_fmt == 0  (DNG12 .DNG): CinemaDNG 1.4 12-bit MSB-first
+ *                          packed raster, 2 consecutive rows of `tile_row_stride_bytes / 2`
+ *                          bytes each (min `active_w * 3 / 2` per row -> `active_w * 3`).
+ *                        - raw_fmt == 1  (DNG16 .DNG): 16-bit LE uncompressed raster,
+ *                          2 consecutive rows of `tile_row_stride_bytes / 2` bytes each.
+ *                        - raw_fmt == 16 (RAW16 B2R .SRAW): 2x2 RGGB quad interleaved
+ *                          16-bit LE, `tile_row_stride_bytes >= canvas_w * 4`.
+ *
+ * RPC usage (`ME_DBL_OP_RAW_THUMB = 4`):
+ *   - req.path1    = "/tmp_wbshd/raw_thumb_in.bin"
+ *   - req.path2    = "" (unused)
+ *   - req.out_path = "/tmp_wbshd/raw_thumb_out.jpg"
+ *   - req.quality  = 1..100 (0 -> ME_DBL_RAW_THUMB_DEFAULT_QUALITY = 88)
+ *   - req.flags    = ME_DBL_RTFLAG_* (0 = default)
+ * ========================================================================= */
+/* Little-endian 4CC: 'M','R','T','1' in memory */
+#define ME_DBL_RAW_THUMB_MAGIC     0x3154524Du
+#define ME_DBL_RAW_THUMB_VERSION   1u
+#define ME_DBL_RAW_THUMB_HDR_BYTES 256u
+
+enum me_dbl_raw_fmt {
+    ME_DBL_RAW_FMT_DNG12     = 0u,  /* CinemaDNG 12-bit MSB-first packed raster */
+    ME_DBL_RAW_FMT_DNG16     = 1u,  /* 16-bit LE uncompressed raster */
+    ME_DBL_RAW_FMT_RDC6      = 6u,  /* Sony RDC6 128 B/tile (64x2 px) .SRAW */
+    ME_DBL_RAW_FMT_RAW16_B2R = 16u  /* Sony RAW16 2x2 RGGB B2R interleaved .SRAW */
+};
+
+/* Slot / storage flags (`hdr.slot_flags`) */
+#define ME_DBL_RTSLOT_SLOT1        0x01u
+#define ME_DBL_RTSLOT_SLOT2        0x02u
+#define ME_DBL_RTSLOT_USB_SSD      0x04u
+
+/* Optional EXIF detail flags (`hdr.exif_flags`) */
+#define ME_DBL_RTEXIF_EV_VALID     0x01u
+#define ME_DBL_RTEXIF_WB_VALID     0x02u
+
+typedef struct __attribute__((packed, aligned(4))) me_dbl_raw_thumb_hdr {
+    uint32_t magic;                 /* +0x00: ME_DBL_RAW_THUMB_MAGIC ('MRT1') */
+    uint16_t version;               /* +0x04: ME_DBL_RAW_THUMB_VERSION (1) */
+    uint16_t raw_fmt;               /* +0x06: enum me_dbl_raw_fmt (0, 1, 6, 16) */
+    uint16_t canvas_w;              /* +0x08: coded width (e.g. 2368, 7040; DNG = active_w) */
+    uint16_t canvas_h;              /* +0x0a: coded height (e.g. 1322, 4680; DNG = active_h) */
+    uint16_t active_w;              /* +0x0c: active Bayer width (even; e.g. 2334, 7008) */
+    uint16_t active_h;              /* +0x0e: active Bayer height (even; e.g. 1314, 4672) */
+    uint16_t crop_x;                /* +0x10: even X offset into coded strip (RDC6: 2/6/12; DNG: 0) */
+    uint16_t crop_y;                /* +0x12: even Y offset in full frame (metadata reference) */
+    uint16_t sampled_tile_rows;     /* +0x14: count of sampled 2-row strips at offset 0x100 */
+    uint16_t bit_shift;             /* +0x16: right-shift from 14-bit domain (0=14/16b, 2=12b DNG) */
+    uint32_t tile_row_stride_bytes; /* +0x18: exact byte stride per 2-row strip in file */
+    uint32_t fps_num;               /* +0x1c: e.g. 25000, 24000, 30000, 50000, 60000 */
+    uint32_t fps_den;               /* +0x20: e.g. 1000, 1001 */
+    uint32_t frames_written;        /* +0x24: total frames written in clip */
+    uint32_t frames_dropped;        /* +0x28: dropped frame count (0 = healthy [OK]) */
+    uint32_t rec_elapsed_ms;        /* +0x2c: recording duration in milliseconds */
+    uint16_t wb_kelvin;             /* +0x30: white balance Kelvin (e.g. 5600; 0 = omit) */
+    int8_t   wb_ab;                 /* +0x32: WB Amber-Blue shift */
+    int8_t   wb_gm;                 /* +0x33: WB Green-Magenta shift */
+    uint8_t  res_id;                /* +0x34: CDNG_RES_* (0..5, 6=S35 4K 3:2, 0xFF=auto) */
+    uint8_t  slot_flags;            /* +0x35: ME_DBL_RTSLOT_* bitmask */
+    uint16_t black_level_override;  /* +0x36: 0 = auto (512 RDC6 / 512>>shift DNG), else explicit */
+    uint32_t clip_index;            /* +0x38: numeric clip index (e.g. 4 for C0004.SRAW) */
+    char     clip_label[24];        /* +0x3c..+0x53: NUL-terminated label (e.g. "C0004.SRAW") */
+    uint16_t year;                  /* +0x54: EXIF RTC year (e.g. 2027; 0 = omit DateTime) */
+    uint8_t  month;                 /* +0x56: 1..12 */
+    uint8_t  day;                   /* +0x57: 1..31 */
+    uint8_t  hour;                  /* +0x58: 0..23 */
+    uint8_t  minute;                /* +0x59: 0..59 */
+    uint8_t  second;                /* +0x5a: 0..59 */
+    uint8_t  wb_mode;               /* +0x5b: EXIF 0xA403 (0=Auto, 1=Manual; use exif_flags bit1) */
+    uint32_t iso;                   /* +0x5c: EXIF ISO sensitivity (0 = omit) */
+    uint32_t shutter_num;           /* +0x60: EXIF ExposureTime numerator (0 = omit) */
+    uint32_t shutter_den;           /* +0x64: EXIF ExposureTime denominator (0 = omit) */
+    uint32_t fnum_num;              /* +0x68: EXIF FNumber numerator (0 = omit) */
+    uint32_t fnum_den;              /* +0x6c: EXIF FNumber denominator (0 = omit) */
+    uint16_t focal_mm_x10;          /* +0x70: EXIF FocalLength * 10 (e.g. 500 = 50.0mm; 0 = omit) */
+    uint16_t focal_35mm;            /* +0x72: EXIF FocalLengthIn35mmFilm (0 = omit) */
+    int16_t  ev_bias_x10;           /* +0x74: EXIF ExposureBiasValue * 10 (valid if exif_flags bit0) */
+    uint8_t  exp_program;           /* +0x76: EXIF ExposureProgram (0 = omit) */
+    uint8_t  exif_flags;            /* +0x77: ME_DBL_RTEXIF_* */
+    char     lens_name[64];         /* +0x78..+0xb7: NUL-terminated LensModel string */
+    uint64_t clip_uid;              /* +0xb8..+0xbf: .SRAW 64-bit unique clip UID (header +364) */
+    char     raw_dir_rel[32];       /* +0xc0..+0xdf: canonical drive-relative dir ("SONY_RAW/CDNGxxxx") */
+    char     dng_sig[24];           /* +0xe0..+0xf7: .DNG identity sig ("YYYYMMDDHHMMSS_frames") */
+    uint32_t reserved[2];           /* +0xf8..+0xff: 0 (reserved for future extensions) */
+} me_dbl_raw_thumb_hdr_t;           /* 0x100 = 256 bytes */
+
 /* Compile-time layout assertions (C99-compatible) */
 typedef char me_dbl_assert_req_size[sizeof(me_dbl_req_t) == 800u ? 1 : -1];
 typedef char me_dbl_assert_resp_size[sizeof(me_dbl_resp_t) == 64u ? 1 : -1];
 typedef char me_dbl_assert_ghost_hdr_size[sizeof(me_dbl_ghost_hdr_t) == 64u ? 1 : -1];
 typedef char me_dbl_assert_ghost_total[ME_DBL_GHOST_TOTAL_BYTES == 1843264u ? 1 : -1];
+typedef char me_dbl_assert_raw_thumb_hdr_size[sizeof(me_dbl_raw_thumb_hdr_t) == 256u ? 1 : -1];
 
 #ifdef __cplusplus
 }

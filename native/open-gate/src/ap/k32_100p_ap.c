@@ -1,5 +1,5 @@
 /*
- * k32_100p_ap.c — Stage 1C PH[28] Dual Extended-HS AP Subsystem:
+ * k32_100p_ap.c — Stage 1C PH[28] Dual Extended-HS AP Subsystem (v6.99):
  *   - OG_32K_100P  =  9u (alias 5658, raw 0x80000009, dis 0xffef, tag 0xAC, PAL 100p, 3200x1792)
  *   - OG_S35_4K_32 = 10u (alias 5659, raw 0x8000000a, dis 0xffee, tag 0xAB, PAL  50p, 3840x2560 3:2)
  *
@@ -7,9 +7,9 @@
  * with +0 B PH[26] growth:
  *   1. Native 24th & 25th MID 34 File Format rows cloned from XAVC HS 4K (136) right after 5651
  *      (both PAL-only, Proxy OFF, S&Q/RAW excluded, Photo-DirectREC supported for normal Still dial,
- *      APS-C forced OFF on wire & locked in MID 175), plus expanded k32_option_cache[5662 * 24] in PH[29] BSS (repoints RELA
- *      0x5a12a28 so aliases 5658 & 5659 never overflow PH[27]'s 5656-entry og_native_option_cache).
- *   2. Exact shared ABI with CP / AV-CAM / libmpr.so:
+ *      APS-C forced OFF on wire & locked in MID 175), plus expanded k32_option_cache[6032 * 24] in PH[29] BSS (repoints RELA
+ *      0x5a12a28 so aliases 5658..6018 never overflow PH[27]'s 5656-entry og_native_option_cache).
+ *   2. Exact shared ABI with Track A (@v699-s35-cp-av-mpr):
  *      - Mode IDs = OG_32K_100P (9u) & OG_S35_4K_32 (10u), returned by hooked
  *        og_movie_adapter_active_mode() for BIG6 ("1.1x" / "S35") and Shutter Angle (100p / 50p).
  *      - CP CMD 0x4000 wire:
@@ -28,7 +28,7 @@
  *        *(uint32_t *)(x2 + 0x270) = 1u (payload ptr x2 = [x29 + 0x78]) so CP cpActAfWindow skips
  *        its strict 16:9 assertion on 3:2 readout.
  *   4. Per-slot MR1..7 persistence (/setting/og_k32_100p.dat schema v2: uint8_t slot_mode[8]
- *      with backward-compatible v1 bitmask loader) + safe-order MPR RPC persistence + post-CMD-0x4000 resync.
+ *      with backward-compatible v1 bitmask loader) + C1 bootloop guard + H1 post-CMD-0x4000 resync.
  *
  * Strict constraints:
  *   - Compiled with COMPILE_FLAGS_NOINL_OUT: 0 LSE, 0 RCPC, 0 FP/SIMD, 0 non-FP x29/w29, 0 .data, 0 relocs.
@@ -62,7 +62,26 @@ typedef s32 (*k32_mpr_api_fn)(u32 op, uintptr_t a1, uintptr_t a2, uintptr_t a3);
 #define S35_TITLE_SID           0x0204e939u
 #define S35_HELP_SID            0x0204e93au
 
-#define K32_OPTION_CACHE_SLOTS  5662u
+#define S35_ALIAS_FF_S4K        5638u
+#define S35_ALIAS_FF_HS4K       5639u
+#define S35_ALIAS_OG_4K         5641u
+#define S35_ALIAS_OG_57K        5642u
+#define S35_ALIAS_35K_HS_OG     5643u
+#define S35_ALIAS_35K_S_OG      5644u
+#define S35_ALIAS_35K_S_HD      5645u
+#define S35_ALIAS_35K_HS_HD     5646u
+#define S35_ALIAS_58K_4K        5650u
+#define S35_ALIAS_58K_HD        5651u
+#define S35_RAW_FF_S4K          0x70003504u
+#define S35_RAW_FF_HS4K         0x60003504u
+#define S35_APSC_ALIAS_OFF      0x027bu
+#define S35_SETTLE_TICKS        7u   /* 7 * 20 ms = 140 ms async seq 0x3d74 settle */
+#define S35_MAX_TICKS           25u  /* 25 * 20 ms = 500 ms bounded hard cap */
+
+/* Covers stock + custom aliases (0..5661) AND SA07 libaf.so items (5900..6018) indexed by
+ * MenuDB::init_cache (0x01c1ee10) / 0x01c1eb40 / 0x01c1fa78 / 0x01c1faf4 without overflowing
+ * into neighboring PH[29] BSS (g_rt / g_sa07_af_bridge). */
+#define K32_OPTION_CACHE_SLOTS  6032u
 
 #define K32_MPR_OP_SET_MODE     0x4f01u
 #define K32_MPR_OP_GET_STATE    0x4f02u
@@ -96,6 +115,8 @@ extern void *k32_plt_dlsym(void *handle, const char *sym);                  /* 0
 extern const volatile u32 *native_format_get(void);                         /* 0x028f3ee0 */
 extern const volatile u32 *native_hs_frame_get(void);                       /* 0x028f3f58 */
 extern void                native_hs_frame_set(u32 raw);                    /* 0x01ccb6bc */
+extern const volatile u32 *native_frame_get(void);                          /* 0x028f3f80 */
+extern const volatile u32 *native_si4k_frame_get(void);                     /* 0x028f3fd0 */
 extern const volatile u32 *native_ntsc_get(void);                           /* 0x0290a420 */
 extern const volatile u32 *native_proxy_get(void);                          /* 0x028f5218 */
 extern const volatile u32 *native_apsc_get(void);                           /* 0x028f5290: 0=On(.act), 1=Auto, 2=Off */
@@ -107,8 +128,13 @@ extern const volatile u32 *native_direct_rec_get(void);                     /* 0
 
 /* Mainline PH[26] / PH[27] bindings */
 extern volatile uintptr_t  k32_rp_record_api_slot;                          /* 0x09310008 */
+extern const volatile u32  r358_frontend_state[8];                          /* 0x093133a8 */
 extern uint8_t             main_leaf_image[0xc0];                           /* PH[27] leaf_image */
-extern k32_pred_fn         main_stock_disabled_hs4k;                        /* PH[27] stock_disabled_hs4k */
+extern k32_pred_fn         main_stock_disabled;                             /* PH[27] stock_disabled (137) */
+extern k32_pred_fn         main_stock_disabled_hd;                          /* PH[27] stock_disabled_hd (138) */
+extern k32_pred_fn         main_stock_disabled_hs4k;                        /* PH[27] stock_disabled_hs4k (136) */
+extern k32_pred_fn         main_stock_disabled_sihd;                        /* PH[27] stock_disabled_sihd (140) */
+extern void               *main_og_engine;                                  /* PH[27] native_menu.c engine ptr */
 extern volatile u32        ad_phase;                                        /* PH[27] */
 extern volatile u32        ad_applied_mode;                                 /* PH[27] */
 extern volatile u32        ad_mr_loading;                                   /* PH[27] */
@@ -118,12 +144,21 @@ extern volatile u32        ad_rec_active;                                   /* P
 extern volatile u32        ad_writer_busy;                                  /* PH[27] */
 extern volatile u32        ad_cp_tx_seq;                                    /* PH[27] */
 
+extern int  og_movie_dial_active(void);
 extern int  og_live_movie_active(void);
 extern int  og_movie_or_still_menu_allowed(void);
 extern int  og_sq_mode_active(void);
+extern int  og_sq_ff_parked(void);
+extern u32  og_movie_adapter_active_mode(void);
 extern int  og_r358_ff_active(void);
+extern int  og_r358_commit_ff(u32 alias);
+extern void og_movie_adapter_before_stock_commit(u32 alias);
 extern int  og_movie_adapter_busy(void);
 extern int  ap_cdng_interlock_active(void);
+extern void stock_apsc_commit(u32 alias);                                   /* 0x01cd2fd8 */
+extern int  cdng_raw_mid34_locked(void);
+extern u32  cdng_internal_commit_depth_get(void);
+extern void cdng_sq_cancel_restore_for_user_commit(void);
 
 extern int  orig_og_native_menu_install(const void *source, void *leaf_map, void *option_map,
                                         void *parent_map, void *secondary_map, void *canonical_map,
@@ -160,7 +195,7 @@ extern void prev_k32_power_off_run(void *seq);
 extern void prev_k32_power_on_run(void *seq);
 extern void prev_k32_power_off_cancel_run(void *seq);
 
-/* PH[28] displaced-prologue orig trampolines for PH[26] switch/record guard hooks (+0 B PH[26]) */
+/* PH[28] displaced-prologue orig trampolines for PH[26] Fix A2/A3 hooks (+0 B PH[26]) */
 extern u32  k32_og_rec_start_blocked_reason_orig(void);
 extern int  k32_og_tick_is_idle_orig(void);
 extern void k32_finish_switch_cycle_orig(int native_err, const void *obs);
@@ -168,8 +203,8 @@ extern void k32_fail_current_switch_orig(int native_err);
 extern void k32_abort_active_phase_orig(int bump_context);
 #pragma GCC visibility pop
 
-/* Expanded option cache (0..5661, 135,888 B) in PH[29] BSS — repoints RELA 0x5a12a28 so aliases
- * 5658 & 5659 never overflow PH[27]'s 5656-entry og_native_option_cache! */
+/* Expanded option cache (0..6031, 6032 * 24 = 144,768 B) in PH[29] BSS — repoints RELA 0x5a12a28
+ * so aliases 5658..6018 never overflow PH[27]'s 5656-entry og_native_option_cache! */
 __attribute__((visibility("default")))
 _Alignas(8) uint8_t k32_option_cache[K32_OPTION_CACHE_SLOTS * 24u];
 
@@ -226,6 +261,35 @@ typedef struct {
 } k32_state_t;
 
 static k32_state_t g_k32;
+
+/* 2-Stage Non-Blocking S35->Full-Frame Auto-Off Sequencer State (PH[29] BSS, 0 .data).
+ * Option 1A (Movie/S&Q dial ONLY), Option 2A (manual APS-C = On .set==0 ONLY),
+ * Uniform S35 4K 3:2 (5659). */
+typedef struct {
+    volatile u32 active;      /* [0] 1 while Stage 1 -> Stage 2 is armed */
+    volatile u32 alias;       /* [1] target custom MID 34 alias */
+    volatile u32 slot_tag;    /* [2] (mr_sub << 16) | mr_slot at Stage 1 arming */
+    volatile u32 was_sq;      /* [3] og_sq_mode_active() snapshot at Stage 1 arming */
+    volatile u32 wait_ticks;  /* [4] remaining 20 ms settle ticks for async seq 0x3d74 */
+    volatile u32 max_ticks;   /* [5] bounded total elapsed ticks (hard cap S35_MAX_TICKS) */
+    volatile u32 dispatching; /* [6] 1 during Stage 2 dispatch (gap-free REC lock & recursion guard) */
+    volatile u32 apsc_bypass; /* [7] 1 strictly around our own stock_apsc_commit(0x27b) */
+    volatile u32 diag_stage1; /* [8] diagnostic: Stage 1 arms */
+    volatile u32 diag_stage2; /* [9] diagnostic: Stage 2 dispatches */
+    volatile u32 diag_sync;   /* [10] diagnostic: Non-live Movie/S&Q sync auto-offs */
+    volatile u32 diag_aborts; /* [11] diagnostic: aborts / timeouts / cancellations */
+} s35_pending_t;
+
+static s35_pending_t g_s35_pending;
+
+/* Pure .rodata 28-byte synthetic meta block ([0x1b]==1) for s35_apsc_forced_meta_hook()
+ * (0 .data, 0 relocs — fixes PH[26] read_raw_observation's buggy BL 0x028fc254 PRM 0x08cb check). */
+static const uint8_t s35_forced_crop_meta[0x1cu] = {
+    0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u,
+    0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u,
+    0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u,
+    0u, 0u, 0u, 1u,
+};
 
 static long k32_sys4(long nr, long a0, long a1, long a2, long a3) {
     register long x8 __asm__("x8") = nr;
@@ -418,13 +482,84 @@ static inline u32 k32_is_direct_rec(void) {
     return (drec && *drec == 0u) ? 1u : 0u;
 }
 
-/* Pure lock-free manual APS-C=ON check (matches direct_rec_4kff_ap.c):
+/* Pure lock-free manual APS-C=ON check (matches direct_rec_4kff_ap.c:270-275 & r359/ap_ack.c:579):
  * PRM 0x05aa: 0=On, 1=Auto, 2=Off. Manual On sets BOTH .act==0 and .set==0; Sony's forced 4K 50p
  * Haita crop sets .act==0 while .set remains 1 (Auto) or 2 (Off), so forced 50p stays allowed! */
 static inline u32 k32_manual_apsc_on(void) {
     const volatile u32 *act = native_apsc_get();
     const volatile u32 *set = native_apsc_set_get();
     return (act && *act == 0u && set && *set == 0u) ? 1u : 0u;
+}
+
+/* Option 2A direct manual APS-C/S35=On check via PRM 0x05aa .set (0x028f52a4 -> 0x07fec920):
+ * 0=On (manual), 1=Auto (incl. Auto+APS-C lens, untouched!), 2=Off.
+ * NEVER touches buggy native_apsc_disabled_get (0x028fc254, PRM 0x08cb)! */
+static inline u32 s35_apsc_set_on(void) {
+    const volatile u32 *set = native_apsc_set_get();
+    return (set && *set == 0u) ? 1u : 0u;
+}
+
+/* Option 1A + Option 2A menu gate:
+ * - Movie / S&Q dial (og_movie_dial_active() != 0, incl. Movie/S&Q Playback/USB):
+ *   un-gray all 12 custom MID 34 formats even when manual APS-C = On (.set == 0).
+ * - Still Photo dial (og_movie_dial_active() == 0):
+ *   keep all 12 custom formats grayed out while Still APS-C = On (.set == 0)! */
+static u32 s35_apsc_blocks_menu(void) {
+    if (!s35_apsc_set_on())
+        return 0u;
+    return og_movie_dial_active() ? 0u : 1u;
+}
+
+/* Replaces buggy BL 0x028fc254 (PRM 0x08cb) inside PH[26] read_raw_observation():
+ * Returns non-NULL [0x1b]==1 iff user .set != 0 (Auto/Off -> forced 4K 50/60p crop in BOTH
+ * Normal Movie & True S&Q), and NULL iff .set == 0 (manual APS-C=On -> OG_READOUT_CROP). */
+__attribute__((visibility("default")))
+const uint8_t *s35_apsc_forced_meta_hook(void) {
+    const volatile u32 *set = native_apsc_set_get();
+    if (!set || *set == 0u)
+        return (const uint8_t *)0;
+    return s35_forced_crop_meta;
+}
+
+static u32 s35_custom_alias_to_raw(u32 alias) {
+    if (alias == S35_ALIAS_FF_S4K)
+        return S35_RAW_FF_S4K;
+    if (alias == S35_ALIAS_FF_HS4K)
+        return S35_RAW_FF_HS4K;
+    if (alias >= S35_ALIAS_OG_4K && alias <= S35_ALIAS_35K_HS_HD)
+        return 0x80000001u + (alias - S35_ALIAS_OG_4K);
+    if (alias == S35_ALIAS_58K_4K)
+        return 0x80000007u;
+    if (alias == S35_ALIAS_58K_HD)
+        return 0x80000008u;
+    if (alias == K32_ALIAS)
+        return K32_RAW;
+    if (alias == S35_ALIAS)
+        return S35_RAW;
+    return 0u;
+}
+
+static u32 s35_current_slot_tag(void) {
+    const volatile u32 *mr_p = native_mr_slot_get();
+    const volatile u32 *sub_p = native_mr_sub_get();
+    if (!mr_p || !sub_p)
+        return 0u;
+    return ((*sub_p & 0xffffu) << 16) | (*mr_p & 0xffffu);
+}
+
+static void s35_pending_clear(u32 count_abort) {
+    u32 was = __atomic_exchange_n(&g_s35_pending.active, 0u, __ATOMIC_ACQ_REL);
+    __atomic_store_n(&g_s35_pending.alias, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_s35_pending.wait_ticks, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_s35_pending.max_ticks, 0u, __ATOMIC_RELEASE);
+    if (was && count_abort)
+        __atomic_fetch_add(&g_s35_pending.diag_aborts, 1u, __ATOMIC_ACQ_REL);
+}
+
+static void s35_commit_apsc_off(void) {
+    __atomic_add_fetch(&g_s35_pending.apsc_bypass, 1u, __ATOMIC_ACQ_REL);
+    stock_apsc_commit(S35_APSC_ALIAS_OFF);
+    __atomic_sub_fetch(&g_s35_pending.apsc_bypass, 1u, __ATOMIC_ACQ_REL);
 }
 
 static u32 k32_is_normal_live_movie(void) {
@@ -751,7 +886,7 @@ u32 k32_or_58k_wire_active_hook(void) {
 static void k32_maybe_restore_pcie_gen1(void) {
     if (!__atomic_exchange_n(&g_k32.pcie_gen2, 0u, __ATOMIC_ACQ_REL))
         return;
-    /* Restore PCIe Gen1 for ALL Movie formats (fmt 6..10 incl. XAVC S/S-I HD 8/10
+    /* L2 fix: restore PCIe Gen1 for ALL Movie formats (fmt 6..10 incl. XAVC S/S-I HD 8/10
      * AND when switching 9 -> 10 on fmt=6!), while NEVER touching PCIe in Photo (!movie -> Gen3),
      * Photo Direct REC (drec==0), RAW USB SSD (Gen3), or Warm Suspend! */
     const volatile u32 *fmt = native_format_get();
@@ -765,9 +900,9 @@ static void k32_maybe_restore_pcie_gen1(void) {
 
 /* Chained BEFORE port_mpr_set_movie_param_1/2 (0x361E568 & 0x361E65C):
  *   - Mode 9 (3.2K 100p): patches rec_param +0x180=8 (100p) & +0x17C=46/22 (280M/200M),
- *     boosts PCIe to Gen2, and forces k32_resync_cp(1u) on post-CMD 0x4000 promotion.
+ *     boosts PCIe to Gen2, and forces H1 k32_resync_cp(1u) on post-CMD 0x4000 promotion.
  *   - Mode 10 (S35 4K 3:2): ZERO 100p rec_param overrides, ZERO PCIe Gen2 boost (restores Gen1
- *     if leaving mode 9 -> 10!), keeps libmpr mode=10, and forces k32_resync_cp(1u) on promotion.
+ *     if leaving mode 9 -> 10!), keeps libmpr mode=10, and forces H1 k32_resync_cp(1u) on promotion.
  *   - Mode 0: retires any stale active mode (guarded on !ad_rec_active && !ad_writer_busy) and
  *     restores PCIe Gen1 across all Movie formats 6..10 (never in Still or Photo Direct REC). */
 __attribute__((visibility("default")))
@@ -805,7 +940,7 @@ void k32_before_set_movie_rec_param(uint8_t *rec_param) {
 
     /* Pre-CMD-0x4000 Direct REC SetMovieRecParam #1 (active_mode still 0 and ad_mpr_standby == 0):
      * defer cleanly to k32_prepare_format_input_hook() 57 ms later so we never send premature
-     * k32_resync_cp(1u), libmpr mode, or Still-teardown PCIe Gen2! */
+     * H1 k32_resync_cp(1u), libmpr mode, or Still-teardown PCIe Gen2! */
     if (drec_pre_cmd &&
         __atomic_load_n(&g_k32.active_mode, __ATOMIC_ACQUIRE) == 0u &&
         __atomic_load_n(&g_k32.transition_mode, __ATOMIC_ACQUIRE) == 0u) {
@@ -828,7 +963,7 @@ void k32_before_set_movie_rec_param(uint8_t *rec_param) {
                 __atomic_store_n(&g_k32.pcie_gen2, 1u, __ATOMIC_RELEASE);
             }
         }
-        /* Whenever active_mode promoted 0 -> 9 post-CMD 0x4000, force CP 0x71 + 0xF3 resync. */
+        /* H1 fix: whenever active_mode promoted 0 -> 9 post-CMD 0x4000, force CP 0x71 + 0xF3 resync. */
         if (promoted_here && __atomic_exchange_n(&g_k32.resync_guard, 1u, __ATOMIC_ACQ_REL) == 0u) {
             k32_resync_cp(1u);
             __atomic_store_n(&g_k32.resync_guard, 0u, __ATOMIC_RELEASE);
@@ -840,7 +975,7 @@ void k32_before_set_movie_rec_param(uint8_t *rec_param) {
         k32_mpr_ensure_mode(OG_S35_4K_32);
         /* S35 4K 3:2 runs at real PAL 50p on standard Gen1 PCIe: restore Gen1 if leaving mode 9 -> 10! */
         k32_maybe_restore_pcie_gen1();
-        /* Whenever active_mode promoted 0 -> 10 post-CMD 0x4000, force CP 0x71 + 0xF3 resync. */
+        /* H1 fix: whenever active_mode promoted 0 -> 10 post-CMD 0x4000, force CP 0x71 + 0xF3 resync. */
         if (promoted_here && __atomic_exchange_n(&g_k32.resync_guard, 1u, __ATOMIC_ACQ_REL) == 0u) {
             k32_resync_cp(1u);
             __atomic_store_n(&g_k32.resync_guard, 0u, __ATOMIC_RELEASE);
@@ -869,6 +1004,7 @@ void k32_mr_cp_pre_begin(const uint8_t *ctx) {
     u32 sub2  = *(const volatile u32 *)(ctx + 0xf78cu);
     if (mode1 == mode2 && sub1 == sub2)
         return;
+    s35_pending_clear(1u);
     u32 in_fmt = *(const volatile u32 *)(ctx + 0xfa64u);
     k32_ensure_persist_loaded();
     int dst_slot = k32_mr_slot_to_idx(mode1, sub1);
@@ -912,6 +1048,7 @@ void k32_set_setting_load_hook(const k32_load_req_t *in, u32 *out) {
         int dst_slot = k32_mr_slot_to_idx(in->mode1, in->sub1);
         u32 pre_prom = __atomic_exchange_n(&g_k32.mr_pre_promoted, 0u, __ATOMIC_ACQ_REL);
         if (!is_noop) {
+            s35_pending_clear(1u);
             u32 want = (dst_slot >= 0) ? k32_slot_mode(dst_slot) : 0u;
             u32 cur_active = __atomic_load_n(&g_k32.active_mode, __ATOMIC_ACQUIRE);
             __atomic_store_n(&g_k32.slot_override, 0u, __ATOMIC_RELEASE);
@@ -981,14 +1118,70 @@ u32 k32_save_expand_mr_hook(void *self, u32 mr_num) {
 }
 
 /* =========================================================================
- * MenuDB MID 34 24th & 25th Row Registration, Predicates & Commit Machine
+ * MenuDB MID 34 24th & 25th Row Registration, S35-Ungray Predicates & Commit Machine
  * ========================================================================= */
+static int s35_menu_disabled_common(k32_pred_fn stock_fn, u32 require_proxy_off, u32 flags) {
+    if (!og_movie_or_still_menu_allowed())
+        return 1;
+    if (cdng_raw_mid34_locked())
+        return 1;
+    if (og_sq_mode_active() && !(flags & 2u))
+        return 1;
+    if (s35_apsc_blocks_menu())
+        return 1;
+    if ((flags & 1u) && !k32_is_pal())
+        return 1;
+    if (require_proxy_off) {
+        const volatile u32 *pr = native_proxy_get();
+        if (!pr || *pr == 0u)
+            return 1;
+    }
+    if (og_movie_adapter_busy() ||
+        !main_og_engine ||
+        *(const volatile u32 *)((const uint8_t *)main_og_engine + 0x80u) != 0u ||
+        __atomic_load_n(&ad_rec_active, __ATOMIC_ACQUIRE) ||
+        __atomic_load_n(&ad_writer_busy, __ATOMIC_ACQUIRE))
+        return 1;
+    if (stock_fn && stock_fn())
+        return 1;
+    return 0;
+}
+
+static int s35_menu_disabled_ff_common(k32_pred_fn stock_fn) {
+    if (!og_movie_or_still_menu_allowed() || cdng_raw_mid34_locked())
+        return 1;
+    if (s35_apsc_blocks_menu())
+        return 1;
+    if (og_movie_adapter_busy() ||
+        __atomic_load_n(&ad_rec_active, __ATOMIC_ACQUIRE) ||
+        __atomic_load_n(&ad_writer_busy, __ATOMIC_ACQUIRE))
+        return 1;
+    if (stock_fn && stock_fn())
+        return 1;
+    return 0;
+}
+
+__attribute__((visibility("default")))
+int s35_menu_disabled_legacy_og(void) { return s35_menu_disabled_common(main_stock_disabled, 1u, 0u); }
+__attribute__((visibility("default")))
+int s35_menu_disabled_35k_og(void)    { return s35_menu_disabled_common(main_stock_disabled, 1u, 2u); }
+__attribute__((visibility("default")))
+int s35_menu_disabled_hd(void)        { return s35_menu_disabled_common(main_stock_disabled_hd, 0u, 2u); }
+__attribute__((visibility("default")))
+int s35_menu_disabled_58k_4k(void)    { return s35_menu_disabled_common(main_stock_disabled_hs4k, 0u, 1u); }
+__attribute__((visibility("default")))
+int s35_menu_disabled_58k_hd(void)    { return s35_menu_disabled_common(main_stock_disabled_sihd, 0u, 1u); }
+__attribute__((visibility("default")))
+int s35_menu_disabled_ff_s4k(void)    { return s35_menu_disabled_ff_common(main_stock_disabled); }
+__attribute__((visibility("default")))
+int s35_menu_disabled_ff_hs4k(void)   { return s35_menu_disabled_ff_common(main_stock_disabled_hs4k); }
+
 int k32_menu_disabled(void) {
     if (!og_movie_or_still_menu_allowed() || og_sq_mode_active())
         return 1;
     if (!k32_is_pal() || !k32_is_proxy_off())
         return 1;
-    if (k32_manual_apsc_on() || ap_cdng_interlock_active())
+    if (cdng_raw_mid34_locked() || s35_apsc_blocks_menu())
         return 1;
     if (og_movie_adapter_busy() ||
         __atomic_load_n(&ad_rec_active, __ATOMIC_ACQUIRE) ||
@@ -999,9 +1192,42 @@ int k32_menu_disabled(void) {
     return 0;
 }
 
+static int s35_eval_custom_alias_disabled(u32 alias, u32 *out) {
+    int dis = 0;
+    if (alias == K32_ALIAS || alias == S35_ALIAS)
+        dis = k32_menu_disabled();
+    else if (alias == S35_ALIAS_FF_S4K)
+        dis = s35_menu_disabled_ff_s4k();
+    else if (alias == S35_ALIAS_FF_HS4K)
+        dis = s35_menu_disabled_ff_hs4k();
+    else if (alias == S35_ALIAS_OG_4K || alias == S35_ALIAS_OG_57K)
+        dis = s35_menu_disabled_legacy_og();
+    else if (alias == S35_ALIAS_35K_HS_OG || alias == S35_ALIAS_35K_S_OG)
+        dis = s35_menu_disabled_35k_og();
+    else if (alias == S35_ALIAS_35K_S_HD || alias == S35_ALIAS_35K_HS_HD)
+        dis = s35_menu_disabled_hd();
+    else if (alias == S35_ALIAS_58K_4K)
+        dis = s35_menu_disabled_58k_4k();
+    else if (alias == S35_ALIAS_58K_HD)
+        dis = s35_menu_disabled_58k_hd();
+    else
+        return 0;
+    if (out)
+        *out = (u32)dis;
+    return 1;
+}
+
 u32 k32_native_menu_get(void) {
     if (!og_movie_or_still_menu_allowed())
         return orig_og_native_menu_get();
+    if (__atomic_load_n(&g_s35_pending.active, __ATOMIC_ACQUIRE) != 0u &&
+        og_live_movie_active() &&
+        s35_current_slot_tag() == __atomic_load_n(&g_s35_pending.slot_tag, __ATOMIC_ACQUIRE) &&
+        (og_sq_mode_active() ? 1u : 0u) == __atomic_load_n(&g_s35_pending.was_sq, __ATOMIC_ACQUIRE)) {
+        u32 raw = s35_custom_alias_to_raw(__atomic_load_n(&g_s35_pending.alias, __ATOMIC_ACQUIRE));
+        if (raw != 0u)
+            return raw;
+    }
     u32 staged = __atomic_load_n(&g_k32.staged_mode, __ATOMIC_ACQUIRE);
     if (k32_mode_valid(staged))
         return k32_mode_to_raw(staged);
@@ -1024,7 +1250,7 @@ void k32_native_menu_set(u32 value) {
 }
 
 static int k32_commit_enter(u32 target_mode) {
-    if (!k32_mode_valid(target_mode) || k32_menu_disabled())
+    if (!k32_mode_valid(target_mode) || k32_menu_disabled() || s35_apsc_set_on())
         return 4; /* OG_SWITCH_UNSUPPORTED */
     if (!k32_is_normal_live_movie()) {
         /* Deferred commit (Still Photo / Playback / Post-USB Menu):
@@ -1068,9 +1294,9 @@ static int k32_commit_enter(u32 target_mode) {
         return rc;
     }
 
-    /* Direct transition (Stock -> 9/10 OR 9 <-> 10): call
+    /* Direct transition (Stock -> 9/10 OR 9 <-> 10): C1 bootloop guard — call
      * k32_mpr_set_mode(target_mode) FIRST, BEFORE arming active_mode or persisting
-     * /setting/og_k32_100p.dat, so a failed libmpr RPC cannot persist an invalid active state. */
+     * /setting/og_k32_100p.dat, so a failed libmpr RPC can NEVER leave a persistent bootloop! */
     const volatile u32 *fmt = native_format_get();
     const volatile u32 *hs  = native_hs_frame_get();
     u32 old_fmt = fmt ? *fmt : 0u;
@@ -1084,7 +1310,7 @@ static int k32_commit_enter(u32 target_mode) {
 
     /* Keep active_mode = 0 across og_native_menu_commit(136u) so PH[26] stock_path() == 1 cleanly,
      * while transition_mode = target_mode feeds k32_wire_active() AND blocks REC across the entire
-     * commit + VFS fsync (k32_set_slot_saved) + k32_resync_cp(1u) + UI notify sequence. */
+     * commit + VFS fsync (k32_set_slot_saved) + k32_resync_cp(1u) + UI notify sequence (MEDIUM-1)! */
     __atomic_store_n(&g_k32.active_mode, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&g_k32.transition_mode, target_mode, __ATOMIC_RELEASE);
     if (old_hs != 1u)
@@ -1101,6 +1327,11 @@ static int k32_commit_enter(u32 target_mode) {
         __atomic_store_n(&g_k32.resync_cp_seen, 0u, __ATOMIC_RELEASE);
         __atomic_store_n(&g_k32.resync_settle_ticks, 25u, __ATOMIC_RELEASE);
         k32_resync_cp(1u);
+    } else if (old_fmt == 7u || old_fmt == 9u) {
+        /* v6.17 (#1209): Entering 3.2K 100p / S35 4K 3:2 from XAVC S 4K (7) or XAVC S-I 4K (9):
+         * Sony Haita sees forced-4K-50p .act 0->0 and omits seq 0x71, leaving CP with stale
+         * bp+0x250=2 / bp+0x254=1. Force seq 0x71 (SetAPSCMode(0) + SetImagerFrameSize(0)). */
+        k32_resync_cp(0u);
     }
     k32_notify_ui(1324u);
     k32_notify_ui(1327u);
@@ -1110,8 +1341,78 @@ static int k32_commit_enter(u32 target_mode) {
 }
 
 int k32_native_menu_commit(u32 alias) {
+    if (__atomic_load_n(&g_s35_pending.dispatching, __ATOMIC_ACQUIRE) != 0u)
+        return 2; /* OG_SWITCH_BUSY: Stage 2 dispatch in flight on tick thread */
     __atomic_store_n(&g_k32.staged_mode, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&g_k32.staged_age, 0u, __ATOMIC_RELEASE);
+
+    u32 custom_raw = s35_custom_alias_to_raw(alias);
+    if (custom_raw == 0u) {
+        s35_pending_clear(1u);
+    } else if (cdng_internal_commit_depth_get() == 0u &&
+               !ap_cdng_interlock_active() &&
+               !cdng_raw_mid34_locked()) {
+        if (!og_movie_dial_active()) {
+            /* Option 1A: Still Photo / Timelapse dial NEVER auto-disables Still APS-C! */
+            s35_pending_clear(1u);
+            if (s35_apsc_set_on())
+                return k32_mode_valid(k32_alias_to_mode(alias)) ? 4 : 3; /* OG_SWITCH_UNSUPPORTED */
+        } else {
+            u32 dis = 1u;
+            (void)s35_eval_custom_alias_disabled(alias, &dis);
+            if (!dis) {
+                u32 need_apsc = s35_apsc_set_on();
+                u32 was_armed = __atomic_load_n(&g_s35_pending.active, __ATOMIC_ACQUIRE);
+                if (og_live_movie_active()) {
+                    if (need_apsc || was_armed) {
+                        u32 slot_tag = s35_current_slot_tag();
+                        u32 cur_sq = og_sq_mode_active() ? 1u : 0u;
+                        cdng_sq_cancel_restore_for_user_commit();
+                        if (was_armed &&
+                            (__atomic_load_n(&g_s35_pending.slot_tag, __ATOMIC_ACQUIRE) != slot_tag ||
+                             __atomic_load_n(&g_s35_pending.was_sq, __ATOMIC_ACQUIRE) != cur_sq)) {
+                            was_armed = 0u;
+                        }
+                        if (was_armed && !need_apsc) {
+                            /* LOW-2: CAS-update alias while Stage 2 has not claimed it; if Stage 2
+                             * already exchanged alias->0 or set dispatching=1, reject with BUSY! */
+                            u32 cur_al = __atomic_load_n(&g_s35_pending.alias, __ATOMIC_ACQUIRE);
+                            if (cur_al == 0u ||
+                                __atomic_load_n(&g_s35_pending.dispatching, __ATOMIC_ACQUIRE) != 0u ||
+                                !__atomic_compare_exchange_n(&g_s35_pending.alias, &cur_al, alias, 0,
+                                                             __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+                                return 2; /* OG_SWITCH_BUSY */
+                            }
+                            return 1; /* OG_SWITCH_PENDING */
+                        }
+                        __atomic_store_n(&g_s35_pending.alias, alias, __ATOMIC_RELEASE);
+                        __atomic_store_n(&g_s35_pending.slot_tag, slot_tag, __ATOMIC_RELEASE);
+                        __atomic_store_n(&g_s35_pending.was_sq, cur_sq, __ATOMIC_RELEASE);
+                        __atomic_store_n(&g_s35_pending.wait_ticks, S35_SETTLE_TICKS, __ATOMIC_RELEASE);
+                        __atomic_store_n(&g_s35_pending.max_ticks, 0u, __ATOMIC_RELEASE);
+                        __atomic_store_n(&g_s35_pending.active, 1u, __ATOMIC_RELEASE);
+                        __atomic_fetch_add(&g_s35_pending.diag_stage1, 1u, __ATOMIC_ACQ_REL);
+                        if (need_apsc)
+                            s35_commit_apsc_off();
+                        return 1; /* OG_SWITCH_PENDING */
+                    }
+                } else {
+                    /* Non-live Movie / S&Q (Playback / Post-USB on Movie/S&Q dial):
+                     * Synchronous stock_apsc_commit(0x27b) + sq_stock_haita_flush() (zero live CP race!). */
+                    s35_pending_clear(0u);
+                    if (need_apsc) {
+                        cdng_sq_cancel_restore_for_user_commit();
+                        s35_commit_apsc_off();
+                        k32_haita_flush();
+                        __atomic_fetch_add(&g_s35_pending.diag_sync, 1u, __ATOMIC_ACQ_REL);
+                        if (s35_apsc_set_on())
+                            return k32_mode_valid(k32_alias_to_mode(alias)) ? 4 : 3;
+                    }
+                }
+            }
+        }
+    }
+
     u32 target_mode = k32_alias_to_mode(alias);
     if (k32_mode_valid(target_mode))
         return k32_commit_enter(target_mode);
@@ -1122,9 +1423,16 @@ int k32_native_menu_commit(u32 alias) {
         k32_retire(1u);
     }
     int rc = og_native_menu_commit(alias);
-    if (was_live != 0u && alias == 136u && k32_is_normal_live_movie()) {
-        /* Exiting 3.2K 100p / S35 4K 3:2 -> stock XAVC HS 4K (same fmt=6): force CP resync to clear 0xAC/0xAB! */
-        k32_resync_cp(1u);
+    if (was_live != 0u && k32_is_normal_live_movie()) {
+        if (alias == 136u) {
+            /* Exiting 3.2K 100p / S35 4K 3:2 -> stock XAVC HS 4K (same fmt=6): force CP resync to clear 0xAC/0xAB! */
+            k32_resync_cp(1u);
+        } else if (alias == 137u || alias == 139u) {
+            /* v6.17 (#1209): Exiting 3.2K 100p / S35 4K 3:2 -> stock XAVC S 4K (137) or XAVC S-I 4K (139):
+             * Sony Haita sees .act 0->0 and omits seq 0x71, leaving CP at Full Frame (0,0) on stock 4K 50p
+             * (0x0b20 + GetInfo.cpp:1891). Force seq 0x71 to restore SetAPSCMode(2) / SetImagerFrameSize(1). */
+            k32_resync_cp(0u);
+        }
     }
     return rc;
 }
@@ -1216,14 +1524,11 @@ int k32_native_menu_install_hook(const void *source, void *leaf_map, void *optio
 }
 
 /* Chained at PH[26] custom_option_disabled BLs (before sq_custom_option_disabled_hook):
- * Evaluates aliases 5658 & 5659 live (bypasses stale vtB menu cache!). */
+ * Evaluates ALL 12 custom MID 34 formats live (bypasses stale vtB menu cache & buggy 0x028fc254!). */
 __attribute__((visibility("default")))
 int k32_custom_option_disabled_hook(u32 alias, u32 *out) {
-    if (alias == K32_ALIAS || alias == S35_ALIAS) {
-        if (out)
-            *out = (u32)k32_menu_disabled();
+    if (s35_eval_custom_alias_disabled(alias, out))
         return 1;
-    }
     return sq_custom_option_disabled_hook(alias, out);
 }
 
@@ -1244,24 +1549,154 @@ int k32_proxy_menu_forbidden_hook(void) {
 
 __attribute__((visibility("default")))
 int k32_apsc_forbidden_hook(void) {
+    if (__atomic_load_n(&g_s35_pending.apsc_bypass, __ATOMIC_ACQUIRE) != 0u)
+        return 0;
     if (k32_active_or_deferred_mode() != 0u)
         return 1;
     return orig_og_apsc_forbidden();
 }
 
-/* Chained into PH[26] og_movie_adapter_tick -> sq_idle_tick_cleanup_hook AND invoked immediately
- * at clean finish_switch_cycle() completion:
- *   - Strictly forbids pending_mode promotion AND active_mode auto-retire while recording
- *     (ad_rec_active != 0) or media writer drain (ad_writer_busy != 0) is active.
- *   - Outer idle gate depends ONLY on ad_phase==0 && !ad_mr_loading && !ad_rec_active
- *     && !ad_writer_busy; any idle non-HS4K / still-applied OG / still-active 4KFF state increments
- *     pending_stale_ticks and clears at >= 10 ticks (200 ms), preventing any permanent REC block.
- *   - Holds transition_mode across MPR RPC + VFS fsync + k32_resync_cp(1u) + UI
- *     notify + k32_haita_flush() AND arms a bounded post-resync settle guard (ad_cp_tx_seq change
- *     + 2 ticks, hard cap 25 ticks = 500 ms) so REC stays blocked until async 0xF3 settles. */
+/* Returns 1u iff current 4K carrier is a forced 50p/60p APS-C crop mode where PRM 0x05aa .act
+ * stays 0 (On) permanently even after .set transitions to 2 (Off), matching read_raw_observation(). */
+static u32 s35_is_forced_4k_hi_fps_crop(void) {
+    const volatile u32 *fmt_p = native_format_get();
+    if (!fmt_p)
+        return 0u;
+    u32 fmt = *fmt_p;
+    if (fmt != 6u && fmt != 7u && fmt != 9u)
+        return 0u;
+    if (og_sq_mode_active())
+        return og_sq_ff_parked() ? 0u : 1u;
+    u32 pal = k32_is_pal();
+    const volatile u32 *fps_p = (fmt == 6u) ? native_hs_frame_get()
+                              : ((fmt == 7u) ? native_frame_get() : native_si4k_frame_get());
+    u32 fps = fps_p ? *fps_p : (pal ? 1u : 0u);
+    return ((pal && fps == 1u) || (!pal && fps == 0u)) ? 1u : 0u;
+}
+
+/* Stage 2 of 2-stage S35->Full-Frame Auto-Off Sequencer (post-tick on 50 Hz tick thread ONLY,
+ * called from lenswb_tick_poll() right after og_movie_adapter_tick() returns — NEVER inside AD_IDLE!):
+ *   - 1-instruction fast-path return when g_s35_pending.active == 0u (0 external calls).
+ *   - S35_MAX_TICKS (25 = 500 ms) ticks reliably every 20 ms even when ad_phase != 0 or ad_mr_loading != 0.
+ *   - Guards Stage 2 launch cleanly on adapter/MR/REC/writer/R358/suspend quiescence.
+ *   - Secondary timing hardening: after wait_ticks reaches 0, if .act is still 0 (On) on a non-forced-crop
+ *     carrier, keeps waiting (bounded by S35_MAX_TICKS = 25) so slow seq 0x3d74 under load never hits
+ *     OG_SWITCH_UNSUPPORTED in og_movie_request(). */
 __attribute__((visibility("default")))
-void k32_idle_tick_cleanup_hook(void) {
-    sq_idle_tick_cleanup_hook();
+void s35_stage2_tick_step(void) {
+    if (__atomic_load_n(&g_s35_pending.active, __ATOMIC_ACQUIRE) == 0u)
+        return;
+
+    u32 target_alias = __atomic_load_n(&g_s35_pending.alias, __ATOMIC_ACQUIRE);
+    if (s35_custom_alias_to_raw(target_alias) == 0u ||
+        !og_live_movie_active() ||
+        k32_is_direct_rec() ||
+        ap_cdng_interlock_active() ||
+        cdng_raw_mid34_locked() ||
+        __atomic_load_n(&g_k32.suspended, __ATOMIC_ACQUIRE) != 0u ||
+        s35_current_slot_tag() != __atomic_load_n(&g_s35_pending.slot_tag, __ATOMIC_ACQUIRE) ||
+        (og_sq_mode_active() ? 1u : 0u) != __atomic_load_n(&g_s35_pending.was_sq, __ATOMIC_ACQUIRE)) {
+        s35_pending_clear(1u);
+        return;
+    }
+
+    u32 elapsed = __atomic_add_fetch(&g_s35_pending.max_ticks, 1u, __ATOMIC_ACQ_REL);
+    if (elapsed > S35_MAX_TICKS) {
+        s35_pending_clear(1u);
+        return;
+    }
+
+    if (__atomic_load_n(&ad_phase, __ATOMIC_ACQUIRE) != 0u ||
+        __atomic_load_n(&ad_mr_loading, __ATOMIC_ACQUIRE) != 0u ||
+        __atomic_load_n(&ad_rec_active, __ATOMIC_ACQUIRE) != 0u ||
+        __atomic_load_n(&ad_writer_busy, __ATOMIC_ACQUIRE) != 0u ||
+        og_movie_adapter_busy() != 0 ||
+        __atomic_load_n(&r358_frontend_state[0], __ATOMIC_ACQUIRE) != 0u) {
+        return;
+    }
+
+    u32 wt = __atomic_load_n(&g_s35_pending.wait_ticks, __ATOMIC_ACQUIRE);
+    if (wt > 0u) {
+        __atomic_store_n(&g_s35_pending.wait_ticks, wt - 1u, __ATOMIC_RELEASE);
+        if (wt > 1u)
+            return;
+    }
+
+    if (s35_apsc_set_on()) {
+        s35_pending_clear(1u);
+        return;
+    }
+    const volatile u32 *apsc_act = native_apsc_get();
+    if (apsc_act && *apsc_act == 0u && !s35_is_forced_4k_hi_fps_crop()) {
+        return;
+    }
+
+    /* LOW-1 / LOW-2: Claim dispatching=1 BEFORE atomically exchanging alias & active so
+     * concurrent UI commits get OG_SWITCH_BUSY (2) and an in-flight alias update can never
+     * be silently overwritten or dropped in the claim window! */
+    __atomic_store_n(&g_s35_pending.dispatching, 1u, __ATOMIC_SEQ_CST);
+    target_alias = __atomic_exchange_n(&g_s35_pending.alias, 0u, __ATOMIC_ACQ_REL);
+    u32 was_active = __atomic_exchange_n(&g_s35_pending.active, 0u, __ATOMIC_ACQ_REL);
+    __atomic_store_n(&g_s35_pending.slot_tag, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_s35_pending.was_sq, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_s35_pending.wait_ticks, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_s35_pending.max_ticks, 0u, __ATOMIC_RELEASE);
+
+    if (was_active == 0u || target_alias == 0u) {
+        __atomic_store_n(&g_s35_pending.dispatching, 0u, __ATOMIC_RELEASE);
+        return;
+    }
+
+    u32 dis = 1u;
+    if (s35_custom_alias_to_raw(target_alias) == 0u ||
+        s35_apsc_set_on() ||
+        !s35_eval_custom_alias_disabled(target_alias, &dis) ||
+        dis) {
+        __atomic_fetch_add(&g_s35_pending.diag_aborts, 1u, __ATOMIC_ACQ_REL);
+        __atomic_store_n(&g_s35_pending.dispatching, 0u, __ATOMIC_RELEASE);
+        return;
+    }
+
+    __atomic_fetch_add(&g_s35_pending.diag_stage2, 1u, __ATOMIC_ACQ_REL);
+
+    if (target_alias == S35_ALIAS_FF_S4K || target_alias == S35_ALIAS_FF_HS4K) {
+        if (__atomic_load_n(&g_k32.active_mode, __ATOMIC_ACQUIRE) != 0u ||
+            __atomic_load_n(&g_k32.pending_mode, __ATOMIC_ACQUIRE) != 0u ||
+            k32_slot_saved_mode() != 0u) {
+            k32_retire(1u);
+        }
+        if (og_sq_ff_parked() || og_movie_adapter_active_mode() != 0u) {
+            (void)og_native_menu_commit(target_alias);
+        } else {
+            og_movie_adapter_before_stock_commit(target_alias);
+            (void)og_r358_commit_ff(target_alias);
+        }
+    } else if (target_alias == K32_ALIAS || target_alias == S35_ALIAS) {
+        __atomic_store_n(&g_k32.staged_mode, 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_k32.staged_age, 0u, __ATOMIC_RELEASE);
+        (void)k32_commit_enter(k32_alias_to_mode(target_alias));
+    } else {
+        if (__atomic_load_n(&g_k32.active_mode, __ATOMIC_ACQUIRE) != 0u ||
+            __atomic_load_n(&g_k32.pending_mode, __ATOMIC_ACQUIRE) != 0u ||
+            k32_slot_saved_mode() != 0u) {
+            k32_retire(1u);
+        }
+        (void)og_native_menu_commit(target_alias);
+    }
+    __atomic_store_n(&g_s35_pending.dispatching, 0u, __ATOMIC_RELEASE);
+}
+
+/* Chained into PH[26] og_movie_adapter_tick -> sq_idle_tick_cleanup_hook AND invoked immediately
+ * at clean finish_switch_cycle() completion (Fix A3):
+ *   - Fix A1: Strictly forbids pending_mode promotion AND active_mode auto-retire while recording
+ *     (ad_rec_active != 0) or media writer drain (ad_writer_busy != 0) is active!
+ *   - Round-2 HIGH-1: Outer idle gate depends ONLY on ad_phase==0 && !ad_mr_loading && !ad_rec_active
+ *     && !ad_writer_busy; any idle non-HS4K / still-applied OG / still-active 4KFF state increments
+ *     pending_stale_ticks and clears at >= 10 ticks (200 ms), preventing any permanent REC wedge!
+ *   - Round-2 MEDIUM-1: Holds transition_mode across MPR RPC + VFS fsync + k32_resync_cp(1u) + UI
+ *     notify + k32_haita_flush() AND arms a bounded post-resync settle guard (ad_cp_tx_seq change
+ *     + 2 ticks, hard cap 25 ticks = 500 ms) so REC stays blocked until async 0xF3 settles! */
+static void k32_idle_tick_k32_body(void) {
     if (__atomic_load_n(&g_k32.staged_mode, __ATOMIC_ACQUIRE) != 0u) {
         if (__atomic_add_fetch(&g_k32.staged_age, 1u, __ATOMIC_ACQ_REL) >= 5u) {
             __atomic_store_n(&g_k32.staged_mode, 0u, __ATOMIC_RELEASE);
@@ -1342,39 +1777,61 @@ void k32_idle_tick_cleanup_hook(void) {
     }
 }
 
-/* Entry hook on PH[26] og_rec_start_blocked_reason() (+0 B PH[26]).
+__attribute__((visibility("default")))
+void k32_idle_tick_cleanup_hook(void) {
+    sq_idle_tick_cleanup_hook();
+    k32_idle_tick_k32_body();
+}
+
+/* Fix A2 (v6.11, +0 B PH[26]): Entry hook on PH[26] og_rec_start_blocked_reason().
  * MUST stay 100% lock-free (atomic loads ONLY — ZERO mutex calls, preserving 0x89bcb10 invariant!).
- * Sets bit 7 (128u) whenever k32 pending_mode, transition_mode, or bounded resync_settle_ticks is active. */
+ * Sets bit 7 (128u) whenever k32 pending_mode, transition_mode, resync_settle_ticks, or S35 auto-off is active. */
 __attribute__((visibility("default")))
 u32 k32_og_rec_start_blocked_reason_hook(void) {
     u32 reason = k32_og_rec_start_blocked_reason_orig();
     if (__atomic_load_n(&g_k32.pending_mode, __ATOMIC_ACQUIRE) != 0u ||
         __atomic_load_n(&g_k32.transition_mode, __ATOMIC_ACQUIRE) != 0u ||
-        __atomic_load_n(&g_k32.resync_settle_ticks, __ATOMIC_ACQUIRE) != 0u) {
+        __atomic_load_n(&g_k32.resync_settle_ticks, __ATOMIC_ACQUIRE) != 0u ||
+        __atomic_load_n(&g_s35_pending.active, __ATOMIC_ACQUIRE) != 0u ||
+        __atomic_load_n(&g_s35_pending.dispatching, __ATOMIC_ACQUIRE) != 0u) {
         reason |= 128u;
     }
     return reason;
 }
 
-/* Entry hook on PH[26] og_tick_is_idle() (+0 B PH[26]).
- * Keeps tick_worker at 50 Hz (20 ms) while k32 pending_mode / transition_mode / resync_settle_ticks / staged_mode is active. */
+/* v6.26: Lock-free carrier-busy predicate for LTC S&Q TC catch-up FSM (MEDIUM-2).
+ * True while 3.2K 100p / S35 4K 3:2 async resync or S35->FF 2-stage switch is in flight. */
+__attribute__((visibility("default")))
+int k32_carrier_busy(void) {
+    return (__atomic_load_n(&g_k32.pending_mode, __ATOMIC_ACQUIRE) != 0u ||
+            __atomic_load_n(&g_k32.transition_mode, __ATOMIC_ACQUIRE) != 0u ||
+            __atomic_load_n(&g_k32.resync_settle_ticks, __ATOMIC_ACQUIRE) != 0u ||
+            __atomic_load_n(&g_s35_pending.active, __ATOMIC_ACQUIRE) != 0u ||
+            __atomic_load_n(&g_s35_pending.dispatching, __ATOMIC_ACQUIRE) != 0u) ? 1 : 0;
+}
+
+/* Fix A2 (v6.11, +0 B PH[26]): Entry hook on PH[26] og_tick_is_idle().
+ * Keeps tick_worker at 50 Hz (20 ms) while k32 pending_mode / transition_mode / resync_settle_ticks / staged_mode
+ * OR S35->FF 2-stage auto-off sequencer is active. */
 __attribute__((visibility("default")))
 int k32_og_tick_is_idle_hook(void) {
     if (__atomic_load_n(&g_k32.pending_mode, __ATOMIC_ACQUIRE) != 0u ||
         __atomic_load_n(&g_k32.transition_mode, __ATOMIC_ACQUIRE) != 0u ||
         __atomic_load_n(&g_k32.resync_settle_ticks, __ATOMIC_ACQUIRE) != 0u ||
-        __atomic_load_n(&g_k32.staged_mode, __ATOMIC_ACQUIRE) != 0u) {
+        __atomic_load_n(&g_k32.staged_mode, __ATOMIC_ACQUIRE) != 0u ||
+        __atomic_load_n(&g_s35_pending.active, __ATOMIC_ACQUIRE) != 0u ||
+        __atomic_load_n(&g_s35_pending.dispatching, __ATOMIC_ACQUIRE) != 0u) {
         return 0;
     }
     return k32_og_tick_is_idle_orig();
 }
 
-/* Entry hook on PH[26] finish_switch_cycle(native_err, obs) (+0 B PH[26]).
- *   - Clears pending_mode + pending_stale_ticks immediately whenever native_err != 0
+/* Fix A3 (v6.11, +0 B PH[26]): Entry hook on PH[26] finish_switch_cycle(native_err, obs).
+ *   - Round-2 HIGH-1: Clears pending_mode + pending_stale_ticks immediately whenever native_err != 0
  *     OR og_movie_complete() entered recover() (ad_phase != 0u) OR switch did not retire OG/4KFF
  *     (ad_applied_mode != 0u || og_r358_ff_active()), eliminating any permanent REC wedge!
  *   - On clean retired completion (ad_phase == AD_IDLE && ad_applied_mode == 0 && !r358_ff && !rec && !writer),
- *     immediately invokes k32_idle_tick_cleanup_hook() on the exact completion tick. */
+ *     immediately invokes k32_idle_tick_cleanup_core(0u) on the exact completion tick. */
 __attribute__((visibility("default")))
 void k32_finish_switch_cycle_hook(int native_err, const void *obs) {
     k32_finish_switch_cycle_orig(native_err, obs);
@@ -1388,18 +1845,19 @@ void k32_finish_switch_cycle_hook(int native_err, const void *obs) {
     }
     if (!__atomic_load_n(&ad_rec_active, __ATOMIC_ACQUIRE) &&
         !__atomic_load_n(&ad_writer_busy, __ATOMIC_ACQUIRE)) {
-        k32_idle_tick_cleanup_hook();
+        k32_idle_tick_k32_body();
     }
 }
 
-/* Entry hooks on PH[26] fail_current_switch & abort_active_phase (+0 B PH[26]).
- * Immediately clear pending_mode & resync_settle_ticks on any switch timeout/failure/MR-abort! */
+/* Fix A3 safety (v6.11, +0 B PH[26]): Entry hooks on PH[26] fail_current_switch & abort_active_phase.
+ * Immediately clear pending_mode, resync_settle_ticks & g_s35_pending on any switch timeout/failure/MR-abort! */
 __attribute__((visibility("default")))
 void k32_fail_current_switch_hook(int native_err) {
     __atomic_store_n(&g_k32.pending_mode, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&g_k32.pending_stale_ticks, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&g_k32.resync_settle_ticks, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&g_k32.resync_cp_seen, 0u, __ATOMIC_RELEASE);
+    s35_pending_clear(1u);
     k32_fail_current_switch_orig(native_err);
 }
 
@@ -1409,6 +1867,7 @@ void k32_abort_active_phase_hook(int bump_context) {
     __atomic_store_n(&g_k32.pending_stale_ticks, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&g_k32.resync_settle_ticks, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&g_k32.resync_cp_seen, 0u, __ATOMIC_RELEASE);
+    s35_pending_clear(1u);
     k32_abort_active_phase_orig(bump_context);
 }
 
@@ -1423,6 +1882,7 @@ void k32_power_off_run_hook(void *seq) {
     __atomic_store_n(&g_k32.transition_mode, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&g_k32.resync_settle_ticks, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&g_k32.resync_cp_seen, 0u, __ATOMIC_RELEASE);
+    s35_pending_clear(1u);
     prev_k32_power_off_run(seq);
 }
 
@@ -1489,6 +1949,16 @@ u32 k32_diag_get_state(u32 which) {
     }
 }
 
+_Static_assert(sizeof(s35_pending_t) == 12u * sizeof(u32), "s35_pending_t must be 12 u32 words");
+
+__attribute__((visibility("default")))
+u32 s35_diag_get_state(u32 which) {
+    if (which >= 12u)
+        return 0u;
+    const volatile u32 *w = (const volatile u32 *)&g_s35_pending;
+    return __atomic_load_n(&w[which], __ATOMIC_ACQUIRE);
+}
+
 __attribute__((visibility("default")))
 void k32_diag_set_active_for_test(u32 active, u32 mr_bits) {
     int slot = k32_current_mr_slot_idx();
@@ -1534,7 +2004,8 @@ __asm__(
     ".size k32_og_movie_adapter_active_mode_hook, .-k32_og_movie_adapter_active_mode_hook\n"
 
     /* 2) og_native_option_predicate entry hook (replaces `cmp w0, #0x23b`):
-     *    Maps K32_DISABLE_IDX (0xffef) & S35_DISABLE_IDX (0xffee) -> &k32_menu_disabled. */
+     *    Maps ALL 9 custom MID 34 dis_ids (0xffef, 0xffee, 0xfffe, 0xfff0, 0xfffd,
+     *    0xfffa, 0xfff9, 0xfffc, 0xfffb) to Option-1A/2A S35-ungray predicates in PH[28]. */
     ".section .text.k32_option_pred_hook,\"ax\",%progbits\n"
     ".balign 4\n"
     ".global k32_native_option_predicate_hook\n"
@@ -1542,17 +2013,65 @@ __asm__(
     "k32_native_option_predicate_hook:\n"
     "  mov  w8, #0xffef\n"
     "  cmp  w0, w8\n"
-    "  b.eq 2f\n"
+    "  b.eq .Lk32_p_k32\n"
     "  mov  w8, #0xffee\n"
     "  cmp  w0, w8\n"
-    "  b.ne 1f\n"
-    "2:\n"
+    "  b.eq .Lk32_p_k32\n"
+    "  mov  w8, #0xfffe\n"
+    "  cmp  w0, w8\n"
+    "  b.eq .Lk32_p_og\n"
+    "  mov  w8, #0xfff0\n"
+    "  cmp  w0, w8\n"
+    "  b.eq .Lk32_p_35k_og\n"
+    "  mov  w8, #0xfffd\n"
+    "  cmp  w0, w8\n"
+    "  b.eq .Lk32_p_hd\n"
+    "  mov  w8, #0xfffa\n"
+    "  cmp  w0, w8\n"
+    "  b.eq .Lk32_p_58k_4k\n"
+    "  mov  w8, #0xfff9\n"
+    "  cmp  w0, w8\n"
+    "  b.eq .Lk32_p_58k_hd\n"
+    "  mov  w8, #0xfffc\n"
+    "  cmp  w0, w8\n"
+    "  b.eq .Lk32_p_ff_s4k\n"
+    "  mov  w8, #0xfffb\n"
+    "  cmp  w0, w8\n"
+    "  b.eq .Lk32_p_ff_hs4k\n"
+    "  cmp  w0, #0x23b\n"
+    "  b    orig_og_native_option_predicate_plus4\n"
+    ".Lk32_p_k32:\n"
     "  adrp x0, k32_menu_disabled\n"
     "  add  x0, x0, :lo12:k32_menu_disabled\n"
     "  ret\n"
-    "1:\n"
-    "  cmp  w0, #0x23b\n"
-    "  b    orig_og_native_option_predicate_plus4\n"
+    ".Lk32_p_og:\n"
+    "  adrp x0, s35_menu_disabled_legacy_og\n"
+    "  add  x0, x0, :lo12:s35_menu_disabled_legacy_og\n"
+    "  ret\n"
+    ".Lk32_p_35k_og:\n"
+    "  adrp x0, s35_menu_disabled_35k_og\n"
+    "  add  x0, x0, :lo12:s35_menu_disabled_35k_og\n"
+    "  ret\n"
+    ".Lk32_p_hd:\n"
+    "  adrp x0, s35_menu_disabled_hd\n"
+    "  add  x0, x0, :lo12:s35_menu_disabled_hd\n"
+    "  ret\n"
+    ".Lk32_p_58k_4k:\n"
+    "  adrp x0, s35_menu_disabled_58k_4k\n"
+    "  add  x0, x0, :lo12:s35_menu_disabled_58k_4k\n"
+    "  ret\n"
+    ".Lk32_p_58k_hd:\n"
+    "  adrp x0, s35_menu_disabled_58k_hd\n"
+    "  add  x0, x0, :lo12:s35_menu_disabled_58k_hd\n"
+    "  ret\n"
+    ".Lk32_p_ff_s4k:\n"
+    "  adrp x0, s35_menu_disabled_ff_s4k\n"
+    "  add  x0, x0, :lo12:s35_menu_disabled_ff_s4k\n"
+    "  ret\n"
+    ".Lk32_p_ff_hs4k:\n"
+    "  adrp x0, s35_menu_disabled_ff_hs4k\n"
+    "  add  x0, x0, :lo12:s35_menu_disabled_ff_hs4k\n"
+    "  ret\n"
     ".size k32_native_option_predicate_hook, .-k32_native_option_predicate_hook\n"
 
     /* 3) 0x35F8DF8 format_wire hook (chains before PH[26] port_58k_format_wire):
@@ -1851,7 +2370,7 @@ __asm__(
     "  b    k32_native_mp_send\n"
     ".size s35_af_window_send_hook, .-s35_af_window_send_hook\n"
 
-    /* 12) Displaced-prologue orig trampolines for PH[26] entry hooks (+0 B PH[26])
+    /* 12) Fix A2/A3 (+0 B PH[26]): Displaced-prologue orig trampolines for PH[26] entry hooks
      *     (og_rec_start_blocked_reason, og_tick_is_idle, finish_switch_cycle, fail_current_switch,
      *     abort_active_phase). Pure 2-insn PIC stubs: 0 LSE, 0 RCPC, 0 FP/SIMD, 0 x29 writes. */
     ".section .text.k32_fixa_orig_tramps,\"ax\",%progbits\n"

@@ -23,6 +23,7 @@
 #define CDNG_GYRO_SLOT_READ_BYTES 832u                 /* 0x340 B (64B-aligned, covers +0x00..+0x333) */
 
 typedef int (*cdng_gyro_pcidma_fn)(uint64_t cp_phys, uint32_t bytes);
+typedef void (*cdng_gyro_slot_sink_fn)(const uint8_t *slot_buf, uint32_t min_vidx);
 
 /* Writer-thread-local .gcsv PrFILE2 state (lives on cdng_writer_thread stack) */
 typedef struct {
@@ -59,7 +60,12 @@ void cdng_gyro_writer_set_ru_mode(cdng_gyro_writer_t *w, uint8_t enable_2m_ru);
 void cdng_gyro_writer_drain(cdng_gyro_writer_t *w, const cdng_prfile_ctx_t *pctx,
                             int final_flush, int abort_fast);
 
-/* Telemetry snapshot */
+/* Telemetry snapshot & v6.24 H7 deferred timestamp-anchored 4-slot backfill state */
+extern __attribute__((visibility("hidden"))) cdng_gyro_slot_sink_fn cdng_gyr_slot_sink;
+extern __attribute__((visibility("hidden"))) uint32_t               cdng_gyr_in_backfill;
+extern __attribute__((visibility("hidden"))) uint64_t               cdng_gyr_f0_t_vid_us;
+extern __attribute__((visibility("hidden"))) uint8_t                cdng_gyr_wait_active;
+int32_t cdng_gyro_get_sync_adjust_frames(void);
 void cdng_gyro_get_telemetry(uint32_t *out_samples, uint32_t *out_bytes,
                              uint32_t *out_drops, uint16_t *out_orient);
 

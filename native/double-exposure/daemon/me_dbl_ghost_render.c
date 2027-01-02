@@ -653,6 +653,12 @@ int me_dbl_render_ghost_file(const char *in_jpg_path,
         }
     }
 
+    if (!me_dbl_jpeg_commit_allowed()) {
+        free(pre_rgb);
+        me_dbl_exif_free(&exif);
+        return ME_DBL_ERR_IO;
+    }
+
     /* 5. Optional EXIF Orientation 1..8 Transform (when ME_DBL_GFLAG_APPLY_EXIF_ORIENT set) */
     uint8_t *land_rgb = pre_rgb;
     if (apply_exif && orient != 1u) {
@@ -799,7 +805,7 @@ int me_dbl_render_ghost_file(const char *in_jpg_path,
     free(plane_rot);
     me_dbl_exif_free(&exif);
 
-    if (werr) {
+    if (werr || !me_dbl_jpeg_commit_allowed()) {
         remove(tmp_path);
         return ME_DBL_ERR_IO;
     }
